@@ -655,11 +655,6 @@ def test_default_factories_encrypt_when_key_path_set(monkeypatch, tmp_path):
 
     captured: dict = {}
 
-    class FakeSysConfig:
-        @classmethod
-        def set_init_rsa_file(cls, path):
-            captured["rsa_file"] = path
-
     class FakeOpenSecTradeContext:
         def __init__(self, **kwargs):
             captured["trade_kwargs"] = kwargs
@@ -679,14 +674,17 @@ def test_default_factories_encrypt_when_key_path_set(monkeypatch, tmp_path):
     fake_moomoo.OpenQuoteContext = FakeOpenQuoteContext
     fake_moomoo.SecurityFirm = FakeSecurityFirm
     fake_moomoo.TrdMarket = FakeTrdMarket
-    fake_moomoo.SysConfig = FakeSysConfig
     monkeypatch.setitem(sys.modules, "moomoo", fake_moomoo)
+    monkeypatch.setattr(
+        "app.services.opend._use_rsa_key",
+        lambda path: captured.setdefault("rsa_files", []).append(path),
+    )
 
     adapter = OpendAdapter(host="host.docker.internal", port=11111, rsa_key_path=str(key_path))
     adapter._default_trade_ctx_factory()
     adapter._default_ctx_factory()
 
-    assert captured["rsa_file"] == str(key_path)
+    assert captured["rsa_files"] == [str(key_path), str(key_path)]
     assert captured["trade_kwargs"]["is_encrypt"] is True
     assert captured["quote_kwargs"]["is_encrypt"] is True
 
@@ -698,11 +696,6 @@ def test_default_factories_skip_encryption_without_key(monkeypatch):
     generation."""
     captured: dict = {}
 
-    class FakeSysConfig:
-        @classmethod
-        def set_init_rsa_file(cls, path):
-            captured["rsa_file"] = path
-
     class FakeOpenSecTradeContext:
         def __init__(self, **kwargs):
             captured["trade_kwargs"] = kwargs
@@ -722,13 +715,16 @@ def test_default_factories_skip_encryption_without_key(monkeypatch):
     fake_moomoo.OpenQuoteContext = FakeOpenQuoteContext
     fake_moomoo.SecurityFirm = FakeSecurityFirm
     fake_moomoo.TrdMarket = FakeTrdMarket
-    fake_moomoo.SysConfig = FakeSysConfig
     monkeypatch.setitem(sys.modules, "moomoo", fake_moomoo)
+    monkeypatch.setattr(
+        "app.services.opend._use_rsa_key",
+        lambda path: captured.setdefault("rsa_files", []).append(path),
+    )
 
     adapter = OpendAdapter(host="127.0.0.1", port=11111)
     adapter._default_trade_ctx_factory()
     adapter._default_ctx_factory()
 
-    assert "rsa_file" not in captured
+    assert "rsa_files" not in captured
     assert "is_encrypt" not in captured["trade_kwargs"]
     assert "is_encrypt" not in captured["quote_kwargs"]

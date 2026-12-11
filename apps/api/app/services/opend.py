@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any
@@ -85,6 +86,41 @@ def _single_attempt(cls: type) -> type:
     )
     _single_attempt_classes[cls] = sub
     return sub
+
+
+_rsa_lock = threading.RLock()
+_rsa_crypt_locked = False
+
+
+def _use_rsa_key(path: str) -> None:
+    """Point the SDK at ``path`` without tearing down a cipher another thread
+    is using.
+
+    The SDK keeps one process-wide cipher, ``RsaCrypt.CHIPPER``.
+    ``SysConfig.set_init_rsa_file`` resets it to None, and ``RsaCrypt`` rebuilds
+    it lazily without a lock. Calling the setter on every context creation
+    let one worker thread swap the cipher out while another was encrypting
+    its handshake: the old key's native memory was freed under that thread
+    and the api segfaulted. So set the file only when it changes, and run
+    every encrypt/decrypt under the same lock.
+    """
+    from moomoo import SysConfig  # type: ignore[import-not-found]
+    from moomoo.common.sys_config import RsaCrypt  # type: ignore[import-not-found]
+
+    global _rsa_crypt_locked
+    with _rsa_lock:
+        if not _rsa_crypt_locked:
+            for name in ("encrypt", "decrypt"):
+                original = getattr(RsaCrypt, name).__func__
+
+                def locked(cls: Any, data: Any, _original: Any = original) -> Any:
+                    with _rsa_lock:
+                        return _original(cls, data)
+
+                setattr(RsaCrypt, name, classmethod(locked))
+            _rsa_crypt_locked = True
+        if SysConfig.INIT_RSA_FILE != path:
+            SysConfig.set_init_rsa_file(path)
 
 
 def _is_real_sdk(ctx: Any) -> bool:
@@ -194,10 +230,10 @@ class OpendAdapter:
         # -rsa_pri_key_path. Without is_encrypt=True here, quote handshakes
         # fail with "check sha error" because the integrity hash OpenD computes
         # against the RSA key won't match a plaintext request.
-        from moomoo import OpenQuoteContext, SysConfig  # type: ignore[import-not-found]
+        from moomoo import OpenQuoteContext  # type: ignore[import-not-found]
         kwargs: dict[str, Any] = {"host": self._host, "port": self._port}
         if self._rsa_key_path:
-            SysConfig.set_init_rsa_file(self._rsa_key_path)
+            _use_rsa_key(self._rsa_key_path)
             kwargs["is_encrypt"] = True
         return _single_attempt(OpenQuoteContext)(**kwargs)
 
@@ -206,7 +242,7 @@ class OpendAdapter:
         # _default_ctx_factory). OpenD's original error wording for trade —
         # "cross-network trade connections must be encrypted" — is what first
         # surfaced the constraint.
-        from moomoo import OpenSecTradeContext, SecurityFirm, SysConfig, TrdMarket  # type: ignore[import-not-found]
+        from moomoo import OpenSecTradeContext, SecurityFirm, TrdMarket  # type: ignore[import-not-found]
         kwargs: dict[str, Any] = {
             "host": self._host,
             "port": self._port,
@@ -214,7 +250,7 @@ class OpendAdapter:
             "security_firm": SecurityFirm.NONE,
         }
         if self._rsa_key_path:
-            SysConfig.set_init_rsa_file(self._rsa_key_path)
+            _use_rsa_key(self._rsa_key_path)
             kwargs["is_encrypt"] = True
         return _single_attempt(OpenSecTradeContext)(**kwargs)
 
