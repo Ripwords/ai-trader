@@ -6,7 +6,6 @@ import {
   JOBS,
   JOB_META,
   PLAN_ENGINES,
-  TOOL_ACCESS_META,
   type Agent,
   type EngineStatus,
   type Job,
@@ -120,8 +119,9 @@ const engineLabel = (a: Agent) => a.engine === 'api'
   ? (props.providers.find(p => p.id === a.providerId)?.label ?? 'missing provider')
   : ENGINE_META[a.engine].label
 const agentName = (id: string | null) => agents.value.find(a => a.id === id)?.name
+const ACCESS_SUMMARY = { full: 'all tools', read: 'no trading tools', none: 'no tools' } as const
 function agentSummary(a: Agent): string {
-  const parts = [engineLabel(a), a.modelId, TOOL_ACCESS_META[a.toolAccess].label.toLowerCase()]
+  const parts = [engineLabel(a), a.modelId, ACCESS_SUMMARY[a.toolAccess]]
   if (a.effort) parts.push(`${a.effort} effort`)
   if (a.webSearch) parts.push('web search')
   if (a.backupAgentId) parts.push(`backup: ${agentName(a.backupAgentId) ?? 'missing'}`)
