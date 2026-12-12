@@ -20,7 +20,12 @@ function claudeBin(): string {
 
 export async function claudeStatus(): Promise<EngineStatus> {
   try {
-    const { stdout } = await execFileP(claudeBin(), ['auth', 'status', '--json'], { env: await claudeEnv(), cwd: runnerHome(), timeout: 20_000 })
+    // Exits non-zero when signed out, still printing the JSON.
+    const stdout = await execFileP(claudeBin(), ['auth', 'status', '--json'], { env: await claudeEnv(), cwd: runnerHome(), timeout: 20_000 })
+      .then(r => r.stdout, (err: { stdout?: string }) => {
+        if (err.stdout?.trim().startsWith('{')) return err.stdout
+        throw err
+      })
     const status = JSON.parse(stdout) as { loggedIn?: boolean; authMethod?: string }
     if (!status.loggedIn) return { state: 'signed-out' }
     return { state: 'signed-in', detail: status.authMethod === 'oauth_token' ? 'Signed in with a setup token' : 'Signed in' }

@@ -1,5 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
+import { mkdir } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { runnerHome } from './env.js'
 import { ENGINES, type Engine, type RunEngine, type ToolResult, type TurnClass, type TurnEvent, type TurnRequest } from './protocol.js'
 import { TurnRegistry, type Turn } from './turns.js'
 import { McpRelay } from './mcp-relay.js'
@@ -147,6 +149,10 @@ async function route(req: IncomingMessage, res: ServerResponse) {
   throw new HttpError(404, 'not found')
 }
 
+// Engines refuse to start when their home folders are missing.
+for (const dir of [runnerHome(), process.env.CODEX_HOME, process.env.CLAUDE_CONFIG_DIR]) {
+  if (dir) await mkdir(dir, { recursive: true })
+}
 await relay.listen()
 const server = createServer((req, res) => {
   route(req, res).catch((err: unknown) => {

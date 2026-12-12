@@ -29,11 +29,10 @@ export async function claudeEnv(): Promise<Record<string, string>> {
   }
 }
 
-export async function runClaude(req: TurnRequest, ctx: EngineContext): Promise<void> {
-  const abortController = new AbortController()
-  ctx.signal.addEventListener('abort', () => abortController.abort(), { once: true })
+/** The locked-down options every Claude turn runs with. Exported for the lockdown test. */
+export function claudeOptions(req: TurnRequest, ctx: Pick<EngineContext, 'mcpUrl' | 'workDir'>, env: Record<string, string>, abortController: AbortController): Options {
   const toolNames = req.tools.map(t => `mcp__app__${t.name}`)
-  const options: Options = {
+  return {
     systemPrompt: req.system,
     model: req.model,
     ...(req.effort && (EFFORTS as readonly string[]).includes(req.effort) ? { effort: req.effort as EffortLevel } : {}),
@@ -46,10 +45,16 @@ export async function runClaude(req: TurnRequest, ctx: EngineContext): Promise<v
     mcpServers: ctx.mcpUrl ? { app: { type: 'http', url: ctx.mcpUrl, alwaysLoad: true } } : {},
     ...(req.outputSchema ? { outputFormat: { type: 'json_schema', schema: req.outputSchema } } : {}),
     cwd: ctx.workDir,
-    env: await claudeEnv(),
+    env,
     abortController,
     persistSession: false,
   }
+}
+
+export async function runClaude(req: TurnRequest, ctx: EngineContext): Promise<void> {
+  const abortController = new AbortController()
+  ctx.signal.addEventListener('abort', () => abortController.abort(), { once: true })
+  const options = claudeOptions(req, ctx, await claudeEnv(), abortController)
 
   let limitInfo: { resetsAt?: number } | null = null
   let assistantError: string | null = null

@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { mkdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -25,6 +26,7 @@ export class CodexRpc {
 
   constructor(config: Record<string, unknown>, cwd: string) {
     const args = [codexBin(), 'app-server', ...Object.entries(config).flatMap(([k, v]) => ['-c', `${k}=${JSON.stringify(v)}`])]
+    mkdirSync(codexHome(), { recursive: true })
     this.proc = spawn(process.execPath, args, {
       cwd,
       env: { ...engineEnv(), CODEX_HOME: codexHome() },
