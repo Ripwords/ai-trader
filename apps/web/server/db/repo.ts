@@ -84,6 +84,11 @@ export async function keepThrough(
   })
 }
 
+/** Remembers which agent a chat uses; null goes back to the chat job's agent. */
+export async function setThreadAgent(threadId: string, agentId: string | null): Promise<void> {
+  await getDb().update(chatThreads).set({ agentId }).where(eq(chatThreads.id, threadId))
+}
+
 export async function createThread(userId: string, title: string): Promise<string> {
   const db = getDb()
   const inserted = await db
@@ -146,8 +151,9 @@ export interface LlmUsageInput {
   inputTokens: number
   outputTokens: number
   totalTokens: number
-  /** Null when the model has no pricing entry. */
+  /** Null when the model has no pricing entry, or for plan rows. */
   estimatedCostUsd: number | null
+  billing?: 'api' | 'plan'
 }
 
 export interface LlmUsageRow {
@@ -158,6 +164,7 @@ export interface LlmUsageRow {
   outputTokens: number
   totalTokens: number
   estimatedCostUsd: number | null
+  billing: string
   ts: Date
 }
 
@@ -170,9 +177,11 @@ export interface LlmUsageBreakdownRow {
   estimatedCostUsd: number
   /** Calls with no price (a model missing from the pricing table); not in the cost. */
   unpricedCalls: number
+  /** Calls included in a Claude or ChatGPT plan; never priced. */
+  planCalls: number
 }
 
-export interface LlmUsagePeriod { calls: number; totalTokens: number; estimatedCostUsd: number; unpricedCalls: number }
+export interface LlmUsagePeriod { calls: number; totalTokens: number; estimatedCostUsd: number; unpricedCalls: number; planCalls: number }
 
 export interface LlmUsageSummary {
   totals: {
@@ -196,6 +205,7 @@ export async function recordLlmUsage(userId: string, input: LlmUsageInput): Prom
       outputTokens: input.outputTokens,
       totalTokens: input.totalTokens,
       estimatedCostUsd: input.estimatedCostUsd?.toString() ?? null,
+      billing: input.billing ?? 'api',
     })
     .returning({ id: llmUsage.id })
   if (!inserted[0]) throw new Error('failed to record llm usage')
@@ -218,6 +228,7 @@ export async function listLlmUsage(
       outputTokens: llmUsage.outputTokens,
       totalTokens: llmUsage.totalTokens,
       estimatedCostUsd: llmUsage.estimatedCostUsd,
+      billing: llmUsage.billing,
       ts: llmUsage.ts,
     })
     .from(llmUsage)
@@ -232,6 +243,7 @@ export async function listLlmUsage(
     outputTokens: r.outputTokens,
     totalTokens: r.totalTokens,
     estimatedCostUsd: r.estimatedCostUsd == null ? null : Number(r.estimatedCostUsd),
+    billing: r.billing,
     ts: r.ts,
   }))
 }
@@ -244,12 +256,17 @@ export async function listLlmUsage(
 function spendFor(userId: string) {
   return sql`(
     select source, input_tokens::bigint as input_tokens, output_tokens::bigint as output_tokens,
-      total_tokens::bigint as total_tokens, estimated_cost_usd as cost, ts at time zone 'UTC' as ts
+      total_tokens::bigint as total_tokens, estimated_cost_usd as cost, billing, ts at time zone 'UTC' as ts
     from llm_usage where user_id = ${userId}
     union all
     select 'agents-debate', coalesce(tokens_in, 0)::bigint, coalesce(tokens_out, 0)::bigint,
-      (coalesce(tokens_in, 0) + coalesce(tokens_out, 0))::bigint, cost_usd, started_at
+      (coalesce(tokens_in, 0) + coalesce(tokens_out, 0))::bigint, cost_usd, 'api', started_at
     from agent_runs where user_id = ${userId} and status <> 'running'
+      and (coalesce(tokens_in, 0) + coalesce(tokens_out, 0) > 0 or coalesce(plan_tokens_in, 0) + coalesce(plan_tokens_out, 0) = 0)
+    union all
+    select 'agents-debate', plan_tokens_in::bigint, coalesce(plan_tokens_out, 0)::bigint,
+      (plan_tokens_in + coalesce(plan_tokens_out, 0))::bigint, null, 'plan', started_at
+    from agent_runs where user_id = ${userId} and status <> 'running' and coalesce(plan_tokens_in, 0) + coalesce(plan_tokens_out, 0) > 0
   ) as spend`
 }
 
@@ -266,7 +283,8 @@ export async function getLlmUsageSummary(userId: string, timeZone: string): Prom
       count(*) filter (where ${where}) as ${sql.raw(`${name}_calls`)},
       coalesce(sum(total_tokens) filter (where ${where}), 0)::text as ${sql.raw(`${name}_tokens`)},
       coalesce(sum(cost) filter (where ${where}), 0)::text as ${sql.raw(`${name}_cost`)},
-      count(*) filter (where ${where} and cost is null) as ${sql.raw(`${name}_unpriced`)}`
+      count(*) filter (where ${where} and cost is null and billing = 'api') as ${sql.raw(`${name}_unpriced`)},
+      count(*) filter (where ${where} and billing = 'plan') as ${sql.raw(`${name}_plan`)}`
   }
   const totalsResult = await db.execute<Record<string, string | number | null>>(sql`
     select ${period('today', today)}, ${period('week', sql`${week}::timestamptz`)},
@@ -278,13 +296,15 @@ export async function getLlmUsageSummary(userId: string, timeZone: string): Prom
     totalTokens: Number(t[`${name}_tokens`] ?? 0),
     estimatedCostUsd: Number(t[`${name}_cost`] ?? 0),
     unpricedCalls: Number(t[`${name}_unpriced`] ?? 0),
+    planCalls: Number(t[`${name}_plan`] ?? 0),
   })
 
   const breakdown = await db.execute<Record<string, string | number | null>>(sql`
     select source, count(*) as calls,
       coalesce(sum(input_tokens), 0)::text as input_tokens, coalesce(sum(output_tokens), 0)::text as output_tokens,
       coalesce(sum(total_tokens), 0)::text as total_tokens, coalesce(sum(cost), 0)::text as cost,
-      count(*) filter (where cost is null) as unpriced
+      count(*) filter (where cost is null and billing = 'api') as unpriced,
+      count(*) filter (where billing = 'plan') as plan
     from ${spendFor(userId)}
     where ts >= ${month}::timestamptz
     group by source`)
@@ -297,6 +317,7 @@ export async function getLlmUsageSummary(userId: string, timeZone: string): Prom
       totalTokens: Number(r.total_tokens),
       estimatedCostUsd: Number(r.cost),
       unpricedCalls: Number(r.unpriced),
+      planCalls: Number(r.plan),
     }))
     .sort((a, b) => b.estimatedCostUsd - a.estimatedCostUsd)
 

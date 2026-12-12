@@ -22,13 +22,16 @@ const TERMINAL_EVENTS = new Set(['run-end', 'error', 'final-state', 'decision'])
  * spent itself, so writing it over the first attempt's figures would hide that
  * spend from the daily cost cap and from /usage.
  */
-export async function addRunUsage(runId: string, usage: { tokens_in: number; tokens_out: number; cost_usd: number }): Promise<void> {
+export async function addRunUsage(runId: string, usage: { tokens_in: number; tokens_out: number; cost_usd: number; plan_tokens_in?: number; plan_tokens_out?: number }): Promise<void> {
   await getDb()
     .update(agentRuns)
     .set({
       tokensIn: sql`coalesce(${agentRuns.tokensIn}, 0) + ${usage.tokens_in}`,
       tokensOut: sql`coalesce(${agentRuns.tokensOut}, 0) + ${usage.tokens_out}`,
       costUsd: sql`coalesce(${agentRuns.costUsd}, 0) + ${usage.cost_usd}`,
+      // Tokens on a Claude or ChatGPT plan: shown on /usage, never priced.
+      planTokensIn: sql`coalesce(${agentRuns.planTokensIn}, 0) + ${usage.plan_tokens_in ?? 0}`,
+      planTokensOut: sql`coalesce(${agentRuns.planTokensOut}, 0) + ${usage.plan_tokens_out ?? 0}`,
     })
     .where(eq(agentRuns.id, runId))
 }

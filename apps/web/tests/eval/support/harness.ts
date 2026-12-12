@@ -5,7 +5,7 @@ import { expect } from 'vitest'
 import { z } from 'zod'
 import { buildSystemPrompt } from '../../../server/llm/chat-context'
 import type { ApiClient } from '../../../server/llm/http'
-import { resolveModel } from '../../../server/llm/model'
+import { resolveAgent } from '../../../server/llm/model'
 import { makeTools } from '../../../server/llm/tools'
 
 /**
@@ -137,7 +137,7 @@ const JudgementSchema = z.object({
 async function judge(question: string, reply: string): Promise<Judgement> {
   requests.quick += 1
   const { object } = await generateObject({
-    model: (await resolveModel('quick')).model,
+    model: (await resolveAgent('small')).model,
     schema: JudgementSchema,
     system: JUDGE_RUBRIC,
     prompt: `USER QUESTION:\n${question}\n\nASSISTANT REPLY:\n${reply}`,
@@ -148,7 +148,7 @@ async function judge(question: string, reply: string): Promise<Judgement> {
 async function runOnce(scenario: Scenario): Promise<RunResult> {
   const calls: ToolCall[] = []
   const result = await generateText({
-    model: (await resolveModel('chat')).model,
+    model: (await resolveAgent('chat')).model,
     system: buildSystemPrompt('ok', scenario.recall, {
       body: bodyOverride,
       currentDateTime: 'Current date/time: Sunday, 22 November 2026, 10:00 (Asia/Kuala_Lumpur, UTC+08:00)',

@@ -8,6 +8,8 @@ export function estimateCost(modelSpec: string, inputTokens: number, outputToken
 
 export interface RecordUsageArgs {
   source: string
+  /** 'plan' rows are counted, never priced. Defaults to 'api'. */
+  billing?: 'api' | 'plan'
   modelSpec: string
   inputTokens: number
   outputTokens: number
@@ -18,7 +20,8 @@ export async function recordUsageSafely(args: RecordUsageArgs): Promise<void> {
   try {
     const { getOwnerId, recordLlmUsage } = await import('../db/repo')
     const ownerId = await getOwnerId()
-    const cost = estimateCost(args.modelSpec, args.inputTokens, args.outputTokens)
+    const billing = args.billing ?? 'api'
+    const cost = billing === 'plan' ? null : estimateCost(args.modelSpec, args.inputTokens, args.outputTokens)
     await recordLlmUsage(ownerId, {
       source: args.source,
       modelSpec: args.modelSpec,
@@ -26,6 +29,7 @@ export async function recordUsageSafely(args: RecordUsageArgs): Promise<void> {
       outputTokens: args.outputTokens,
       totalTokens: args.inputTokens + args.outputTokens,
       estimatedCostUsd: cost,
+      billing,
     })
   } catch (err) {
     console.error('[llm-cost] record failed', err)

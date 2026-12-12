@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ModelConfig } from '../../server/lib/llm-settings'
 
 const factoryCalls: Array<{ factory: string; options: unknown; modelId: string; api: string }> = []
 
@@ -22,14 +21,11 @@ vi.mock('@ai-sdk/openai', () => ({ createOpenAI: fakeFactory('openai') }))
 vi.mock('@ai-sdk/google', () => ({ createGoogleGenerativeAI: fakeFactory('google') }))
 vi.mock('@ai-sdk/deepseek', () => ({ createDeepSeek: fakeFactory('deepseek') }))
 
-const getModelConfig = vi.fn<(role: 'chat' | 'quick') => Promise<ModelConfig | null>>()
-vi.mock('../../server/lib/llm-settings', () => ({ getModelConfig }))
 
-const { buildLanguageModel, resolveModel, supportsForcedToolChoice } = await import('../../server/llm/model')
+const { buildLanguageModel, supportsForcedToolChoice } = await import('../../server/llm/model')
 
 beforeEach(() => {
   factoryCalls.length = 0
-  getModelConfig.mockReset()
 })
 
 describe('buildLanguageModel', () => {
@@ -69,26 +65,6 @@ describe('buildLanguageModel', () => {
   })
 })
 
-describe('resolveModel', () => {
-  it('builds the model for the requested role and reports its spec', async () => {
-    getModelConfig.mockResolvedValue({ kind: 'deepseek', modelId: 'deepseek-v4-flash', apiKey: 'sk-ds', baseUrl: null })
-    const resolved = await resolveModel('quick')
-    expect(getModelConfig).toHaveBeenCalledWith('quick')
-    expect(resolved.spec).toBe('deepseek/deepseek-v4-flash')
-    expect(resolved.providerKind).toBe('deepseek')
-    expect(resolved.model).toEqual({ factory: 'deepseek', modelId: 'deepseek-v4-flash' })
-  })
-
-  it('fails with a typed llm_not_configured error when nothing is selected', async () => {
-    getModelConfig.mockResolvedValue(null)
-    await expect(resolveModel('chat')).rejects.toMatchObject({
-      statusCode: 409,
-      statusMessage: 'llm_not_configured',
-      data: { code: 'llm_not_configured' },
-    })
-  })
-})
-
 /**
  * DeepSeek's thinking-mode models reject a forced `tool_choice` with a 400 that
  * kills the whole stream (verified against the live API 2026-09-05; every
@@ -106,6 +82,11 @@ describe('supportsForcedToolChoice', () => {
     expect(supportsForcedToolChoice({ providerKind: 'deepseek', modelId: 'deepseek-v4-pro' })).toBe(false)
     expect(supportsForcedToolChoice({ providerKind: 'deepseek', modelId: 'deepseek-chat' })).toBe(false)
     expect(supportsForcedToolChoice({ providerKind: 'deepseek', modelId: 'deepseek-v5-whatever' })).toBe(false)
+  })
+
+  it('refuses forcing on Claude Code and Codex, which run their own tool loop', () => {
+    expect(supportsForcedToolChoice({ providerKind: 'claude-code', modelId: 'claude-sonnet-5-5' })).toBe(false)
+    expect(supportsForcedToolChoice({ providerKind: 'codex', modelId: 'gpt-6.3-astra' })).toBe(false)
   })
 
   it('refuses forcing on a DeepSeek model reached through a gateway', () => {

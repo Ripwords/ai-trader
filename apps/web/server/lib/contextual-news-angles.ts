@@ -1,6 +1,6 @@
 import { generateObject } from 'ai'
 import { z } from 'zod'
-import { resolveModel } from '../llm/model'
+import { resolveAgent } from '../llm/model'
 import { recordUsageSafely } from './llm-cost'
 import { getPrompt } from './prompts'
 
@@ -24,7 +24,7 @@ async function deriveAnglesUncached(args: DeriveAnglesArgs): Promise<DeriveAngle
     .filter(Boolean)
     .join(' ')
   try {
-    const resolved = await resolveModel('quick')
+    const resolved = await resolveAgent('small')
     const { object, usage } = await generateObject({
       model: resolved.model,
       schema: AnglesSchema,
@@ -34,7 +34,8 @@ async function deriveAnglesUncached(args: DeriveAnglesArgs): Promise<DeriveAngle
     if (usage) {
       await recordUsageSafely({
         source: 'contextual-news-angles',
-        modelSpec: resolved.spec,
+        modelSpec: resolved.answered().spec,
+        billing: resolved.answered().billing,
         inputTokens: usage.inputTokens ?? 0,
         outputTokens: usage.outputTokens ?? 0,
       })

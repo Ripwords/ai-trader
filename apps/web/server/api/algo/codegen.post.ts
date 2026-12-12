@@ -9,7 +9,7 @@
  */
 import { convertToModelMessages, stepCountIs, streamText, tool, type UIMessage } from 'ai'
 import { z } from 'zod'
-import { resolveModel } from '../../llm/model'
+import { resolveAgent } from '../../llm/model'
 import { DEFAULT_CHAT_MAX_STEPS } from '../../llm/chat-steps'
 import { recordUsageSafely } from '../../lib/llm-cost'
 import { getPrompt } from '../../lib/prompts'
@@ -64,19 +64,25 @@ export default defineEventHandler(async (event) => {
     execute: async (input) => ({ proposed: input }),
   })
 
-  const resolved = await resolveModel('chat')
+  const resolved = await resolveAgent('strategy')
   const result = streamText({
     model: resolved.model,
     system: (await getPrompt('algo.codegen')) + ctx,
     messages: modelMessages,
     tools: { propose_config: proposeConfig },
     stopWhen: stepCountIs(DEFAULT_CHAT_MAX_STEPS),
-    onFinish: ({ totalUsage }) => recordUsageSafely({
+    onAbort: () => resolved.release(),
+    onError: () => resolved.release(),
+    onFinish: async ({ totalUsage }) => {
+      await resolved.release()
+      await recordUsageSafely({
       source: 'algo-codegen',
-      modelSpec: resolved.spec,
+      modelSpec: resolved.answered().spec,
+      billing: resolved.answered().billing,
       inputTokens: totalUsage.inputTokens ?? 0,
       outputTokens: totalUsage.outputTokens ?? 0,
-    }),
+      })
+    },
   })
 
   return result.toUIMessageStreamResponse()

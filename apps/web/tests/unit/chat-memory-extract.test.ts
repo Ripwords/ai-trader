@@ -3,8 +3,8 @@ import type { MemoryWrite } from '../../server/lib/chat-memory-plan'
 
 const generateObjectMock = vi.fn()
 vi.mock('ai', () => ({ generateObject: generateObjectMock }))
-const resolveModelMock = vi.fn(async () => ({ model: {}, spec: 'mock/quick', providerKind: 'openai', modelId: 'quick' }))
-vi.mock('../../server/llm/model', () => ({ resolveModel: resolveModelMock }))
+const resolveModelMock = vi.fn(async (_job: string) => ({ model: {}, spec: 'mock/quick', providerKind: 'openai', modelId: 'quick', answered: () => ({ spec: 'mock/quick', billing: 'api' }) }))
+vi.mock('../../server/llm/model', () => ({ resolveAgent: resolveModelMock }))
 const recordUsageSafely = vi.fn()
 vi.mock('../../server/lib/llm-cost', () => ({ recordUsageSafely }))
 vi.mock('../../server/lib/prompts/store', () => ({ readPromptOverrides: async () => ({}) }))
@@ -43,7 +43,7 @@ describe('rememberFromTurn', () => {
   it('saves a durable fact from the owner\'s message with the quick model, and records the cost', async () => {
     generateObjectMock.mockResolvedValue(answer([{ op: 'add', ref: null, content: USD }]))
     await rememberFromTurn({ ownerId: 'u1', userText: 'my usd exposure is on purpose, stop warning me', priorAssistantText: '' })
-    expect(resolveModelMock).toHaveBeenCalledWith('quick')
+    expect(resolveModelMock).toHaveBeenCalledWith('small')
     expect(store.applyMemoryWrites).toHaveBeenCalledWith('u1', [{ kind: 'insert', content: USD }], 'auto')
     expect(recordUsageSafely).toHaveBeenCalledWith(expect.objectContaining({ source: 'chat-memory', inputTokens: 300, outputTokens: 20 }))
   })

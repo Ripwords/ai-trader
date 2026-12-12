@@ -1,7 +1,7 @@
 import { generateObject } from 'ai'
 import { z } from 'zod'
 import { MEMORY_LIMIT } from '../../types/memory'
-import { resolveModel } from '../llm/model'
+import { resolveAgent } from '../llm/model'
 import { applyMemoryWrites, listMemories } from './chat-memory'
 import { planMemoryWrites } from './chat-memory-plan'
 import { recordUsageSafely } from './llm-cost'
@@ -47,7 +47,7 @@ export function rememberFromTurn(turn: ChatTurn): Promise<void> {
 
 async function extract(turn: ChatTurn): Promise<void> {
   const saved = await listMemories(turn.ownerId)
-  const resolved = await resolveModel('quick')
+  const resolved = await resolveAgent('small')
   const { object, usage } = await generateObject({
     model: resolved.model,
     schema: OperationsSchema,
@@ -58,7 +58,8 @@ async function extract(turn: ChatTurn): Promise<void> {
   if (usage) {
     await recordUsageSafely({
       source: 'chat-memory',
-      modelSpec: resolved.spec,
+      modelSpec: resolved.answered().spec,
+      billing: resolved.answered().billing,
       inputTokens: usage.inputTokens ?? 0,
       outputTokens: usage.outputTokens ?? 0,
     })

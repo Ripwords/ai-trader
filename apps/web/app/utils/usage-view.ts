@@ -15,7 +15,13 @@ export function formatUsdCost(n: number | null): string {
   return `$${rounded.toFixed(decimals).replace(/0+$/, '')}`
 }
 
-/** Appends how many calls had no price; their spend is not in the dollar figure beside it. */
-export function withUnpriced(text: string, unpricedCalls: number): string {
-  return unpricedCalls > 0 ? `${text} · ${unpricedCalls} unpriced` : text
+/**
+ * Appends how many calls had no price, and how many ran on a Claude or
+ * ChatGPT plan; neither is in the dollar figure beside it.
+ */
+export function withUnpriced(text: string, unpricedCalls: number, planCalls = 0): string {
+  let out = text
+  if (planCalls > 0) out += ` · ${planCalls} included in plan`
+  if (unpricedCalls > 0) out += ` · ${unpricedCalls} unpriced`
+  return out
 }

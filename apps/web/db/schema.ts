@@ -35,12 +35,38 @@ export const llmProviders = pgTable('llm_providers', {
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 })
 
+// A named agent: an engine (an API provider, Claude Code or Codex) plus a
+// model and how it may act. Jobs (chat, debate roles, ...) point at agents in
+// app_settings under key 'agent_jobs'. See types/agents.ts.
+export const agents = pgTable('agents', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  ownerId: uuid('owner_id')
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  name: varchar('name', { length: 64 }).notNull(),
+  engine: varchar('engine', { length: 16 }).notNull(),
+  // Set only when engine = 'api'. Deleting a provider an agent uses is refused.
+  providerId: uuid('provider_id').references(() => llmProviders.id, { onDelete: 'restrict' }),
+  modelId: varchar('model_id', { length: 200 }).notNull(),
+  effort: varchar('effort', { length: 16 }),
+  instructions: text('instructions').notNull().default(''),
+  toolAccess: varchar('tool_access', { length: 8 }).notNull(),
+  webSearch: boolean('web_search').notNull().default(false),
+  backupAgentId: uuid('backup_agent_id'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, t => ({
+  ownerName: uniqueIndex('agents_owner_name_uq').on(t.ownerId, t.name),
+}))
+
 export const chatThreads = pgTable('chat_threads', {
   id: uuid('id').defaultRandom().primaryKey(),
   userId: uuid('user_id')
     .notNull()
     .references(() => users.id, { onDelete: 'cascade' }),
   title: text('title').notNull(),
+  // The agent this chat last used; null means the chat job's agent.
+  agentId: uuid('agent_id').references(() => agents.id, { onDelete: 'set null' }),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 }, t => ({
@@ -162,6 +188,8 @@ export const llmUsage = pgTable('llm_usage', {
   outputTokens: integer('output_tokens').notNull(),
   totalTokens: integer('total_tokens').notNull(),
   estimatedCostUsd: numeric('estimated_cost_usd', { precision: 12, scale: 6 }).default('0'),
+  // 'plan': included in a Claude or ChatGPT plan, never priced. 'api': billed to a key.
+  billing: varchar('billing', { length: 8 }).notNull().default('api'),
   ts: timestamp('ts').defaultNow().notNull(),
 }, t => ({
   userTs: index('llm_usage_user_ts_idx').on(t.userId, t.ts),
@@ -186,6 +214,11 @@ export const agentRuns = pgTable('agent_runs', {
   tokensIn: integer('tokens_in'),
   tokensOut: integer('tokens_out'),
   costUsd: numeric('cost_usd', { precision: 10, scale: 4 }),
+  // Tokens run on a plan (Claude Code, Codex): counted, never priced or capped.
+  planTokensIn: integer('plan_tokens_in'),
+  planTokensOut: integer('plan_tokens_out'),
+  // The agents the run used, { deep, fast } ids, so a resume uses the same ones.
+  agents: jsonb('agents'),
   error: text('error'),
   startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
   finishedAt: timestamp('finished_at', { withTimezone: true }),

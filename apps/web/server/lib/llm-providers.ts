@@ -56,6 +56,8 @@ export async function updateProvider(id: string, patch: ProviderUpdate): Promise
 export async function deleteProvider(id: string): Promise<'deleted' | 'not-found' | 'in-use'> {
   const selection = await getLlmSettings()
   if (selection && (selection.chat.providerId === id || selection.quick.providerId === id)) return 'in-use'
+  const { providerInUse } = await import('./agents')
+  if (await providerInUse(id)) return 'in-use'
   const deleted = await getDb().delete(llmProviders).where(eq(llmProviders.id, id)).returning({ id: llmProviders.id })
   return deleted.length > 0 ? 'deleted' : 'not-found'
 }
