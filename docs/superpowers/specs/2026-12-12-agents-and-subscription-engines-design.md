@@ -283,3 +283,18 @@ stage.
 - Table layout for agents and jobs.
 - How the transcript is formatted for each engine, as long as earlier turns cannot be mistaken for
   the owner's current message.
+
+## Addendum (2026-12-12, during planning): how tools reach the engines
+
+The plan replaces per-turn tool sessions hosted by web and api with a relay inside the runner. The
+runner serves each turn's tool list to the engine as a local MCP server. When the engine calls a tool,
+the runner pauses the turn and returns the call to the caller. The caller runs the tool where it runs
+today and resumes the turn with the result. On the caller side, a runner turn is wrapped as an
+ordinary model: an AI SDK `LanguageModelV3` in web, and a LangChain chat model in api.
+
+What this changes:
+
+- The runner still never executes a tool.
+- The runner never calls web or api, so it needs no route to them.
+- Tool cards, ordering, Stop, `maxSteps`, the debate's live events and checkpoints keep working through
+  the existing code paths, unchanged.
