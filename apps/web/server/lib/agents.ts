@@ -66,7 +66,13 @@ export async function createAgent(input: AgentInput): Promise<Agent> {
   await assertBackupAllowed(null, input)
   try {
     const [row] = await getDb().insert(agents).values({ ...input, ownerId: await getOwnerId() }).returning()
-    return toAgent(row!)
+    const agent = toAgent(row!)
+    // The first agent takes every job, so a new setup works with one step.
+    if (!await getJobAssignments()) {
+      const jobs = Object.fromEntries(JOBS.map(j => [j, agent.id])) as JobAssignments
+      await getDb().insert(appSettings).values({ key: AGENT_JOBS_KEY, value: jobs }).onConflictDoNothing()
+    }
+    return agent
   }
   catch (err) {
     if (nameTaken(err)) throw createError({ statusCode: 409, statusMessage: `An agent named ${input.name} already exists.` })

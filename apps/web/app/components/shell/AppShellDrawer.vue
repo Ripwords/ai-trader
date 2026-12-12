@@ -2,7 +2,7 @@
 <script setup lang="ts">
 import { useOpendStatus } from '~/composables/useOpendStatus'
 import { opendIndicator } from '~/utils/opend-indicator'
-import type { LlmSettings } from '../../../types/llm'
+import type { Agent, JobAssignments } from '../../../types/agent-config'
 
 const open = defineModel<boolean>('open', { default: false })
 
@@ -10,8 +10,12 @@ const open = defineModel<boolean>('open', { default: false })
 // carries both. Same fetch key as the header and settings page: one request.
 const { status: opend } = useOpendStatus()
 const broker = computed(() => opendIndicator(opend.value))
-const { data: llmSelection } = useFetch<{ selection: LlmSettings | null }>('/api/settings/llm/selection', { key: 'llm-selection' })
-const llmModel = computed(() => llmSelection.value?.selection?.chat.modelId ?? 'not set')
+const { data: agentSettings } = useFetch<{ agents: Agent[]; jobs: JobAssignments | null }>('/api/settings/agents', { key: 'agents' })
+// The chat job's agent: what a new chat talks to.
+const llmModel = computed(() => {
+  const id = agentSettings.value?.jobs?.chat
+  return agentSettings.value?.agents.find(a => a.id === id)?.name ?? 'not set'
+})
 
 const route = useRoute()
 // Auto-close on navigation so the drawer doesn't linger after a tap.
@@ -76,7 +80,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onKey) })
       <div class="drawer-foot">
         <StatusPill :tone="broker.tone" :label="broker.label" />
         <NuxtLink to="/settings" class="foot-model tap">
-          <span class="label-eyebrow">model</span>
+          <span class="label-eyebrow">agent</span>
           <span class="foot-model-value">{{ llmModel }}</span>
         </NuxtLink>
       </div>
