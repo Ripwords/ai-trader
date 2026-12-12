@@ -28,6 +28,10 @@ class Settings(BaseSettings):
 
     AGENTS_DAILY_COST_USD_CAP: float = 5.00
     WEB_INTERNAL_BASE_URL: str = "http://web:3000"
+    # The agent runner (Claude Code, Codex). Empty: agents on those engines fail
+    # with a clear message instead of a connection error.
+    RUNNER_URL: str = ""
+    RUNNER_SECRET: str = ""
 
     # --- Live trading safety rails (server-side defense in depth; the web
     # layer separately requires a typed confirmation phrase for REAL trades).

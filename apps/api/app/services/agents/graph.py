@@ -502,6 +502,7 @@ async def build_graph_locked(
     owner_context: OwnerContext | None = None,
     results_dir: Path | None = None,
     checkpointer: BaseCheckpointSaver | None = None,
+    run_id: str | None = None,
 ) -> TradingAgentsGraph:
     """Async wrapper around :func:`build_graph` that holds :data:`_build_lock`.
 
@@ -518,7 +519,7 @@ async def build_graph_locked(
     import sys
 
     models, overrides = await asyncio.gather(
-        llm_config.fetch_llm_config(), prompts_mod.fetch_prompt_overrides()
+        llm_config.fetch_llm_config(run_id), prompts_mod.fetch_prompt_overrides()
     )
     # Set here, not inside the gathered task, so it lands in the caller's
     # context: the run streams from this task or from one it spawns next.

@@ -10,27 +10,47 @@ from __future__ import annotations
 
 import re
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 import httpx
 import tradingagents.llm as ta_llm
 from langchain_core.language_models.chat_models import BaseChatModel
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 from app.settings import get_settings
 
 from .llm_timeouts import install_llm_timeout_patch
 
 ProviderKind = Literal["anthropic", "openai", "google", "deepseek", "openrouter"]
+PlanEngine = Literal["claude-code", "codex"]
+PLAN_ENGINES: frozenset[str] = frozenset({"claude-code", "codex"})
 
 
 class RoleModel(BaseModel):
-    kind: ProviderKind
+    """One debate role's agent: an API provider, or Claude Code or Codex on a plan."""
+
+    kind: ProviderKind | PlanEngine
     model_id: str
-    api_key: str
+    # Null for the plan engines, which sign in on the runner.
+    api_key: str | None = None
     # Null means the provider's default endpoint.
-    base_url: str | None
+    base_url: str | None = None
+    agent_id: str | None = None
+    name: str | None = None
+    effort: str | None = None
+    instructions: str = ""
+    web_search: bool = False
+
+    @property
+    def on_plan(self) -> bool:
+        return self.kind in PLAN_ENGINES
+
+    @model_validator(mode="after")
+    def _api_roles_carry_a_key(self) -> RoleModel:
+        if not self.on_plan and not self.api_key:
+            raise ValueError(f"{self.kind} needs an API key")
+        return self
 
 
 class LlmRuntimeConfig(BaseModel):
@@ -52,6 +72,9 @@ class RunModels:
     another run or a Settings change fetches different ones meanwhile."""
 
     chat: RoleModel | None = None
+    quick: RoleModel | None = None
+    # Runner-backed models built for this run, released when it ends.
+    runner_models: list[Any] = field(default_factory=list)
 
 
 _run_models: ContextVar[RunModels | None] = ContextVar("llm_run_models", default=None)
@@ -83,11 +106,14 @@ def _conflict_message(res: httpx.Response) -> str:
     return "No model provider is configured. Add one in Settings."
 
 
-async def fetch_llm_config() -> LlmRuntimeConfig:
+async def fetch_llm_config(run_id: str | None = None) -> LlmRuntimeConfig:
+    """The run's two agents. With ``run_id``, web pins them on the run the
+    first time, so a resume uses the agents the run started with."""
     settings = get_settings()
     async with httpx.AsyncClient(transport=_transport, timeout=15) as client:
         res = await client.get(
             f"{settings.WEB_INTERNAL_BASE_URL}/api/internal/llm-config",
+            params={"run": run_id} if run_id else None,
             headers={"authorization": f"Bearer {settings.INTERNAL_BEARER}"},
         )
     if res.status_code == 409:
@@ -97,7 +123,18 @@ async def fetch_llm_config() -> LlmRuntimeConfig:
     run_models = _run_models.get()
     if run_models is not None:
         run_models.chat = config.chat
+        run_models.quick = config.quick
     return config
+
+
+def release_run_models(run_models: RunModels) -> None:
+    """End engine turns a finished or failed run left paused on a tool call."""
+    for model in run_models.runner_models:
+        try:
+            model.release()
+        except Exception:  # noqa: BLE001 - cleanup must not mask the run's outcome
+            pass
+    run_models.runner_models.clear()
 
 
 # TradingAgents' ``init_chat_model`` registry key per kind. DeepSeek goes
@@ -117,8 +154,10 @@ _REASONING_KINDS: frozenset[ProviderKind] = frozenset({"anthropic", "openai", "g
 _OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 
 
-def ta_provider(kind: ProviderKind) -> ta_llm.LLMProvider:
-    return _TA_PROVIDER[kind]
+def ta_provider(kind: ProviderKind | PlanEngine) -> ta_llm.LLMProvider:
+    """TradingAgents' provider label. Only recorded on its config: both models
+    are seeded directly, so a plan engine's label is never used to build one."""
+    return _TA_PROVIDER.get(kind, "anthropic")  # type: ignore[arg-type]
 
 
 def _without_version(url: str) -> str:
@@ -135,8 +174,23 @@ def build_role_model(
     Goes through ``tradingagents.llm``'s constructors, looked up at call time,
     so patches installed on them (timeouts, retries) apply here too.
     """
+    if role.on_plan:
+        from .runner_model import RunnerChatModel, RunnerTurns
+
+        model = RunnerChatModel(
+            engine=role.kind,
+            model_id=role.model_id,
+            effort=role.effort or reasoning_effort,
+            instructions=role.instructions,
+            web_search=role.web_search,
+            turns=RunnerTurns(),
+        )
+        run_models = _run_models.get()
+        if run_models is not None:
+            run_models.runner_models.append(model)
+        return model
     install_llm_timeout_patch()
-    provider = _TA_PROVIDER[role.kind]
+    provider = _TA_PROVIDER[role.kind]  # type: ignore[index]
     if reasoning_effort and role.kind in _REASONING_KINDS:
         ta_llm._apply_reasoning(provider, reasoning_effort, kwargs)
     base_url = role.base_url

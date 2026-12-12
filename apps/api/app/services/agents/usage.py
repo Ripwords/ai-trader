@@ -50,6 +50,9 @@ class UsageAccumulator(AsyncCallbackHandler):
     def __init__(self) -> None:
         self.tokens_in: int = 0
         self.tokens_out: int = 0
+        # Tokens run on a Claude or ChatGPT plan: counted, never priced.
+        self.plan_tokens_in: int = 0
+        self.plan_tokens_out: int = 0
 
     async def on_chat_model_start(
         self,
@@ -80,6 +83,11 @@ class UsageAccumulator(AsyncCallbackHandler):
         # (some adapters) first. If usage is reported there, we trust it and
         # skip the per-generation scan.
         llm_output = response.llm_output or {}
+        if llm_output.get("billing") == "plan":
+            usage = llm_output.get("usage") or {}
+            self.plan_tokens_in += _coerce_int(usage.get("input_tokens"))
+            self.plan_tokens_out += _coerce_int(usage.get("output_tokens"))
+            return
         usage = llm_output.get("token_usage") or llm_output.get("usage")
         if usage:
             prompt = usage.get("prompt_tokens") or usage.get("input_tokens")
