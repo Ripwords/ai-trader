@@ -971,7 +971,6 @@ export async function resolveSymbol(input: string): Promise<SymbolResolution> {
     console.error('[yahoo] resolveSymbol failed', input, err)
     return { status: 'error' }
   }
-  if (results.length === 0) return { status: 'not_found' }
   // An exact case-insensitive Yahoo-ticker hit is the confident-match signal —
   // it's what disambiguates "US.MU" → Micron from fuzzy literal-string results.
   // Accept it across asset classes (equity, ETF, future like GC=F, index, FX,
@@ -980,18 +979,40 @@ export async function resolveSymbol(input: string): Promise<SymbolResolution> {
   const exact = results.find(
     r => r.yahoo.toUpperCase() === expectedYahoo.toUpperCase(),
   )
-  if (exact) {
+  // Yahoo's search sometimes leaves the exact ticker out (it answered "KO"
+  // with indexes and futures only), and that answer is cached for an hour.
+  // The ticker's own quote is just as exact, so ask for it before giving up.
+  const match = exact ?? await quoteListing(expectedYahoo)
+  if (match) {
     return {
       status: 'resolved',
-      symbol: exact.moomoo ?? exact.yahoo,
-      moomoo: exact.moomoo,
-      yahoo: exact.yahoo,
-      name: exact.name,
-      exchange: exact.exchange,
-      quoteType: exact.type,
+      symbol: match.moomoo ?? match.yahoo,
+      moomoo: match.moomoo,
+      yahoo: match.yahoo,
+      name: match.name,
+      exchange: match.exchange,
+      quoteType: match.type,
     }
   }
+  if (results.length === 0) return { status: 'not_found' }
   return { status: 'ambiguous', candidates: results.slice(0, 8) }
+}
+
+/** The listing for exactly this Yahoo ticker, from its quote; null when Yahoo has none. */
+async function quoteListing(yahooSymbol: string): Promise<SymbolSearchResult | null> {
+  const q = await yahoo.quote(yahooSymbol, {}, { validateResult: false }).catch(() => undefined) as {
+    symbol?: string; shortName?: string; longName?: string; exchange?: string; fullExchangeName?: string; typeDisp?: string; quoteType?: string
+  } | undefined
+  if (!q?.symbol || q.symbol.toUpperCase() !== yahooSymbol.toUpperCase()) return null
+  const exchange = q.fullExchangeName ?? q.exchange ?? ''
+  return {
+    // The exchange code (NMS, NYQ) is what places a Nasdaq listing; its display name is "NasdaqGS".
+    moomoo: fromYahooSymbol(q.symbol, `${exchange} ${q.exchange ?? ''}`),
+    yahoo: q.symbol,
+    name: q.shortName ?? q.longName ?? '',
+    exchange,
+    type: q.typeDisp ?? q.quoteType ?? '',
+  }
 }
 
 const fetchFxRate = defineCachedFunction(

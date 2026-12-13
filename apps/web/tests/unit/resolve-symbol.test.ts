@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const search = vi.fn()
+const quote = vi.fn()
 
 vi.mock('yahoo-finance2', () => ({
   default: class {
     search = (...args: unknown[]) => search(...args)
+    quote = (...args: unknown[]) => quote(...args)
   },
 }))
 
@@ -16,6 +18,8 @@ let searchSymbols: SearchSymbols
 beforeEach(async () => {
   vi.resetModules()
   search.mockReset()
+  quote.mockReset()
+  quote.mockResolvedValue(undefined)
   // Nitro auto-import, absent under plain vitest: pass the fn through uncached.
   vi.stubGlobal('defineCachedFunction', (fn: unknown) => fn)
   const mod = await import('../../server/lib/yahoo')
@@ -129,6 +133,46 @@ describe('resolveSymbol', () => {
       expect(r.candidates.length).toBe(2)
       expect(r.candidates[0]?.yahoo).toBe('BNK.TO')
     }
+  })
+
+  it('resolves the exact ticker from its quote when the search leaves it out', async () => {
+    // Yahoo's search sometimes answers "KO" with indexes and futures only, and
+    // that answer is cached for an hour.
+    search.mockResolvedValue({
+      quotes: [
+        { symbol: '^KS11', shortname: 'KOSPI', exchDisp: 'Korea', typeDisp: 'Index' },
+        { symbol: 'KORU', shortname: 'Direxion South Korea Bull 3X', exchDisp: 'NYSEArca', typeDisp: 'ETF' },
+      ],
+    })
+    quote.mockResolvedValue({
+      symbol: 'KO', shortName: 'Coca-Cola Company (The)', exchange: 'NYQ', fullExchangeName: 'NYSE', typeDisp: 'Equity', quoteType: 'EQUITY',
+    })
+
+    expect(await resolveSymbol('US.KO')).toEqual({
+      status: 'resolved',
+      symbol: 'US.KO',
+      moomoo: 'US.KO',
+      yahoo: 'KO',
+      name: 'Coca-Cola Company (The)',
+      exchange: 'NYSE',
+      quoteType: 'Equity',
+    })
+    expect(quote).toHaveBeenCalledWith('KO', {}, { validateResult: false })
+  })
+
+  it('maps a Nasdaq quote to a moomoo symbol by its exchange code', async () => {
+    search.mockResolvedValue({ quotes: [] })
+    quote.mockResolvedValue({ symbol: 'GOOG', shortName: 'Alphabet Inc.', exchange: 'NMS', fullExchangeName: 'NasdaqGS', quoteType: 'EQUITY' })
+
+    expect(await resolveSymbol('GOOG')).toMatchObject({ status: 'resolved', symbol: 'US.GOOG', exchange: 'NasdaqGS', quoteType: 'EQUITY' })
+  })
+
+  it('stays ambiguous when the direct quote fails or names another ticker', async () => {
+    search.mockResolvedValue({ quotes: [{ symbol: 'BANKX', shortname: 'Some Bank B', exchDisp: 'NASDAQ', typeDisp: 'Equity' }] })
+    quote.mockRejectedValueOnce(new Error('Not Found'))
+    expect((await resolveSymbol('BANK')).status).toBe('ambiguous')
+    quote.mockResolvedValueOnce({ symbol: 'BANKX', shortName: 'Some Bank B', exchange: 'NMS' })
+    expect((await resolveSymbol('BANK')).status).toBe('ambiguous')
   })
 
   it('returns not_found when search yields no quotes', async () => {
