@@ -6,6 +6,13 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import type { Turn } from './turns.js'
 
 /**
+ * A tool call can wait on the caller for an hour (a debate). The engines'
+ * HTTP clients give up on a request that has been silent for 300 s, so the
+ * result streams as SSE and a note goes out on it at this interval.
+ */
+const KEEPALIVE_MS = 30_000
+
+/**
  * The engines reach a turn's tools here. Nothing is executed: every call is
  * handed to the turn, which passes it to the caller and waits for the result.
  * Listens on loopback only, under a per-turn secret path.
@@ -44,18 +51,33 @@ export class McpRelay {
       return
     }
     const body = await readJson(req)
-    const server = new Server({ name: 'app', version: '1.0.0' }, { capabilities: { tools: {} } })
+    const server = new Server({ name: 'app', version: '1.0.0' }, { capabilities: { tools: {}, logging: {} } })
     server.setRequestHandler(ListToolsRequestSchema, async () => ({
       tools: turn.req.tools.map(t => ({ name: t.name, description: t.description, inputSchema: t.inputSchema as { type: 'object' } })),
     }))
-    server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       const known = turn.req.tools.some(t => t.name === request.params.name)
       if (!known) return { content: [{ type: 'text', text: `Unknown tool ${request.params.name}` }], isError: true }
-      const result = await turn.callTool(request.params.name, request.params.arguments ?? {})
-      return { content: [{ type: 'text', text: result.output }], isError: result.isError }
+      const progressToken = extra._meta?.progressToken
+      let beats = 0
+      const keepalive = setInterval(() => {
+        beats++
+        const note = progressToken !== undefined
+          ? { method: 'notifications/progress' as const, params: { progressToken, progress: beats, message: `${request.params.name} is still running` } }
+          : { method: 'notifications/message' as const, params: { level: 'debug' as const, data: `${request.params.name} is still running` } }
+        void extra.sendNotification(note).catch(() => {})
+      }, KEEPALIVE_MS)
+      try {
+        const result = await turn.callTool(request.params.name, request.params.arguments ?? {})
+        return { content: [{ type: 'text', text: result.output }], isError: result.isError }
+      }
+      finally {
+        clearInterval(keepalive)
+      }
     })
     // Stateless: a fresh server and transport per request, so no session to lose.
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })
+    // SSE, not a single JSON reply, so a long call can send keepalives.
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined })
     res.on('close', () => {
       void transport.close()
       void server.close()

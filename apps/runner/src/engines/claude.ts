@@ -6,7 +6,7 @@ import { engineEnv, runnerHome } from '../env.js'
 
 const EFFORTS: readonly EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max']
 /** Longer than the slowest tool (a debate run), in ms. */
-const TOOL_TIMEOUT_MS = String(65 * 60 * 1000)
+const TOOL_TIMEOUT_MS = 65 * 60 * 1000
 
 export const claudeTokenPath = () => join(runnerHome(), 'claude-token')
 
@@ -25,7 +25,10 @@ export async function claudeEnv(): Promise<Record<string, string>> {
     DISABLE_TELEMETRY: '1',
     DISABLE_ERROR_REPORTING: '1',
     ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
-    MCP_TOOL_TIMEOUT: TOOL_TIMEOUT_MS,
+    MCP_TOOL_TIMEOUT: String(TOOL_TIMEOUT_MS),
+    // Claude Code also aborts a tool call that is silent for 300 s, separately
+    // from the timeout above. A debate tool is silent for minutes.
+    CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT: String(TOOL_TIMEOUT_MS),
   }
 }
 
@@ -42,7 +45,7 @@ export function claudeOptions(req: TurnRequest, ctx: Pick<EngineContext, 'mcpUrl
     settingSources: [],
     strictMcpConfig: true,
     permissionMode: 'dontAsk',
-    mcpServers: ctx.mcpUrl ? { app: { type: 'http', url: ctx.mcpUrl, alwaysLoad: true } } : {},
+    mcpServers: ctx.mcpUrl ? { app: { type: 'http', url: ctx.mcpUrl, alwaysLoad: true, timeout: TOOL_TIMEOUT_MS } } : {},
     ...(req.outputSchema ? { outputFormat: { type: 'json_schema', schema: req.outputSchema } } : {}),
     cwd: ctx.workDir,
     env,
