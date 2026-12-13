@@ -93,7 +93,7 @@ export async function startTurn(req: RunnerTurnRequest, cls: TurnClass, signal?:
 /** Hands tool results to a paused turn; yields its next segment. */
 export async function resumeTurn(turnId: string, results: Array<{ callId: string; output: string; isError?: boolean }>, signal?: AbortSignal): Promise<AsyncGenerator<RunnerEvent>> {
   const res = await call(`/turns/${turnId}/results`, { method: 'POST', body: JSON.stringify({ results }), signal: signal ?? new AbortController().signal })
-  if (res.status === 404) throw new Error('The agent\'s turn timed out while a tool was running. Send the message again.')
+  if (res.status === 404) throw new Error('The agent runner lost this reply: it restarted, or the reply waited too long on a tool. Send the message again.')
   if (!res.ok) throw await failure(res)
   return ndjson(res)
 }
