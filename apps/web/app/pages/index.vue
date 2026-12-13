@@ -396,6 +396,13 @@ async function stopReply() {
   if (id === chatId.value) await loadConversation(id)
 }
 
+// One button sends, stops and retries; Nuxt UI labels it "Send prompt" in every state.
+const submitLabel = computed(() => {
+  if (chat.status === 'submitted' || chat.status === 'streaming') return 'Stop reply'
+  if (chat.status === 'error') return 'Retry'
+  return 'Send prompt'
+})
+
 const interruption = computed(() => interruptionOf({
   status: chat.status,
   error: chat.error,
@@ -1120,6 +1127,7 @@ const liveStatusText = computed(() => {
                   color="neutral"
                   variant="solid"
                   :ui="SUBMIT_UI"
+                  :aria-label="submitLabel"
                   @stop="stopReply()"
                   @reload="chat.regenerate()"
                 />
@@ -1138,6 +1146,7 @@ const liveStatusText = computed(() => {
                   color="neutral"
                   variant="solid"
                   :ui="SUBMIT_UI"
+                  :aria-label="submitLabel"
                   @stop="stopReply()"
                   @reload="chat.regenerate()"
                 />

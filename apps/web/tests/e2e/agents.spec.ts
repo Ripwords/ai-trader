@@ -78,11 +78,20 @@ async function send(page: Page, text: string) {
   await box.press('Enter')
 }
 
-/** Waits for the newest reply to finish, and remembers its thread for cleanup. */
-async function waitForReply(page: Page, timeout = 4 * 60_000) {
-  await expect(page.getByTestId('reply-agent').last()).toBeVisible({ timeout })
+/**
+ * Waits until the thread holds `replies` saved replies, and remembers it for
+ * cleanup. The agent label shows as soon as a reply starts, so it can't say
+ * the reply is done; the saved thread can.
+ */
+async function waitForReply(page: Page, replies = 1, timeout = 4 * 60_000) {
+  await expect(page.getByTestId('reply-agent')).toHaveCount(replies, { timeout })
   const id = new URL(page.url()).searchParams.get('c')
-  if (id && !createdThreads.includes(id)) createdThreads.push(id)
+  expect(id, 'the chat has a thread').toBeTruthy()
+  if (!createdThreads.includes(id!)) createdThreads.push(id!)
+  await expect.poll(async () => {
+    const thread = await (await page.request.get(`/api/conversations/${id}`)).json() as { messages?: Array<{ role: string }> }
+    return thread.messages?.filter(m => m.role === 'assistant').length ?? 0
+  }, { timeout }).toBe(replies)
 }
 
 test.beforeAll(async ({ browser }) => {
@@ -153,7 +162,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
 
       // The follow-up only makes sense with the first answer in the history.
       await send(page, 'Which of those two had the higher last price? Answer with just the ticker.')
-      await expect(page.getByTestId('reply-agent')).toHaveCount(2, { timeout: 4 * 60_000 })
+      await waitForReply(page, 2)
       const answer = page.locator('[data-role=assistant], .prose-invert').last()
       await expect(answer).toContainText(/NVDA|AAPL/)
 
