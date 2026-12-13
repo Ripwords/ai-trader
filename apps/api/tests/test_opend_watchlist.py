@@ -74,3 +74,64 @@ def test_modify_raises_on_error():
     a = OpendAdapter(host="ignored", port=0, _ctx_factory=lambda: _ctx)
     with pytest.raises(OpendError):
         a.add_watchlist_item("US.AAPL", group="All")
+
+
+class CountingCtx(FakeWatchlistCtx):
+    """Counts list calls; `fail` can be flipped between calls."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.list_calls = 0
+
+    def get_user_security(self, group):
+        self.list_calls += 1
+        if self._fail:
+            return -1, "Get Watchlist Groups request failed due to high frequency. Maximum 10 times per 30 seconds."
+        return super().get_user_security(group)
+
+
+def _adapter(ctx, clock):
+    return OpendAdapter(host="ignored", port=0, _ctx_factory=lambda: ctx, _now=lambda: clock[0])
+
+
+def test_list_watchlist_reuses_a_recent_answer():
+    ctx = CountingCtx(security_payload=[{"code": "US.NVDA", "name": "NVIDIA", "group": "All"}])
+    clock = [1000.0]
+    a = _adapter(ctx, clock)
+    a.list_watchlist(group="All")
+    clock[0] += 10
+    assert [i.code for i in a.list_watchlist(group="All")] == ["US.NVDA"]
+    assert ctx.list_calls == 1
+    clock[0] += 10
+    a.list_watchlist(group="All")
+    assert ctx.list_calls == 2
+
+
+def test_adding_or_removing_drops_the_saved_list():
+    ctx = CountingCtx(security_payload=[{"code": "US.NVDA", "name": "NVIDIA", "group": "All"}])
+    clock = [1000.0]
+    a = _adapter(ctx, clock)
+    a.list_watchlist(group="All")
+    a.add_watchlist_item("US.AAPL", group="All")
+    a.list_watchlist(group="All")
+    assert ctx.list_calls == 2
+    a.remove_watchlist_item("US.AAPL", group="All")
+    a.list_watchlist(group="All")
+    assert ctx.list_calls == 3
+
+
+def test_a_refused_list_serves_the_last_good_one():
+    ctx = CountingCtx(security_payload=[{"code": "US.NVDA", "name": "NVIDIA", "group": "All"}])
+    clock = [1000.0]
+    a = _adapter(ctx, clock)
+    a.list_watchlist(group="All")
+    ctx._fail = True
+    clock[0] += 60
+    assert [i.code for i in a.list_watchlist(group="All")] == ["US.NVDA"]
+
+
+def test_a_refused_list_with_nothing_saved_still_raises():
+    ctx = CountingCtx(fail=True)
+    a = _adapter(ctx, [1000.0])
+    with pytest.raises(OpendError):
+        a.list_watchlist(group="All")

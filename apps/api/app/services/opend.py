@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any
@@ -9,6 +10,9 @@ from app.schemas.quote import Bar, KLineResponse, KLineType, OrderBook, OrderBoo
 from app.schemas.trade import Account, Fill, Order, PlaceOrderResult, Portfolio, Position
 from app.services.order_rules import OrderRuleError, check_modify_order, check_place_order
 from app.schemas.watchlist import WatchlistItem
+
+# How long a watchlist read is reused. moomoo allows 10 reads per 30 s.
+WATCHLIST_TTL_S = 15.0
 
 
 class OpendError(RuntimeError):
@@ -210,6 +214,7 @@ class OpendAdapter:
         report_currency: str = _DEFAULT_REPORT_CURRENCY,
         _ctx_factory: Callable[[], Any] | None = None,
         _trade_ctx_factory: Callable[[], Any] | None = None,
+        _now: Callable[[], float] = time.monotonic,
     ) -> None:
         normalized = (report_currency or "").strip().upper()
         if normalized not in _SUPPORTED_REPORT_CURRENCIES:
@@ -223,6 +228,11 @@ class OpendAdapter:
         self._report_currency = normalized
         self._ctx_factory = _ctx_factory or self._default_ctx_factory
         self._trade_ctx_factory = _trade_ctx_factory or self._default_trade_ctx_factory
+        self._now = _now
+        # group -> (fetched at, items). moomoo allows 10 watchlist reads per
+        # 30 s, and every page load asks for it.
+        self._watchlist_cache: dict[str, tuple[float, list[WatchlistItem]]] = {}
+        self._watchlist_lock = threading.Lock()
 
     def _default_ctx_factory(self) -> Any:
         # OpenD enforces InitConnect-handshake encryption on every non-loopback
@@ -357,6 +367,22 @@ class OpendAdapter:
         }
 
     def list_watchlist(self, *, group: str = "All") -> list[WatchlistItem]:
+        """The group's watchlist, reused for WATCHLIST_TTL_S. When moomoo
+        refuses (it allows 10 reads per 30 s), the last good list is served."""
+        with self._watchlist_lock:
+            cached = self._watchlist_cache.get(group)
+            if cached and self._now() - cached[0] < WATCHLIST_TTL_S:
+                return list(cached[1])
+            try:
+                items = self._fetch_watchlist(group)
+            except OpendError:
+                if cached:
+                    return list(cached[1])
+                raise
+            self._watchlist_cache[group] = (self._now(), items)
+            return list(items)
+
+    def _fetch_watchlist(self, group: str) -> list[WatchlistItem]:
         ctx = self._ctx_factory()
         try:
             ret, data = ctx.get_user_security(group)
@@ -394,6 +420,9 @@ class OpendAdapter:
                 ctx.close()
             except Exception:
                 pass
+        # A change in one group shows in "All" too, so every saved list goes.
+        with self._watchlist_lock:
+            self._watchlist_cache.clear()
         if ret != 0:
             raise OpendError(f"modify_user_security {op_name} failed: {data}")
 
