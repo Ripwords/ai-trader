@@ -34,3 +34,7 @@ dist/
 # RSA key shared with OpenD for encrypted trade channel — never commit.
 secrets/
 apps/api/secrets/
+
+# playwright test output
+test-results/
+playwright-report/

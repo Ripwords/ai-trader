@@ -52,6 +52,12 @@ The owner's definition of done: the agents, all the AI tools, and research work.
   Anthropic's hosting guide suggests starting at 1 GiB per agent, so give the runner a compose memory
   limit and keep the turn limit configurable.
 - apps/web dependencies change through `npx pnpm@9` only.
+- **Local mode only (owner requirement, 2026-12-12).** Engines run their agent loop on the owner's
+  machine. Never use Codex cloud tasks, Claude remote or cloud sessions, claude.ai connectors, Remote
+  Control, or session sync. Nothing persists to the owner's cloud accounts. Claude runs with
+  `persistSession: false`, telemetry, error reporting and non-essential traffic off. Codex threads are
+  `ephemeral`, with `history.persistence = "none"`, analytics, feedback and OTel off, and remote plugins
+  and the daemon off. The only data that leaves is each model call to Anthropic or OpenAI.
 
 ## Approaches considered
 

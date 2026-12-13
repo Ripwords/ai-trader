@@ -6,13 +6,15 @@ import {
   getOwnerId,
   getThread,
   keepThrough,
+  setThreadAgent,
   titleFromText,
 } from '../db/repo'
 import { getApiClient } from '../llm/http'
 import { getGhostfolioStatus, getGhostfolioTools, type GhostfolioStatus } from '../llm/mcp'
 import { buildSystemPrompt } from '../llm/chat-context'
 import { loadChatPromptInputs, type ChatPromptInputs } from '../lib/prompts/chat-runtime'
-import { resolveModel, supportsForcedToolChoice } from '../llm/model'
+import { resolveAgent, supportsForcedToolChoice } from '../llm/model'
+import { toolsFor } from '../llm/tool-access'
 import { makeTools } from '../llm/tools'
 import { buildToolGuide, isToolsGuideCommand, TOOLS_GUIDE_INTRO } from '../llm/tool-catalog'
 import { TOOL_GUIDE_PART_TYPE } from '../../types/tool-guide'
@@ -41,6 +43,8 @@ interface ChatBody {
   // The client's id for this send, so Stop can reach it before the client
   // knows the thread or before the generation has started.
   requestId?: string
+  // The agent picked for this chat. Omitted: the chat's saved agent, else the chat job's.
+  agentId?: string | null
 }
 
 export default defineEventHandler(async (event) => {
@@ -50,18 +54,18 @@ export default defineEventHandler(async (event) => {
   }
   const newestUser = [...body.messages].reverse().find(m => m.role === 'user')
   const newestUserText = extractText(newestUser?.parts as unknown[] | undefined)
-  // /tools is answered from the tool catalog, with no model: it works even
-  // when no provider is configured, and costs nothing.
-  const resolved = isToolsGuideCommand(newestUserText) ? null : await resolveModel('chat')
-
   const ownerId = await getOwnerId()
 
   // Resolve thread: validate provided id OR create one from the first user message.
   let threadId = body.chatId
-  if (threadId) {
-    const existing = await getThread(ownerId, threadId)
-    if (!existing) threadId = undefined
-  }
+  const existing = threadId ? await getThread(ownerId, threadId) : null
+  if (!existing) threadId = undefined
+  const pickedAgent = typeof body.agentId === 'string' && UUID.test(body.agentId) ? body.agentId : null
+  // /tools is answered from the tool catalog, with no model: it works even
+  // when no provider is configured, and costs nothing.
+  const resolved = isToolsGuideCommand(newestUserText)
+    ? null
+    : await resolveAgent('chat', { agentId: pickedAgent ?? existing?.agentId ?? null })
   if (!threadId) {
     const title = titleFromText(newestUserText || 'New chat')
     threadId = await createThread(ownerId, title)
@@ -74,13 +78,16 @@ export default defineEventHandler(async (event) => {
   }
 
   const thread = threadId
+  if (pickedAgent && resolved && existing?.agentId !== resolved.agent.id) await setThreadAgent(thread, resolved.agent.id)
 
   const recordUsage = async (usage: { inputTokens?: number; outputTokens?: number }) => {
     if (!resolved) return
     const { recordUsageSafely } = await import('../lib/llm-cost')
+    const answered = resolved.answered()
     await recordUsageSafely({
       source: 'chat',
-      modelSpec: resolved.spec,
+      modelSpec: answered.spec,
+      billing: answered.billing,
       inputTokens: usage.inputTokens ?? 0,
       outputTokens: usage.outputTokens ?? 0,
     })
@@ -145,7 +152,7 @@ export default defineEventHandler(async (event) => {
           within<Partial<ChatPromptInputs>>(loadChatPromptInputs(), PROMPT_PREP_MS, {}),
           loadMemories(ownerId),
         ])
-        const tools = stopOnAbort({ ...makeTools(client, { event, latestUserText: newestUserText, latestUserMessageId: newestUser?.id }), ...ghostfolioTools })
+        const tools = stopOnAbort(toolsFor(resolved.agent.toolAccess, { ...makeTools(client, { event, latestUserText: newestUserText, latestUserMessageId: newestUser?.id }), ...ghostfolioTools }))
 
         const modelMessages = trimHistory(await convertToModelMessages(
           body.messages as Parameters<typeof convertToModelMessages>[0],
@@ -189,10 +196,25 @@ export default defineEventHandler(async (event) => {
           onAbort: recordSpent,
         })
         const replyEnding = watchReplyEnding(maxSteps)
-        writer.merge(result.toUIMessageStream({ onError, messageMetadata: ({ part }) => replyEnding(part) }))
+        writer.merge(result.toUIMessageStream({
+          onError,
+          messageMetadata: ({ part }) => {
+            const ending = replyEnding(part)
+            if (part.type !== 'start' && part.type !== 'finish') return ending
+            // Which agent wrote the reply; on finish, also whether its backup did.
+            const answered = resolved.answered()
+            return {
+              ...ending,
+              agent: answered.agent.name,
+              ...(resolved.backup.used ? { viaBackup: { for: resolved.agent.name, reason: resolved.backup.reason?.message ?? '' } } : {}),
+            }
+          },
+        }))
       },
       onError,
       onFinish: async ({ responseMessage, isAborted }) => {
+        // An engine turn left paused (step limit, Stop) is ended here.
+        await resolved?.release()
         await recordSpent()
         // A reply that ended early says so on reload, where the live error is gone.
         const ending = isAborted ? { stopped: true } : failure ? { error: failure } : null
@@ -292,6 +314,8 @@ function loadMemories(ownerId: string): Promise<string[]> {
     })
   return within(read, MEMORY_MS, [])
 }
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 function busy() {
   return createError({ statusCode: 409, statusMessage: 'a reply is still in progress on this chat', data: { code: 'chat_busy' } })

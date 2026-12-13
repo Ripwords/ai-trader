@@ -74,7 +74,7 @@ export type AgentEvent =
   | { type: 'valuation'; status: 'ok' | 'multiples_only' | 'unavailable'; reason: string | null }
   | { type: 'valuation-veto'; original_rating: string; effective_rating: string; reason: string; rating_cap: string }
   | { type: 'final-state'; state: Record<string, unknown> }
-  | { type: 'run-end'; run_id: string; tokens_in: number; tokens_out: number; cost_usd: number }
+  | { type: 'run-end'; run_id: string; tokens_in: number; tokens_out: number; cost_usd: number; plan_tokens_in?: number; plan_tokens_out?: number }
   | { type: 'error'; node?: string; message: string }
   // Transport keepalive from the api; never persisted or rendered.
   | { type: 'heartbeat' }

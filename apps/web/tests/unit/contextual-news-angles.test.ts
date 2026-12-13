@@ -4,7 +4,7 @@ import { stubNitroCache } from '../fixtures/nitro-cache'
 const generateObjectMock = vi.fn()
 vi.mock('ai', () => ({ generateObject: generateObjectMock }))
 vi.mock('../../server/llm/model', () => ({
-  resolveModel: async () => ({ model: {}, spec: 'anthropic/claude-haiku-4-5-20251001', providerKind: 'anthropic', modelId: 'claude-haiku-4-5-20251001' }),
+  resolveAgent: async () => ({ model: {}, spec: 'anthropic/claude-haiku-4-5-20251001', providerKind: 'anthropic', modelId: 'claude-haiku-4-5-20251001', answered: () => ({ spec: 'anthropic/claude-haiku-4-5-20251001', billing: 'api' }) }),
 }))
 vi.mock('../../server/lib/llm-cost', () => ({ recordUsageSafely: vi.fn() }))
 const promptOverrides = vi.hoisted(() => ({ value: {} as Record<string, string> }))

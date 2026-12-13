@@ -1,7 +1,7 @@
 import { generateText, stepCountIs, tool } from 'ai'
 import { describe, expect, it } from 'vitest'
 import { buildSystemPrompt } from '../../server/llm/chat-context'
-import { resolveModel } from '../../server/llm/model'
+import { resolveAgent } from '../../server/llm/model'
 import { makeTools } from '../../server/llm/tools'
 import type { ApiClient } from '../../server/llm/http'
 
@@ -145,7 +145,7 @@ interface AnswerResult {
 
 async function ask(question: string, overrides: Record<string, unknown>): Promise<AnswerResult> {
   const result = await generateText({
-    model: (await resolveModel('chat')).model,
+    model: (await resolveAgent('chat')).model,
     system: buildSystemPrompt('ok'),
     prompt: question,
     tools: evalTools(overrides) as never,
@@ -163,7 +163,7 @@ function digits(text: string): string {
 d('golden portfolio questions', () => {
   it('has a chat model selected in Settings', async () => {
     // Reads the selection from the database: EVAL_LLM=1 needs DATABASE_URL and ENCRYPTION_KEY.
-    await expect(resolveModel('chat')).resolves.toBeTruthy()
+    await expect(resolveAgent('chat')).resolves.toBeTruthy()
   })
 
   it('"check my portfolio" reads the investments layer, not net worth', async () => {

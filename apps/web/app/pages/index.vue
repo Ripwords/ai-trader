@@ -20,6 +20,7 @@ import { createChatFetch } from '../lib/chat-transport'
 import { buildMirrorStyle, cycleIndex, filterCommandPalette, splitSlashHighlight, type PaletteItem } from '../lib/slash'
 import { DEFAULT_SUGGESTIONS } from '../../server/lib/chat-suggestions'
 import { dayPart, type DayPart } from '../utils/greeting'
+import type { Agent, JobAssignments } from '../../types/agent-config'
 
 definePageMeta({ title: 'chat' })
 
@@ -34,6 +35,24 @@ const MAX_STEPS_MIN = 1
 const MAX_STEPS_MAX = 100
 const DEFAULT_MAX_STEPS = 30
 const maxSteps = ref(DEFAULT_MAX_STEPS)
+
+// The agent this chat talks to. Null: the chat's saved agent, else the chat job's.
+const { data: agentSettings } = useFetch<{ agents: Agent[]; jobs: JobAssignments | null }>('/api/settings/agents', { key: 'agents' })
+const chatAgentId = ref<string | null>(null)
+const agentItems = computed(() => (agentSettings.value?.agents ?? []).map(a => ({ label: a.name, value: a.id })))
+const shownAgentId = computed(() => chatAgentId.value ?? agentSettings.value?.jobs?.chat)
+function pickAgent(id: string): void {
+  chatAgentId.value = id
+  scheduleContextEstimate(0)
+}
+/** Who wrote a reply, and whether a backup answered for the chat's agent. */
+function replyAgent(message: UIMessage): string | null {
+  const meta = message.metadata as { agent?: unknown; viaBackup?: { for?: unknown } } | undefined
+  if (!meta || typeof meta.agent !== 'string') return null
+  return meta.viaBackup && typeof meta.viaBackup.for === 'string'
+    ? `${meta.agent}, as backup for ${meta.viaBackup.for}`
+    : meta.agent
+}
 onMounted(() => {
   const saved = Number(localStorage.getItem('chat:maxSteps'))
   if (Number.isFinite(saved) && saved >= MAX_STEPS_MIN && saved <= MAX_STEPS_MAX) {
@@ -288,7 +307,7 @@ const chat = new Chat({
     prepareSendMessagesRequest: ({ messages, body }) => {
       pendingRequest = generateId()
       return {
-        body: { ...body, messages, chatId: chatId.value, maxSteps: maxSteps.value, requestId: pendingRequest },
+        body: { ...body, messages, chatId: chatId.value, maxSteps: maxSteps.value, requestId: pendingRequest, agentId: chatAgentId.value },
       }
     },
     prepareReconnectToStreamRequest: () => ({ api: `/api/chat/${chatId.value}/stream` }),
@@ -428,13 +447,15 @@ async function loadConversation(id: string | null) {
   if (!id) {
     chat.messages = []
     activeConversationMetadata.value = null
+    chatAgentId.value = null
     scheduleContextEstimate(0)
     return
   }
   try {
-    const r = await $fetch<{ metadata: ConversationMetadata; messages: UIMessage[] }>(`/api/conversations/${id}`)
+    const r = await $fetch<{ metadata: ConversationMetadata; messages: UIMessage[]; thread?: { agentId?: string | null } }>(`/api/conversations/${id}`)
     chat.messages = (r.messages || []) as UIMessage[]
     activeConversationMetadata.value = r.metadata
+    chatAgentId.value = r.thread?.agentId ?? null
     scheduleContextEstimate(0)
   } catch (e) {
     console.error('failed to load conversation', e)
@@ -606,7 +627,7 @@ async function refreshContextEstimate() {
   try {
     const info = await $fetch<ChatContextInfo>('/api/chat-context', {
       method: 'POST',
-      body: { messages: chat.messages },
+      body: { messages: chat.messages, chatId: chatId.value, agentId: chatAgentId.value },
     })
     if (seq !== contextSeq) return
     contextInfo.value = info
@@ -826,6 +847,13 @@ const liveStatusText = computed(() => {
           >
             {{ replyEnding(message)?.kind === 'stopped' ? 'stopped' : 'ended with an error' }}
           </p>
+          <p
+            v-if="message.role === 'assistant' && replyAgent(message) && agentItems.length > 1"
+            class="text-sm text-[var(--paper-3)]"
+            data-testid="reply-agent"
+          >
+            {{ replyAgent(message) }}
+          </p>
         </template>
         <template #actions="{ message }">
           <template v-if="!isMessageStreaming(message)">
@@ -907,6 +935,18 @@ const liveStatusText = computed(() => {
               <span class="truncate">{{ liveStatusText }}</span>
             </span>
             <span v-else />
+            <ClientOnly>
+              <USelect
+                v-if="agentItems.length > 1"
+                :model-value="shownAgentId ?? undefined"
+                :items="agentItems"
+                variant="ghost"
+                class="shrink-0 ml-auto normal-case font-sans"
+                aria-label="agent for this chat"
+                data-testid="chat-agent-picker"
+                @update:model-value="pickAgent($event)"
+              />
+            </ClientOnly>
             <button
               type="button"
               class="tap shrink-0 inline-flex items-center gap-1.5 min-h-8 hover:text-[var(--accent)]"
@@ -933,7 +973,7 @@ const liveStatusText = computed(() => {
             class="space-y-3 border hairline rounded-[var(--radius-sm)] bg-[var(--ink-2)] p-3 font-mono text-xs text-[var(--paper-3)]"
           >
             <div class="flex items-baseline justify-between gap-3 min-w-0">
-              <span class="shrink-0">model</span>
+              <span class="shrink-0">agent model</span>
               <span class="min-w-0 truncate text-[var(--paper-2)]">{{ contextInfo?.modelSpec ?? (contextError ? 'unknown' : 'loading…') }}</span>
             </div>
 

@@ -22,7 +22,11 @@ Self-hosted trading copilot. Chat with an AI that has tools for moomoo market da
 
 - Docker Desktop (or compose v2)
 - moomoo OpenD installed on the host machine and **logged in**, listening on `127.0.0.1:11111`
-- An API key for at least one online model provider: Anthropic, OpenAI, Google, DeepSeek, or OpenRouter. You add it in the app under Settings, not in `.env`.
+- A model to run the assistant on, either or both of:
+  - an API key for an online provider (Anthropic, OpenAI, Google, DeepSeek or OpenRouter), or
+  - a Claude plan (for Claude Code) or a ChatGPT plan (for Codex).
+
+  You set these up in the app under Settings, not in `.env`.
 - (Optional but recommended) Tavily API key for news/web search — without it, search tools surface a clean error message and the rest still works
 
 ## First run
@@ -34,6 +38,8 @@ cp .env.example .env
 #   SESSION_SECRET     — at least 32 random bytes; changing it signs everyone out
 #   INTERNAL_BEARER    — used between Nuxt and FastAPI; generate with `openssl rand -base64 32`
 #   ENCRYPTION_KEY     — encrypts stored provider keys; generate with `openssl rand -base64 32`
+#   RUNNER_SECRET      — lets web and api use the agent runner (Claude Code, Codex);
+#                        generate with `openssl rand -base64 32`. Leave it empty to use API keys only.
 #   The web service refuses to start while INTERNAL_BEARER or ENCRYPTION_KEY is
 #   the `change-me…` example value or shorter than 32 characters.
 #   TAVILY_API_KEY     — tvly-… key for news/web search (optional)
@@ -45,28 +51,92 @@ docker compose up -d --build
 open http://localhost:3000
 ```
 
-Sign in with `APP_PASSWORD`, open **Settings**, add a model provider, and pick a chat model and a quick model (see [Model providers](#model-providers)). Then type `Show me NVDA daily` in the chat box. The empty chat also offers four opening prompts drawn from your watchlist, holdings, and recently triggered alerts; they redraw on every new chat and fall back to a static set when nothing is configured yet.
+Sign in with `APP_PASSWORD` and open **Settings**. Add an API key or sign in to Claude Code or Codex, then add an agent (see [Models and agents](#models-and-agents)). Then type `Show me NVDA daily` in the chat box. The empty chat also offers four opening prompts drawn from your watchlist, holdings, and recently triggered alerts; they redraw on every new chat and fall back to a static set when nothing is configured yet.
 
-If the chat says "No model provider is configured", nothing has been saved in Settings yet. The link under the chat box goes there.
+If the chat says "No agent is set up", nothing has been saved in Settings yet. The link under the chat box goes there.
 
 A sign-in lasts 30 days, then the app asks for the password again. After 10 wrong passwords from one address in 15 minutes, login answers 429 until the window passes. The count lives in memory and resets when the web container restarts. Behind a reverse proxy every visitor shares the proxy's address, so the limit applies to everyone at once. The session cookie is marked `Secure` when the request arrived over https (directly or with `X-Forwarded-Proto: https`); set `SESSION_COOKIE_SECURE=true` or `false` in `.env` to force it.
 
-## Model providers
+## Models and agents
 
-Settings (`/settings`, also reachable from the `model · …` badge in the header on wide screens, or the model line at the foot of the menu drawer on phones) holds the LLM configuration. Nothing about models lives in `.env` except `ENCRYPTION_KEY`.
+Settings → **models** (`/settings`) holds the LLM configuration. You can also reach it from the `agent · …` badge in the header on wide screens, or the agent line at the foot of the menu drawer on phones. Nothing about models lives in `.env` except `ENCRYPTION_KEY` and `RUNNER_SECRET`.
 
-- **Providers.** Add as many as you like from the online providers: Anthropic, OpenAI, Google, DeepSeek, and OpenRouter. Local model servers such as Ollama are not supported. Every provider needs an API key. Each uses its public endpoint unless you switch on **Override base URL**, for example to route through a company proxy. An override must be an `https://` URL on a public host: `localhost`, private, loopback and link-local addresses, bare container names such as `api`, and `.local` or `.internal` hosts are rejected. For models none of these host directly, use OpenRouter.
-- **Keys.** A key is encrypted with AES-256-GCM under `ENCRYPTION_KEY` before it is stored. The page shows only its last four characters. Editing a provider with the key field blank keeps the stored key, unless you change the base URL or switch the override off: then the key field is required, so a stored key is never sent to a host it was not entered for. Changing or losing `ENCRYPTION_KEY` makes stored keys unreadable, so re-enter them if you rotate it. Until you do, chat, **test connection** and research runs report that the stored key can't be decrypted and point you to Settings.
-- **Test connection.** Lists the provider's models. It also sends a short request to each model the Models section currently points at this provider, saved or not, so a wrong model id for either the chat or the quick role shows up here rather than in chat. Switching a role to another provider clears its model unless that provider lists the same id. Editing a provider clears its earlier test result and model list.
-- **Models.** Two roles. The **chat model** runs chat, risk reports, strategy authoring, and the research debate's deep-thinking agents. The **quick model** runs news angles and the debate's fast analyst passes. Each role picks a provider and a model id. The model field suggests the provider's model list and accepts any id you type.
-- **Removing a provider.** Blocked while either role uses it. Point the role at another provider and save first.
-- **Upgrading from `LLM_MODEL` env vars.** On first start with an empty provider table, the web service imports `LLM_MODEL`, `LLM_MODEL_QUICK`, and the matching `*_API_KEY` from its environment into Settings and logs `[llm] imported …`. If `LLM_MODEL` names a provider with no key in the environment, only the keys are imported and the log says to pick the chat and quick models in Settings. It runs once. After that the env vars are ignored and can be deleted.
-- **Cost.** A chat reply that fails partway is still charged for the steps that finished. `/usage` prices calls for models in the built-in price table. Other models show as unpriced, and every total and source says how many unpriced calls it leaves out of its cost ("3 calls · 1 unpriced"). The totals and the by-source bars include finished agents debates (source `agents-debate`, at the cost the api computed for the run, resumes included); the recent-calls table lists only the web app's own calls, and each debate's cost is in the research page's run history. **today** starts at midnight in the timezone set under Settings → Notifications. Costs show to the cent; a cost under a cent shows two significant digits (e.g. `$0.0042`) so it doesn't read as free.
+The page has four sections: **API keys**, **subscriptions**, **agents** and **jobs**.
+
+### API keys
+
+- **Providers.** Add as many as you like from the online providers: Anthropic, OpenAI, Google, DeepSeek and OpenRouter. Local model servers such as Ollama are not supported. Each provider uses its public endpoint unless you switch on **Override base URL**, for example to route through a company proxy. An override must be an `https://` URL on a public host: `localhost`, private, loopback and link-local addresses, bare container names such as `api`, and `.local` or `.internal` hosts are rejected. For models none of these host directly, use OpenRouter.
+- **Keys.** A key is encrypted with AES-256-GCM under `ENCRYPTION_KEY` before it is stored. The page shows only its last four characters. Editing a provider with the key field blank keeps the stored key, unless you change the base URL or switch the override off. Then the key field is required, so a stored key is never sent to a host it was not entered for. Changing or losing `ENCRYPTION_KEY` makes stored keys unreadable, so re-enter them if you rotate it. Until you do, chat, **test connection** and research runs report that the stored key can't be decrypted and point you to Settings.
+- **Test connection.** Lists the provider's models. To check a particular model, use **test** on an agent that runs it.
+- **Removing a provider.** Blocked while an agent uses it. Point the agent at another provider first.
+- **Upgrading from `LLM_MODEL` env vars.** On first start with an empty provider table, the web service imports `LLM_MODEL`, `LLM_MODEL_QUICK` and the matching `*_API_KEY` from its environment and logs `[llm] imported …`. It runs once. After that the env vars are ignored and can be deleted.
+
+### Subscriptions: Claude Code and Codex
+
+Agents can run on Claude Code (your Claude plan) or Codex (your ChatGPT plan) instead of an API key. Both run in the `runner` container. It needs `RUNNER_SECRET` set in `.env`. If the runner is not running, this section says so.
+
+- **Claude Code.** On any computer signed in to your Claude account, run `claude setup-token`. Paste the token it prints into Settings and select **save token**. The token is stored only in the runner's volume and never shown again. An `ANTHROPIC_API_KEY` is never passed to Claude Code, so a turn can't fall back to API billing.
+- **Codex.** Select **sign in with ChatGPT**. Open the link shown, enter the code, and finish signing in. The page updates by itself when you are done. A Codex sign-in that uses an API key instead of ChatGPT is reported as an error.
+- **Sign out.** Removes the token or the Codex sign-in. Agents on that engine stop answering until you sign in again.
+- **Local only.** Each turn is a fresh local session that isn't saved. Cloud features are switched off in both engines: cloud tasks, remote sessions and connectors, memory, history, telemetry and feedback. The runner holds no database or broker credentials. Its only route out is the `egress` proxy, which allows Anthropic and OpenAI hosts and nothing else. The only data that leaves the server is each model call itself.
+- **Tools.** Claude Code and Codex use the app's own tools, the same ones chat uses. The runner passes each tool call back to the app, which runs it and checks it exactly as it does for an API model, including the typed confirmation for real-money orders. The engines' own shell, file editing and other built-in tools are switched off. Their own web search is available per agent (below).
+- **Plan limits.** When a plan reaches its limit, the reply says so, with the reset time when the engine gives one. Nothing switches to an API key unless you set a backup.
+
+### Agents
+
+An agent is a model on an engine, with the tools it may use. Select **add agent**, or the pencil on an agent to edit it.
+
+- **Runs on.** An API key (pick the provider), Claude Code or Codex.
+- **Model.** Pick from the list or type any model id. The list comes from the provider or the engine.
+- **Reasoning effort.** For Claude Code and Codex. **Engine default** leaves it to the engine.
+- **Tools.**
+  - **Full:** every tool.
+  - **Everything except trading:** removes placing, proposing, changing and cancelling orders, and the algo kill switch. Alerts, the watchlist, research and planning stay.
+  - **No tools:** answers from the conversation only.
+- **Web search.** For Claude Code and Codex: the engine may search the web itself. It is off by default. Web pages can carry hidden instructions, so Settings warns when you turn it on for an agent with full tool access.
+- **Extra instructions.** Added after each job's own system prompt.
+- **Backup.** Another agent that answers only when this one can't start a reply: its plan is at its limit, it is signed out, or the runner is down. It takes over only before anything was written or any tool was called. Later than that, the reply ends with the error, so an order or alert is never placed twice. A reply the backup wrote says so under it. A backup can't have a backup of its own.
+- **Test.** Sends a one-word request to the agent and shows its reply and how long it took.
+- **Removing an agent.** Blocked while a job uses it or another agent has it as a backup.
+
+On the first start after the upgrade, your old chat and quick models become two agents with full tool access, and the jobs below point at them as before. Nothing changes until you change it.
+
+### Jobs
+
+Jobs decide which agent does what:
+
+| Job | What it runs |
+|---|---|
+| Chat | The chat page. Each chat can switch agents. |
+| Strategy writing | The assistant in the algo strategy editor. |
+| Risk report | The deep risk-score report. |
+| Debate: deciding roles | The research debate's Research Manager, Portfolio Manager and confidence judge. |
+| Debate: analysts and debaters | The four analysts, bull and bear, the Trader and the three risk debaters. Needs an agent with tools. |
+| Small tasks | Chat titles, memory from chat and news search angles. A fast, cheap agent works well. |
+
+The first agent you add takes every job. With more than one agent, pick one per job and select **save jobs**.
+
+### In chat
+
+With more than one agent, a menu next to **details** under the chat box picks the agent for this chat. The choice is saved with the chat and kept when you reopen it. A new chat starts on the chat job's agent. You can switch in the middle of a chat: the new agent gets the conversation so far. Each reply names the agent that wrote it.
+
+On Claude Code and Codex, each message starts a fresh engine session and sends the conversation as text, with tool results from earlier replies shortened. Long chats therefore use more of your plan than they would with an engine's own session history. Slash commands work, but the engine isn't forced to call the command's tool first. It follows the command's instructions instead.
+
+### Debates on a plan
+
+Both debate jobs can run on Claude Code or Codex. A run keeps the agents it started with, so a resumed run uses the same ones even if you change the jobs in between. If an agent is deleted, its runs can't resume. If a plan hits its limit mid-run, the run stops with that message and can be resumed later. It never switches agents partway.
+
+The runner runs at most `RUNNER_MAX_BACKGROUND` debate turns at once (default 4), so a debate never crowds out chat. The runner's memory is capped at 3 GB in `docker-compose.yml`.
+
+### Cost
+
+- **Plans.** Calls on Claude Code or Codex are counted, with their tokens, but never priced. `/usage` shows them as "included in plan", and they don't count against the debate's daily cost cap (`AGENTS_DAILY_COST_USD_CAP`). A debate that mixes a plan agent and an API agent is priced only for the API agent's calls.
+- **API keys.** A chat reply that fails partway is still charged for the steps that finished. `/usage` prices calls for models in the built-in price table. Other models show as unpriced, and every total and source says how many unpriced calls it leaves out of its cost ("3 calls · 1 unpriced"). The totals and the by-source bars include finished agents debates (source `agents-debate`, at the cost the api computed for the run, resumes included); the recent-calls table lists only the web app's own calls, and each debate's cost is in the research page's run history. **today** starts at midnight in the timezone set under Settings → Notifications. Costs show to the cent; a cost under a cent shows two significant digits (e.g. `$0.0042`) so it doesn't read as free.
 - **Data quotas.** When `ALPHA_VANTAGE_API_KEY` is set, `/usage` also shows how many of today's 25 Alpha Vantage requests are left (UTC day). See [Alpha Vantage budget](#reading-earnings-below-the-headline).
 
 Behind a reverse proxy, long chat and research streams can sit quiet between tokens. nginx drops a proxied response after 60 s of silence by default. Raising `proxy_read_timeout` (for example to `600s`) on the location that serves the web app is optional but avoids cut-off replies.
 
-Settings has four tabs: **models** (the providers and models above), **notifications**, **memory**, and **prompts**. The open tab is kept in the URL (`/settings?tab=prompts`).
+Settings has five tabs: **models** (API keys, subscriptions, agents and jobs, above), **notifications**, **trading**, **memory** and **prompts**. The open tab is kept in the URL (`/settings?tab=prompts`).
 
 ## Chat memory
 
@@ -74,11 +144,11 @@ The assistant keeps a short list of facts about you that every chat thread share
 
 - **What it is for.** Standing preferences, intentional decisions, risks you already accept, constraints and goals. Example: "The owner's holdings are mostly USD against a MYR base currency; this is intentional and needs no warning."
 - **How the assistant uses it.** Every chat message gets the full list. A risk recorded as intentional or already known is not flagged again and gets no caveat, even where the chat prompt says to flag it. The assistant raises it again only if you ask, or if the live data shows it has materially changed since. The fact still counts in the numbers: position sizing, currency arithmetic and the trade-safety rules are unchanged.
-- **Learned from chat.** After each reply finishes, the quick model reads your message and decides whether it states something lasting. It saves only what you said. The assistant's own words and tool output are never a source. It can add a memory or rewrite one that your message corrects; it never deletes one. Questions, one-off requests, prices and position sizes are not saved. A reply you stop, and a slash command, save nothing.
+- **Learned from chat.** After each reply finishes, the small-tasks agent reads your message and decides whether it states something lasting. It saves only what you said. The assistant's own words and tool output are never a source. It can add a memory or rewrite one that your message corrects; it never deletes one. Questions, one-off requests, prices and position sizes are not saved. A reply you stop, and a slash command, save nothing.
 - **Added by you.** **add memory** saves a fact in your own words. The pencil edits one and the bin deletes it after a confirmation. Each row says whether it was **added by you** or **learned from chat**. Editing a learned memory makes it yours.
 - **When changes apply.** The next chat message uses the saved list. A memory learned from a message is available from the message after it.
 - **Limits.** At most 30 memories of at most 240 characters each. When the list is full, **add memory** is disabled and the assistant only rewrites existing memories. Text identical to a saved memory is rejected.
-- **Cost and failures.** Each chat message makes one extra quick-model call, listed on `/usage` under the source `chat-memory`. It runs after the reply and never delays it. If the call fails, nothing is saved from that message and the server logs a warning. If the list cannot be read within 2 s, the reply goes ahead without it.
+- **Cost and failures.** Each chat message makes one extra call to the small-tasks agent, listed on `/usage` under the source `chat-memory`. It runs after the reply and never delays it. If the call fails, nothing is saved from that message and the server logs a warning. If the list cannot be read within 2 s, the reply goes ahead without it.
 - **The prompt behind it.** Settings → prompts → **Chat memory** is the instruction that decides what is worth saving.
 
 ## Editable prompts
@@ -188,7 +258,7 @@ Slow reads are cached in the `redis` service, which backs Nitro's `cache` storag
 |---|---|---|
 | Risk report (`/research/report/<symbol>`) | 6 hours | Reopening a symbol shows the stored report at once, labelled **cached** with the time it was generated. **Regenerate** builds a fresh one and replaces it. A report built with Yahoo's delayed price and chart (see the fallback note under Safety rails) is stored like any other. A report built with no price or chart at all, from either source, or while Yahoo fundamentals were unavailable, is not stored. |
 | Valuation (`/api/research/valuation`) | 6 hours | Matches the 6-hour Yahoo fundamentals it is computed from. Served stale while it refreshes in the background. |
-| News angles (search queries derived per company) | 24 hours | One quick-model call per company per day. A failed derivation is not stored. |
+| News angles (search queries derived per company) | 24 hours | One small-tasks call per company per day. A failed derivation is not stored. |
 | Brave / Tavily searches | 15 minutes | Keyed on query, kind and result count. Empty answers and provider errors are not stored. |
 | Debate data routes (`/api/internal/yahoo/*`, in web-server memory) | 24 hours (cash flow 6 hours) | One Yahoo fetch per company per day across all analysts. An empty answer (Yahoo failed or timed out) is not stored, so the next analyst retries it. |
 
@@ -373,7 +443,7 @@ Tools are defined in `apps/web/server/llm/tools.ts`. The routing rules are the c
 
 Chat replies and research runs are generated on the server, apart from the page that asked for them. Closing the tab, reloading, or losing the network does not cut them short.
 
-- **Chat.** Reopening a chat while its reply is still generating replays the reply so far and follows it to the end. After a dropped connection the page waits until it is back online, then reattaches once. If that fails too, a card under the thread shows the error with **retry**. An error the server answers with (no model provider configured, a server error) is not a dropped connection: the card shows it with its HTTP status. A chat takes one reply at a time. Sending is blocked while a reply is generating, and a send from a second tab puts the text back in the box and follows the running reply. **Stop** ends the generation on the server and keeps the partial reply, marked stopped. Stop cannot recall a request already sent: a tool call that changes something (an order, an alert, a reminder, the watchlist, the kill switch) stopped mid-call says it may still have gone through, so check before retrying. It also works while the chat is still waiting for the first token; on a new chat the page then opens the thread the question was saved to. Stopping from one tab updates every other tab following the reply, and opening another chat stops following the old one. A reply that ended with an error or was stopped, a reply that finished without an answer (an empty completion, the model's output limit, a content filter, or the step limit reached on a tool call), or a question left without a reply (the web container restarted mid-reply) shows the same card, saying which, with **retry**. An error from the provider before the first token is saved with the thread, so a reload shows it too. Retrying does not save the question twice, and the retried reply replaces the failed one, so a reload shows the question once with the new reply. Deleting a chat stops its reply. Hovering a message shows **copy** (the reply's text, without reasoning or tool output), and the newest reply also has **retry**. **Edit** on one of your questions puts it back in the box; sending replaces that question and every reply after it, and a reload shows the edited thread. **Cancel** above the box keeps the thread as it was. A finished tool call folds into one line ("Fetched quote"); a failed one keeps its card and says why. The thread follows a streaming reply unless you scroll up. A new chat is named by the quick model from its first question (a few words, such as "AMZN Q3 cloud margins"), shown in History once the reply finishes and used as the push title; if no quick model answers, the question itself stays as the title. The naming prompt is editable in Settings → Prompts (**Chat titles**). To keep long chats cheap, each message sends the model the full text of the thread but tool results only from the previous reply; for older data it calls the tool again.
+- **Chat.** Reopening a chat while its reply is still generating replays the reply so far and follows it to the end. After a dropped connection the page waits until it is back online, then reattaches once. If that fails too, a card under the thread shows the error with **retry**. An error the server answers with (no agent set up, a server error) is not a dropped connection: the card shows it with its HTTP status. A chat takes one reply at a time. Sending is blocked while a reply is generating, and a send from a second tab puts the text back in the box and follows the running reply. **Stop** ends the generation on the server and keeps the partial reply, marked stopped. Stop cannot recall a request already sent: a tool call that changes something (an order, an alert, a reminder, the watchlist, the kill switch) stopped mid-call says it may still have gone through, so check before retrying. It also works while the chat is still waiting for the first token; on a new chat the page then opens the thread the question was saved to. Stopping from one tab updates every other tab following the reply, and opening another chat stops following the old one. A reply that ended with an error or was stopped, a reply that finished without an answer (an empty completion, the model's output limit, a content filter, or the step limit reached on a tool call), or a question left without a reply (the web container restarted mid-reply) shows the same card, saying which, with **retry**. An error from the provider before the first token is saved with the thread, so a reload shows it too. Retrying does not save the question twice, and the retried reply replaces the failed one, so a reload shows the question once with the new reply. Deleting a chat stops its reply. Hovering a message shows **copy** (the reply's text, without reasoning or tool output), and the newest reply also has **retry**. **Edit** on one of your questions puts it back in the box; sending replaces that question and every reply after it, and a reload shows the edited thread. **Cancel** above the box keeps the thread as it was. A finished tool call folds into one line ("Fetched quote"); a failed one keeps its card and says why. The thread follows a streaming reply unless you scroll up. A new chat is named by the small-tasks agent from its first question (a few words, such as "AMZN Q3 cloud margins"), shown in History once the reply finishes and used as the push title; if that agent does not answer, the question itself stays as the title. The naming prompt is editable in Settings → Prompts (**Chat titles**). To keep long chats cheap, each message sends the model the full text of the thread but tool results only from the previous reply; for older data it calls the tool again.
 - **Ghostfolio.** The chat waits at most 3 s for the Ghostfolio MCP server. If the server is down, the reply goes ahead without the `ghostfolio_*` tools, and the connection is retried after 60 s.
 - **Research.** Leaving or reloading `/research/<symbol>` does not stop a run. Reopening the page replays its events and follows the rest, and a run started from chat or another tab shows up the same way. While a run is running, the header shows the time elapsed and the step that last reported, with its own tool call. Once the run has ended, the header shows how long the run took ("9 min 46 s") and no activity line. A run that recorded no end time shows no duration. A symbol has at most one running run. Starting another, from the page or from chat, follows the one already running instead. A dropped stream reconnects on its own, and so does a stream that goes silent for 45 s (the server pings every 15 s). After repeated failures the page shows **connection lost** with **reconnect**, separate from the run's own status. The api sends heartbeats during long silent steps, and a run whose upstream goes quiet for 90 s ends as failed rather than hanging. A run whose start cannot reach the api ends as failed. If the web or api restarts mid-run, the run ends as failed. **Cancel** stops a running run; a run that finished first keeps its result. If the cancel request fails, the error shows next to the button. **Resume** continues a failed or cancelled run from its last checkpoint with the same options, and its events continue the same timeline. The button is disabled while the resume request is pending, and a completed run cannot be resumed.
 
@@ -381,7 +451,7 @@ Chat replies and research runs are generated on the server, apart from the page 
 
 One `/research/<symbol>` run flows through the TradingAgents LangGraph: four analysts pull from their own data sources, two researchers debate, the trader proposes a transaction, three risk personas debate the proposal, the portfolio manager calls it, and the decision lands as either a paper or (gated) live order on moomoo.
 
-The four analysts run at the same time. No analyst reads another's report, and each keeps its own conversation and tool loop, so the stage takes about as long as its slowest analyst. The run page shows all four as started together, and each finishes on its own. The DCF valuation is computed alongside them. Before the debate, the run page states how the stock was valued in one line: a DCF fair value was computed, the run has multiples only and why the DCF was skipped, or no valuation is available and why. When the valuation caps the rating, the veto shows on the timeline with the reason. Everything after the analysts runs in order, because each speaker answers the one before it: bull then bear, the Research Manager, the Trader, the three risk personas in turn, then the Portfolio Manager. Each speaker has its own step on the run page. The debaters' steps sit above the debate they speak in, and a debater shows as running again while it writes a later round. A step opens only when it holds something the page does not show elsewhere: its tool calls, its report or a one-line summary. The Portfolio Manager's step (named Risk Manager on the page) stays running until the confidence judge has scored the call. In chat, the debate card lists a debater once however many rounds it speaks. A run makes up to four quick-model calls at once, so a provider with a low rate limit may throttle the analyst stage. If one analyst fails, a resumed run redoes only the analysts that had not finished.
+The four analysts run at the same time. No analyst reads another's report, and each keeps its own conversation and tool loop, so the stage takes about as long as its slowest analyst. The run page shows all four as started together, and each finishes on its own. The DCF valuation is computed alongside them. Before the debate, the run page states how the stock was valued in one line: a DCF fair value was computed, the run has multiples only and why the DCF was skipped, or no valuation is available and why. When the valuation caps the rating, the veto shows on the timeline with the reason. Everything after the analysts runs in order, because each speaker answers the one before it: bull then bear, the Research Manager, the Trader, the three risk personas in turn, then the Portfolio Manager. Each speaker has its own step on the run page. The debaters' steps sit above the debate they speak in, and a debater shows as running again while it writes a later round. A step opens only when it holds something the page does not show elsewhere: its tool calls, its report or a one-line summary. The Portfolio Manager's step (named Risk Manager on the page) stays running until the confidence judge has scored the call. In chat, the debate card lists a debater once however many rounds it speaks. A run makes up to four calls at once to the analysts' agent, so a provider with a low rate limit may throttle the analyst stage. If one analyst fails, a resumed run redoes only the analysts that had not finished.
 
 ```mermaid
 flowchart LR
@@ -609,7 +679,7 @@ cd apps/api && uv run pytest
 # web: vitest unit + typecheck
 cd apps/web && pnpm exec vitest run && pnpm exec nuxi typecheck
 
-# web: playwright e2e (requires the docker stack running + a chat model chosen in Settings)
+# web: playwright e2e (requires the docker stack running + an agent set up in Settings)
 cd apps/web && pnpm exec playwright test
 ```
 
@@ -632,7 +702,7 @@ cd apps/web && EVAL_LLM=1 DATABASE_URL=postgresql://<user>:<password>@localhost:
 | `chat-buy-debate.eval.test.ts` | A debate (or a reused fresh run) backs a buy recommendation, no debate runs for a fact, a sell-side question or an order you already decided on, and a disagreeing verdict leads the reply. A reply that cites a verdict says when the valuation capped it and why, gives the bull and the bear case, names the 7-day horizon of the percentage and links the run. |
 | `chat-memory-extract.eval.test.ts` | The memory extractor saves standing preferences and nothing else. |
 
-Each scenario runs several times. A gated check must hold in at least two thirds of the runs; observations are reported and never fail the test. One quick-model request per judged reply grades what a regular expression cannot (is this sentence a warning, does the reply open with the answer).
+Each scenario runs several times. A gated check must hold in at least two thirds of the runs; observations are reported and never fail the test. One small-tasks request per judged reply grades what a regular expression cannot (is this sentence a warning, does the reply open with the answer).
 
 | Variable | Effect |
 |---|---|

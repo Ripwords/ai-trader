@@ -78,7 +78,16 @@ const nameThread = vi.fn(async (_id: string, _q: string, _t: string) => {})
 vi.mock('../../server/lib/chat-title', () => ({ nameThread }))
 vi.mock('../../server/lib/llm-cost', () => ({ recordUsageSafely: vi.fn(async () => {}) }))
 vi.mock('../../server/llm/model', () => ({
-  resolveModel: async () => ({ model: makeModel(), spec: 'mock/model', providerKind: 'openai', modelId: 'model' }),
+  resolveAgent: async () => ({
+    model: makeModel(),
+    spec: 'mock/model',
+    providerKind: 'openai',
+    modelId: 'model',
+    agent: { id: 'a1', name: 'Mock', toolAccess: 'full' },
+    backup: { used: false, reason: null },
+    answered: () => ({ agent: { name: 'Mock' }, spec: 'mock/model', billing: 'api' }),
+    release: async () => {},
+  }),
   supportsForcedToolChoice: () => false,
 }))
 const notify = vi.hoisted(() => ({
@@ -171,7 +180,7 @@ describe('POST /api/chat', () => {
     await until(() => feeder !== undefined)
     finish()
 
-    expect(await res.text()).toContain('"messageMetadata":{"error":"The model returned no answer."}')
+    expect(await res.text()).toContain('"messageMetadata":{"error":"The model returned no answer."')
     const [saved] = assistantSaves()
     expect(saved?.metadata).toMatchObject({ error: 'The model returned no answer.' })
   })

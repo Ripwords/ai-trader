@@ -3,7 +3,7 @@ import { createError } from 'h3'
 import { getDb } from '../../db/client'
 import { llmProviders } from '../../db/schema'
 import { KEY_REQUIRED_FOR_BASE_URL, type LlmProviderView, type ProviderCreate, type ProviderUpdate } from '../../types/llm'
-import { getLlmSettings, keyHint } from './llm-settings'
+import { keyHint } from './llm-settings'
 import type { ProviderConnection } from './llm-provider-probe'
 
 const viewColumns = {
@@ -54,8 +54,9 @@ export async function updateProvider(id: string, patch: ProviderUpdate): Promise
 }
 
 export async function deleteProvider(id: string): Promise<'deleted' | 'not-found' | 'in-use'> {
-  const selection = await getLlmSettings()
-  if (selection && (selection.chat.providerId === id || selection.quick.providerId === id)) return 'in-use'
+  // Agents replaced the chat and quick selection, so only an agent can hold a provider.
+  const { providerInUse } = await import('./agents')
+  if (await providerInUse(id)) return 'in-use'
   const deleted = await getDb().delete(llmProviders).where(eq(llmProviders.id, id)).returning({ id: llmProviders.id })
   return deleted.length > 0 ? 'deleted' : 'not-found'
 }

@@ -15,6 +15,7 @@ interface UsageRow {
   outputTokens: number
   totalTokens: number
   estimatedCostUsd: number | null
+  billing: string
   ts: string
 }
 
@@ -26,6 +27,7 @@ interface BreakdownRow {
   totalTokens: number
   estimatedCostUsd: number
   unpricedCalls: number
+  planCalls: number
 }
 
 interface PeriodTotals {
@@ -33,6 +35,7 @@ interface PeriodTotals {
   totalTokens: number
   estimatedCostUsd: number
   unpricedCalls: number
+  planCalls: number
 }
 
 interface UsageResponse {
@@ -76,7 +79,7 @@ function calls(n: number): string {
 }
 
 function callsAndTokens(t: PeriodTotals): string {
-  return withUnpriced(`${calls(t.calls)} · ${formatTokens(t.totalTokens)} tokens`, t.unpricedCalls)
+  return withUnpriced(`${calls(t.calls)} · ${formatTokens(t.totalTokens)} tokens`, t.unpricedCalls, t.planCalls)
 }
 
 function barWidth(cost: number): string {
@@ -119,7 +122,7 @@ function sourceColor(source: string): string {
               label="last 30 days"
               size="lg"
               :value="formatUsd(data.summary.totals.month.estimatedCostUsd)"
-              :sub="withUnpriced(calls(data.summary.totals.month.calls), data.summary.totals.month.unpricedCalls)"
+              :sub="withUnpriced(calls(data.summary.totals.month.calls), data.summary.totals.month.unpricedCalls, data.summary.totals.month.planCalls)"
             />
             <div class="grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-5 border-t hairline pt-5">
               <StatTile label="today" :value="formatUsd(data.summary.totals.today.estimatedCostUsd)" :sub="callsAndTokens(data.summary.totals.today)" />
@@ -170,7 +173,7 @@ function sourceColor(source: string): string {
                 <div class="flex flex-col gap-0.5 sm:flex-row sm:justify-between sm:gap-4 font-mono text-sm">
                   <span class="text-[var(--paper-1)]">{{ row.source }}</span>
                   <span class="text-[var(--paper-3)]">
-                    {{ withUnpriced(`${formatUsd(row.estimatedCostUsd)} · ${calls(row.calls)} · ${formatTokens(row.totalTokens)} tokens`, row.unpricedCalls) }}
+                    {{ withUnpriced(`${formatUsd(row.estimatedCostUsd)} · ${calls(row.calls)} · ${formatTokens(row.totalTokens)} tokens`, row.unpricedCalls, row.planCalls) }}
                   </span>
                 </div>
                 <div class="h-2 bg-[var(--ink-1)] rounded-sm overflow-hidden">
@@ -223,7 +226,7 @@ function sourceColor(source: string): string {
                       <td class="px-4 py-2.5 text-right text-[var(--paper-2)]">{{ formatTokens(row.inputTokens) }}</td>
                       <td class="px-4 py-2.5 text-right text-[var(--paper-2)]">{{ formatTokens(row.outputTokens) }}</td>
                       <td class="px-4 py-2.5 text-right text-[var(--paper-1)]">{{ formatTokens(row.totalTokens) }}</td>
-                      <td class="px-4 py-2.5 text-right text-[var(--paper-0)]">{{ formatUsd(row.estimatedCostUsd) }}</td>
+                      <td class="px-4 py-2.5 text-right text-[var(--paper-0)]">{{ row.billing === 'plan' ? 'in plan' : formatUsd(row.estimatedCostUsd) }}</td>
                     </tr>
                   </tbody>
                 </table>

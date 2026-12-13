@@ -3,19 +3,24 @@ import { buildSystemPrompt, estimateChatInputTokens } from '../llm/chat-context'
 import { loadChatPromptInputs } from '../lib/prompts/chat-runtime'
 import { getApiClient } from '../llm/http'
 import { getGhostfolioStatus, getGhostfolioTools } from '../llm/mcp'
-import { getModelInfo, resolveModel } from '../llm/model'
+import { getModelInfo, resolveAgent } from '../llm/model'
+import { getThread } from '../db/repo'
 import { makeTools } from '../llm/tools'
 import { getOwnerId } from '../db/repo'
 import { listMemories } from '../lib/chat-memory'
 
 interface ChatContextBody {
   messages?: Array<{ id?: string; role: string; parts?: unknown[]; [k: string]: unknown }>
+  chatId?: string
+  agentId?: string | null
 }
 
 export default defineEventHandler(async (event) => {
   const body = await readBody<ChatContextBody>(event)
   const messages = Array.isArray(body?.messages) ? body.messages : []
-  const model = getModelInfo(await resolveModel('chat'))
+  const thread = typeof body?.chatId === 'string' ? await getThread(await getOwnerId(), body.chatId).catch(() => null) : null
+  const agentId = typeof body?.agentId === 'string' ? body.agentId : thread?.agentId ?? null
+  const model = getModelInfo(await resolveAgent('chat', { agentId }))
   const [ghostfolioStatus, ghostfolioTools, promptParts, memories] = await Promise.all([
     getGhostfolioStatus(),
     getGhostfolioTools(),

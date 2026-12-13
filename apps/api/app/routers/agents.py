@@ -63,6 +63,16 @@ def _heartbeat_line() -> bytes:
     return _line({"type": "heartbeat"})
 
 
+def _api_role(run_models: llm_config.RunModels) -> RoleModel | None:
+    """The role whose rates price the run's API-billed tokens: the deep one,
+    unless it runs on a plan. Plan tokens are counted apart and never priced,
+    so a debate on Claude Code or Codex costs nothing against the daily cap."""
+    for role in (run_models.chat, run_models.quick):
+        if role is not None and not role.on_plan:
+            return role
+    return None
+
+
 def _compute_run_cost(tokens_in: int, tokens_out: int, chat: RoleModel | None) -> float:
     """Price a (tokens_in, tokens_out) pair at the run's chat model rates.
 
@@ -229,6 +239,7 @@ async def run_agents(
                 company_name=company_name,
                 owner_context=body.owner_context,
                 checkpointer=checkpointer,
+                run_id=run_id,
             )
             config = {
                 "max_debate_rounds": body.max_debate_rounds,
@@ -275,9 +286,10 @@ async def run_agents(
         finally:
             if _active_runs.get(run_id) is task:
                 _active_runs.pop(run_id, None)
+            llm_config.release_run_models(run_models)
             tokens_in = accumulator.tokens_in
             tokens_out = accumulator.tokens_out
-            cost_usd = _compute_run_cost(tokens_in, tokens_out, run_models.chat)
+            cost_usd = _compute_run_cost(tokens_in, tokens_out, _api_role(run_models))
             yield (
                 json.dumps(
                     {
@@ -286,6 +298,8 @@ async def run_agents(
                         "tokens_in": tokens_in,
                         "tokens_out": tokens_out,
                         "cost_usd": cost_usd,
+                        "plan_tokens_in": accumulator.plan_tokens_in,
+                        "plan_tokens_out": accumulator.plan_tokens_out,
                     }
                 )
                 + "\n"
@@ -471,6 +485,7 @@ async def resume_run(
                 company_name=cfg.get("company_name"),
                 owner_context=owner_context_from_config(cfg.get("owner_context")),
                 checkpointer=getattr(request.app.state, "checkpointer", None),
+                run_id=run_id,
             )
             async for chunk in graph_mod.resume_graph(
                 graph, symbol, trade_date, run_id=run_id, usage=accumulator
@@ -498,9 +513,10 @@ async def resume_run(
         finally:
             if _active_runs.get(run_id) is task:
                 _active_runs.pop(run_id, None)
+            llm_config.release_run_models(run_models)
             tokens_in = accumulator.tokens_in
             tokens_out = accumulator.tokens_out
-            cost_usd = _compute_run_cost(tokens_in, tokens_out, run_models.chat)
+            cost_usd = _compute_run_cost(tokens_in, tokens_out, _api_role(run_models))
             yield (
                 json.dumps(
                     {
@@ -509,6 +525,8 @@ async def resume_run(
                         "tokens_in": tokens_in,
                         "tokens_out": tokens_out,
                         "cost_usd": cost_usd,
+                        "plan_tokens_in": accumulator.plan_tokens_in,
+                        "plan_tokens_out": accumulator.plan_tokens_out,
                     }
                 )
                 + "\n"

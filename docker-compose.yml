@@ -74,9 +74,13 @@ services:
       # Live-money safety rails (see .env.example). Live orders, including
       # approved proposals, are refused with 403 until ALLOW_LIVE_TRADING=true.
       ALLOW_LIVE_TRADING: ${ALLOW_LIVE_TRADING:-false}
+      # Agent runner (Claude Code / Codex on the owner's plans).
+      RUNNER_URL: http://runner:8080
+      RUNNER_SECRET: ${RUNNER_SECRET:-}
       MAX_DAILY_LIVE_NOTIONAL_USD: ${MAX_DAILY_LIVE_NOTIONAL_USD:-1000}
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    networks: [default, agents]
     # External DNS pinned to public resolvers. The Docker default forwards to
     # the host's nameserver, which here is Tailscale's 100.100.100.100 — that
     # address isn't routable from inside Docker Desktop's VM, so when Tailscale
@@ -146,6 +150,10 @@ services:
       PRICE_ALERTS_DISABLED: ${PRICE_ALERTS_DISABLED:-}
       # Nitro cache storage, on the redis service above.
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      # Agent runner (Claude Code / Codex on the owner's plans).
+      RUNNER_URL: http://runner:8080
+      RUNNER_SECRET: ${RUNNER_SECRET:-}
+    networks: [default, agents]
     ports:
       - "${WEB_PORT:-3000}:3000"
     # See api service: pin external DNS off the flaky Tailscale resolver so
@@ -164,5 +172,42 @@ services:
     # stop until it is back, so let Docker bring it back.
     restart: unless-stopped
 
+  # Runs Claude Code and Codex on the owner's plans, in local mode. It holds
+  # only their sign-ins: no database, broker or provider keys. Tools are not
+  # run here; each call is handed back to web or api. It sits on an internal
+  # network with no route out except the egress proxy, which allows only the
+  # two vendors' domains.
+  runner:
+    build: ./apps/runner
+    image: ai-trader-runner:latest
+    environment:
+      RUNNER_SECRET: ${RUNNER_SECRET:-}
+      RUNNER_MAX_BACKGROUND: ${RUNNER_MAX_BACKGROUND:-4}
+      HTTPS_PROXY: http://egress:3128
+      HTTP_PROXY: http://egress:3128
+      NO_PROXY: localhost,127.0.0.1
+    volumes:
+      - runner-data:/data
+    networks: [agents]
+    mem_limit: 3g
+    depends_on:
+      egress:
+        condition: service_started
+    restart: unless-stopped
+
+  egress:
+    build: ./apps/egress
+    image: ai-trader-egress:latest
+    networks: [default, agents]
+    dns:
+      - 8.8.8.8
+      - 1.1.1.1
+    restart: unless-stopped
+
+networks:
+  agents:
+    internal: true
+
 volumes:
   pgdata:
+  runner-data:

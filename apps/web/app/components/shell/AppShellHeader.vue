@@ -3,7 +3,7 @@
 import { activeSectionKey } from '~/lib/sections'
 import { useOpendStatus } from '~/composables/useOpendStatus'
 import { opendIndicator } from '~/utils/opend-indicator'
-import type { LlmSettings } from '../../../types/llm'
+import type { Agent, JobAssignments } from '../../../types/agent-config'
 
 interface Props {
   drawerOpen?: boolean
@@ -13,8 +13,12 @@ const props = withDefaults(defineProps<Props>(), { drawerOpen: false })
 const emit = defineEmits<{ 'toggle-drawer': []; 'sign-out': [] }>()
 
 const route = useRoute()
-const { data: llmSelection } = useFetch<{ selection: LlmSettings | null }>('/api/settings/llm/selection', { key: 'llm-selection' })
-const llmModel = computed(() => llmSelection.value?.selection?.chat.modelId ?? 'not set')
+const { data: agentSettings } = useFetch<{ agents: Agent[]; jobs: JobAssignments | null }>('/api/settings/agents', { key: 'agents' })
+// The chat job's agent: what a new chat talks to.
+const llmModel = computed(() => {
+  const id = agentSettings.value?.jobs?.chat
+  return agentSettings.value?.agents.find(a => a.id === id)?.name ?? 'not set'
+})
 // Live clock: ``new Date()`` at SSR time always lags the browser's clock
 // by hundreds of ms by the time hydration runs, which produces a Vue
 // hydration mismatch on every page load. The mismatch warning isn't just
@@ -91,8 +95,8 @@ async function logout(): Promise<void> {
       </button>
     </div>
 
-    <NuxtLink to="/settings" class="model-tag" data-mono title="Change model in Settings">
-      <span class="model-tag-label">model</span>
+    <NuxtLink to="/settings" class="model-tag" data-mono title="Change agents in Settings">
+      <span class="model-tag-label">agent</span>
       <span class="model-tag-sep">·</span>
       <span class="model-tag-value">{{ llmModel }}</span>
     </NuxtLink>

@@ -12,7 +12,7 @@ import { z } from 'zod'
 import { recordUsageSafely } from '../lib/llm-cost'
 import { getPrompt } from '../lib/prompts'
 import type { EarningsInfo, FinancialMetrics, NewsItem } from '../lib/yahoo'
-import { resolveModel } from './model'
+import { resolveAgent } from './model'
 import type { ChartMarker, PriceBar, RiskCardTone, RiskRating } from '../../types/research'
 
 const RiskCardToneSchema = z.enum(['beat', 'miss', 'caution'])
@@ -95,7 +95,7 @@ export async function generateRiskReport(input: RiskReportLLMInput): Promise<{
     JSON.stringify(input.chart_summary, null, 2),
   ].join('\n')
 
-  const resolved = await resolveModel('chat')
+  const resolved = await resolveAgent('risk')
   const { object, usage } = await generateObject({
     model: resolved.model,
     schema: RiskReportLLMSchema,
@@ -106,7 +106,8 @@ export async function generateRiskReport(input: RiskReportLLMInput): Promise<{
   if (usage) {
     await recordUsageSafely({
       source: 'risk-report',
-      modelSpec: resolved.spec,
+      modelSpec: resolved.answered().spec,
+      billing: resolved.answered().billing,
       inputTokens: usage.inputTokens ?? 0,
       outputTokens: usage.outputTokens ?? 0,
     })

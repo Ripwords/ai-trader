@@ -2,8 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const generateTextMock = vi.fn()
 vi.mock('ai', () => ({ generateText: generateTextMock }))
-const resolveModelMock = vi.fn(async () => ({ model: {}, spec: 'deepseek/deepseek-chat', providerKind: 'deepseek', modelId: 'deepseek-chat' }))
-vi.mock('../../server/llm/model', () => ({ resolveModel: resolveModelMock }))
+const resolveModelMock = vi.fn(async (_job: string) => ({ model: {}, spec: 'deepseek/deepseek-chat', providerKind: 'deepseek', modelId: 'deepseek-chat', answered: () => ({ spec: 'deepseek/deepseek-chat', billing: 'api' }) }))
+vi.mock('../../server/llm/model', () => ({ resolveAgent: resolveModelMock }))
 const recordUsageSafely = vi.fn()
 vi.mock('../../server/lib/llm-cost', () => ({ recordUsageSafely }))
 vi.mock('../../server/lib/prompts/store', () => ({ readPromptOverrides: async () => ({}) }))
@@ -33,7 +33,7 @@ describe('nameThread', () => {
   it('replaces the truncated question with a short title from the quick model, and records the cost', async () => {
     generateTextMock.mockResolvedValue({ text: 'AMZN Q3 cloud margin check', usage: { inputTokens: 80, outputTokens: 7 } })
     await nameThread('th-1', 'is amazon still a buy after q3, look at aws margins and capex please', 'is amazon still a buy after q3, look at aws margins and ca…')
-    expect(resolveModelMock).toHaveBeenCalledWith('quick')
+    expect(resolveModelMock).toHaveBeenCalledWith('small')
     expect(retitleThread).toHaveBeenCalledWith('th-1', 'is amazon still a buy after q3, look at aws margins and ca…', 'AMZN Q3 cloud margin check')
     expect(recordUsageSafely).toHaveBeenCalledWith(expect.objectContaining({ source: 'chat-title', inputTokens: 80, outputTokens: 7 }))
   })
