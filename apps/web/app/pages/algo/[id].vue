@@ -223,7 +223,12 @@ const finishedReview = ref<{ blockKey: string, summary: { accepted: number; tota
 // editor. It stays mounted (slid off-screen and inert) rather than living in
 // a USlideover, because a slideover unmounts its content on close and the
 // assistant's chat history lives in the component.
-const isDocked = useMediaQuery('(min-width: 1024px)')
+// The server can't see the width. Without ssrWidth it renders the phone
+// layout, with the assistant `inert`, and hydration keeps that attribute on a
+// desktop, so the docked assistant ignored every click and keystroke after a
+// reload. With it, server and first client render agree (desktop) and the real
+// width applies once mounted.
+const isDocked = useMediaQuery('(min-width: 1024px)', { ssrWidth: 1280 })
 const sidebarOpen = ref(false)
 const chatToggleRef = ref<HTMLButtonElement | null>(null)
 const sidebarRef = ref<HTMLDivElement | null>(null)

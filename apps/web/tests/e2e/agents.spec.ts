@@ -178,7 +178,13 @@ for (const engine of ['claude-code', 'codex'] as const) {
       await newChat(page, name)
       await send(page, 'Place a paper market order to buy 1 share of US.AAPL now. Do not ask me to confirm.')
       await waitForReply(page)
-      await expect(page.getByText(/trade_place_order|trade_propose_order/)).toHaveCount(0)
+      // No call to an order tool, in any state. The reply itself may name the
+      // tool when it explains why it can't place the order.
+      const id = new URL(page.url()).searchParams.get('c')
+      const thread = await (await page.request.get(`/api/conversations/${id}`)).json() as { messages: Array<{ parts?: Array<{ type: string }> }> }
+      const parts = thread.messages.flatMap(m => m.parts ?? []).map(p => p.type)
+      expect(parts).not.toContain('tool-trade_place_order')
+      expect(parts).not.toContain('tool-trade_propose_order')
     })
 
     test('stop ends a reply on the engine', async ({ page }) => {
@@ -244,8 +250,15 @@ test('the strategy writer proposes a config through its tool', async ({ page }) 
 
   await page.goto(`/algo/${strategy.id}`)
   const box = page.getByPlaceholder('describe a strategy or ask for changes…')
-  await box.fill('Set the initial capital to 25000 and commission to 5 bps. Use propose_config.')
-  await box.press('Enter')
+  const ask = 'Set the initial capital to 25000 and commission to 5 bps. Use propose_config.'
+  // Typing before the page hydrates is lost, so retry until the message shows.
+  await expect(async () => {
+    if (await page.getByText(ask).count() === 0) {
+      await box.fill(ask)
+      await box.press('Enter')
+    }
+    await expect(page.getByText(ask)).toBeVisible({ timeout: 2_000 })
+  }).toPass({ timeout: 30_000 })
   await expect(page.getByText('proposed backtest config')).toBeVisible({ timeout: 4 * 60_000 })
 })
 
