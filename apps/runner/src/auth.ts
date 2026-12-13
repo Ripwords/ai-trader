@@ -100,7 +100,8 @@ export async function codexLogout(): Promise<void> {
 export async function codexModels(): Promise<string[]> {
   const rpc = await codexAccount()
   const res = await rpc.call<{ data: Array<{ id: string; isDefault?: boolean }> }>('model/list', {})
-  return res.data.map(m => m.id)
+  // Codex's own default goes first, so the agent form can preselect it.
+  return [...res.data].sort((x, y) => Number(!!y.isDefault) - Number(!!x.isDefault)).map(m => m.id)
 }
 
 /** Claude Code takes these ids and the short aliases. */

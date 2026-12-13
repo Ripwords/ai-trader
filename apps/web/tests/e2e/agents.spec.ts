@@ -123,7 +123,10 @@ test('settings lists the engines, and an agent added there answers its test', as
   await dialog.getByLabel('Name').fill(name)
   await dialog.getByRole('combobox').first().click()
   await page.getByRole('option', { name: engine === 'codex' ? /Codex/ : /Claude Code/ }).click()
-  await dialog.getByPlaceholder('e.g. claude-sonnet-5-5').fill(MODELS[engine!])
+  const model = dialog.getByRole('combobox', { name: 'Model' })
+  // The form fills in the engine's default model on its own.
+  await expect(model).not.toHaveValue('')
+  await model.fill(MODELS[engine!])
   await page.keyboard.press('Escape')
   await dialog.getByRole('button', { name: 'add agent' }).click()
   await expect(page.getByTestId(`agent-${name}`)).toBeVisible()

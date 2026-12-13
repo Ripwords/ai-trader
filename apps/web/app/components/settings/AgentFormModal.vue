@@ -52,20 +52,29 @@ const backupItems = computed(() => [
 
 const models = ref<string[]>([])
 const modelsNote = ref<string | null>(null)
+let modelsRequest = 0
 async function loadModels(): Promise<void> {
+  const request = ++modelsRequest
   models.value = []
   modelsNote.value = null
   try {
+    let list: string[] = []
     if (state.engine === 'api') {
       if (!state.providerId) return
       const result = await $fetch<ProviderTestResult>(`/api/settings/llm/providers/${state.providerId}/test`, { method: 'POST', body: {} })
-      models.value = result.ok ? result.models : []
+      list = result.ok ? result.models : []
     }
     else {
-      models.value = (await $fetch<{ models: string[] }>(`/api/settings/engines/${state.engine}/models`)).models
+      list = (await $fetch<{ models: string[] }>(`/api/settings/engines/${state.engine}/models`)).models
     }
+    // A slower answer for an engine or provider you've since switched away from is dropped.
+    if (request !== modelsRequest) return
+    models.value = list
+    // A subscription engine lists its default first; fill it in so a new agent has a model.
+    if (state.engine !== 'api' && !state.modelId && list[0]) state.modelId = list[0]
   }
   catch (err) {
+    if (request !== modelsRequest) return
     modelsNote.value = (err as { statusMessage?: string }).statusMessage ?? 'Could not list models; type a model id.'
   }
 }
@@ -142,7 +151,7 @@ async function onSubmit(): Promise<void> {
             v-model="state.modelId"
             :items="models"
             create-item
-            placeholder="e.g. claude-sonnet-5-5"
+            :placeholder="models[0] ? `e.g. ${models[0]}` : 'Type a model id'"
             class="w-full"
             @create="state.modelId = $event"
           />
