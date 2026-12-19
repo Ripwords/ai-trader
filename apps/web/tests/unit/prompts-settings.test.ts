@@ -27,8 +27,10 @@ it('marks the saved prompt on its row and shows the warning only in the open edi
   expect(w.text()).not.toContain(warning)
   await row.trigger('click')
   expect(w.get('li.text-sm').text()).toContain(warning)
+  expect(w.text()).toMatch(/saved prompt replaces the (whole|entire) default.*newer rules.*update.*reset/i)
   data.value.prompts = [{ ...prompt, override: 'Use search_web.', retiredToolWarnings: [] }]
   await w.vm.$nextTick()
   expect(row.text()).not.toContain('retired tool')
+  expect(w.text()).not.toContain('newer rules')
   expect(w.text()).not.toContain(warning)
 })

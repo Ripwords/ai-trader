@@ -58,6 +58,9 @@ function toggle(id: string): void {
                 <li v-for="warning in p.retiredToolWarnings" :key="warning" class="text-sm text-[var(--accent)] break-words">
                   <UIcon name="i-lucide-triangle-alert" class="align-[-2px] mr-1" />{{ warning }}
                 </li>
+                <li class="text-sm text-[var(--accent)]">
+                  A saved prompt replaces the entire default. Newer rules are missing until you update the saved prompt or reset it to the default.
+                </li>
               </ul>
               <PromptEditor :prompt="p" @saved="refresh()" />
             </div>
