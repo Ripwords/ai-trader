@@ -504,3 +504,65 @@ describe('general view options', () => {
     expect(salvageBrief(input, d)?.options).toEqual([last])
   })
 })
+
+describe('development areas', () => {
+  const weekend = () => dossier({ investments: async () => investments([position('US.NVDA')]) }, MORNING)
+  const answer = (developments: Development[]) => content({ developments, calls: [call()] })
+
+  it('asks for areas then infers from sources or a named holding, dropping only ambiguous items', async () => {
+    const d = await weekend()
+    const [local, world] = await d.book.add([
+      { kind: 'news', title: 'Local', url: 'https://a.example', symbols: [], area: 'local', excerpt: '' },
+      { kind: 'news', title: 'World', url: 'https://b.example', symbols: [], area: 'global', excerpt: '' },
+    ])
+    const input = { ...answer([]), developments: [
+      development({ symbols: [], sourceIds: [local!.id] }),
+      { ...development({ symbols: [], sourceIds: [world!.id] }), area: 'elsewhere' },
+      { ...development(), area: null },
+      development({ symbols: [], sourceIds: [local!.id, world!.id] }),
+    ] }
+    expect(validateBrief(input, d).errors.join()).toMatch(/area/)
+    expect(salvageBrief(input, d)?.developments.map(x => x.area)).toEqual(['local', 'global', 'holdings'])
+    const wrong = answer([development({ area: 'global', symbols: [], sourceIds: [local!.id] })])
+    expect(validateBrief(wrong, d).errors.join()).toMatch(/area/)
+    expect(salvageBrief(wrong, d)?.developments[0]?.area).toBe('local')
+  })
+
+  it('keeps the first three per news area, two holdings and six overall', async () => {
+    const d = await weekend()
+    const list = (['local', 'local', 'local', 'local', 'holdings', 'holdings', 'holdings', 'global', 'global'] as const)
+      .map((area, i) => development({ area, title: String(i), symbols: area === 'holdings' ? ['US.NVDA'] : [] }))
+    expect(validateBrief(answer(list.slice(0, 4)), d).errors.join()).toMatch(/local/)
+    expect(validateBrief(answer(list), d).errors.join()).toMatch(/holdings/)
+    const saved = salvageBrief(answer(list), d)!
+    expect(saved.developments.map(x => x.title)).toEqual(['0', '1', '2', '4', '5', '7'])
+    expect(validateBrief(saved, d).errors).toEqual([])
+  })
+
+  it('does not invent a local section where the country is unsupported', async () => {
+    const d = await dossier({}, { ...MORNING, timezone: 'Europe/London' })
+    const input = answer([development({ area: 'local', symbols: [], sourceIds: ['data-investments'] })])
+    expect(validateBrief(input, d).errors.join()).toMatch(/area/)
+    expect(salvageBrief(input, d)?.developments).toEqual([])
+  })
+
+  it('removes null on weekdays and requests a correction for an assigned area', async () => {
+    const d = await dossier()
+    const input = { ...answer([]), developments: [{ ...development(), area: null }] }
+    expect(validateBrief(input, d).content?.developments[0]).not.toHaveProperty('area')
+    const invalid = { ...input, developments: [{ ...development(), area: 'city' }] }
+    expect(validateBrief(invalid, d).errors.join()).toMatch(/area/)
+    const bad = answer([development({ area: 'local' })])
+    expect(validateBrief(bad, d).errors.join()).toMatch(/area/)
+    expect(salvageBrief(bad, d)?.developments).toEqual([development()])
+  })
+
+  it('requires the story itself to name the company even when a macro search also returned it', async () => {
+    const d = await weekend()
+    const [other, named] = await d.book.add(['Fuel costs rise', 'Nvidia wins a contract'].map((title, i) =>
+      ({ kind: 'news' as const, title, url: 'https://wire.example/' + i, excerpt: '', symbols: [], area: 'global' as const, macro: true })))
+    const check = (id: string) => validateBrief(content({ calls: [call({ action: 'add', sourceIds: [id] })] }), d).errors
+    expect(check(other!.id).join()).toMatch(/nothing about/)
+    expect(check(named!.id)).toEqual([])
+  })
+})

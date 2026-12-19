@@ -5,9 +5,10 @@
  */
 import type { BriefContent, BriefSource } from '../../../types/briefs'
 import { absolute, clip, emailShell, escapeHtml, type NotificationMessage } from '../notifications-messages'
+import { isWeekendBrief } from './calendar'
 import {
   ACTION_LABELS, agentsLine, briefTitle, callGroups, callNotes, countOf, describeTrigger, EVIDENCE_LABELS, figureItems, firstSentence,
-  formatLocalDate, GENERAL_NOTE, ideasNote, isDataOnly, newestFirst, publisherOf, readGaps, safeHref,
+  formatLocalDate, GENERAL_NOTE, ideasNote, isDataOnly, publisherOf, readGaps, safeHref, storyGroups,
 } from './present'
 import type { ClaimedBrief } from './store'
 
@@ -59,16 +60,18 @@ export function briefMessage(brief: BriefToSend, appUrl: string | null, timezone
     html.push(labelled('Why now:', reason))
   }
 
-  const figures = figureItems(content.figures).map(f => `${f.label} ${f.value}`).join(' · ')
-  if (figures) {
+  const weekend = isWeekendBrief(brief)
+  const items = figureItems(content.figures)
+  if (items.length) {
+    const figures = [...(weekend ? ['Last session'] : []), ...items.map(f => `${f.label} ${f.value}`)].join(' · ')
     text.push(figures)
     html.push(p(escapeHtml(figures), INK))
   }
 
-  if (content.developments.length) {
-    text.push('WHAT HAPPENED')
-    html.push(h2('What happened'))
-    for (const d of newestFirst(content.developments)) {
+  for (const group of storyGroups(content.developments, weekend)) {
+    text.push(group.title.toUpperCase())
+    html.push(h2(group.title))
+    for (const d of group.stories) {
       const status = [d.evidence === 'confirmed' ? '' : EVIDENCE_LABELS[d.evidence], d.isNew ? '' : 'already reported'].filter(Boolean)
       const [cited] = d.sourceIds.flatMap((id) => {
         const source = sources.get(id)

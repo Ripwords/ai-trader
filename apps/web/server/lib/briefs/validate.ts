@@ -1,5 +1,7 @@
 import { z, type ZodString, type ZodType } from 'zod'
-import { briefContentSchema, briefOptionSchema, type BriefAnswer, type BriefContent, type BriefOption } from '../../../types/briefs'
+import { briefContentSchema, briefOptionSchema, WEEKEND_LIMITS, type BriefAnswer, type BriefContent, type BriefOption } from '../../../types/briefs'
+import { localCountry } from '../headlines'
+import { isWeekendBrief } from './calendar'
 import type { EvidenceItem } from './evidence'
 import type { Dossier } from './gather'
 import { candidateFor } from './ideas'
@@ -124,7 +126,7 @@ function supportedLevel(sources: readonly EvidenceItem[], symbols: readonly stri
 /** An item of the answer with what is wrong with it. */
 interface Checked<T> { value: T; problems: string[] }
 
-function checkDevelopment(dev: Development, d: Dossier): Checked<Development> {
+function checkDevelopment(dev: Development, d: Dossier, weekend: boolean, lastTry: boolean): Checked<Development> {
   const where = `development "${dev.title}"`
   const problems: string[] = []
   const sourceIds = [...new Set(dev.sourceIds)]
@@ -142,11 +144,28 @@ function checkDevelopment(dev: Development, d: Dossier): Checked<Development> {
   }
   if (texts.some(t => LINK.test(t))) problems.push(`${where} ${LINK_ERROR}`)
   if (texts.some(t => tradeAdvice(t, namesCompany(d)))) problems.push(`${where} ${ADVICE_ERROR}`)
+  const { area, ...story } = dev
+  let assigned = area
+  if (weekend) {
+    const areas = new Set(sources.flatMap(s => s.area ?? []))
+    const fromSource = areas.size === 1 ? [...areas][0] : undefined
+    const unsupported = area === 'local' && !localCountry(d.brief.timezone)
+    if (!area || unsupported || (fromSource && area !== fromSource)) {
+      const namesHolding = d.investments?.positions.some(p => p.qty > 0
+        && (symbols.includes(p.symbol) || texts.some(t => mentionsSymbol(t, p.symbol, d.names))))
+      assigned = fromSource ?? (namesHolding ? 'holdings' : undefined)
+      if (!lastTry || !assigned) problems.push(`${where}: set area to ${assigned ?? 'local, global or holdings'}.`)
+    }
+  }
+  else {
+    if (area && !lastTry) problems.push(`${where}: set area to null outside weekend morning briefs.`)
+    assigned = undefined
+  }
   const claimed = LEVELS.indexOf(dev.evidence)
   return {
     problems,
     value: {
-      ...dev, sourceIds, symbols,
+      ...story, ...(assigned ? { area: assigned } : {}), sourceIds, symbols,
       evidence: LEVELS[Math.min(claimed, LEVELS.indexOf(supportedLevel(sources, symbols, d)))]!,
       isNew: dev.isNew && !(sources.length > 0 && sources.every(s => s.reported)),
     },
@@ -216,15 +235,17 @@ function briefFields(lastTry: boolean) {
       return text
     }).pipe(field)
   const dev = shape.developments.element
+  const area = dev.shape.area.nullish().transform(a => a ?? undefined)
   const call = shape.calls.element
   return {
     headline: prose(shape.headline, 11),
     summary: prose(shape.summary, 40),
     developments: dev.extend({
+      area: lastTry ? area.catch(undefined) : area,
       title: prose(dev.shape.title, 11),
       meaning: prose(dev.shape.meaning, 29),
       counterpoint: prose(dev.shape.counterpoint, 19),
-    }).array().max(MAX_DEVELOPMENTS),
+    }).array(),
     calls: call.extend({
       reason: prose(call.shape.reason, 24),
       invalidation: prose(call.shape.invalidation, 14),
@@ -256,7 +277,7 @@ function salvage(input: unknown): Salvaged | null {
   const given = input as Record<string, unknown>
   if (!Array.isArray(given.developments) && !Array.isArray(given.calls)) return null
   let unreadable = 0
-  const each = <T>(raw: unknown, schema: ZodType<T>): T[] => {
+  const each = <T>(raw: unknown, schema: ZodType<T, z.ZodTypeDef, unknown>): T[] => {
     if (!Array.isArray(raw)) {
       unreadable += 1
       return []
@@ -282,8 +303,22 @@ function salvage(input: unknown): Salvaged | null {
 const count = (n: number, what: string): string[] => n > 0 ? [`${n} ${what}${n === 1 ? '' : 's'}`] : []
 
 /** Small things with one right fix are fixed in each `value`; the rest is listed as its `problems`. */
-function check(d: Dossier, answer: Pick<BriefAnswer, 'developments' | 'calls' | 'options'>) {
-  const developments = answer.developments.map(x => checkDevelopment(x, d))
+function check(d: Dossier, answer: Pick<BriefAnswer, 'developments' | 'calls' | 'options'>, lastTry: boolean) {
+  const weekend = isWeekendBrief(d.brief)
+  const limit = weekend ? WEEKEND_LIMITS.total : MAX_DEVELOPMENTS
+  const counts = { local: 0, global: 0, holdings: 0 }
+  let kept = 0
+  const developments = answer.developments.map(x => {
+    const checked = checkDevelopment(x, d, weekend, lastTry)
+    if (lastTry && checked.problems.length) return checked
+    const { area } = checked.value
+    if (area && ++counts[area] > WEEKEND_LIMITS[area]) {
+      checked.problems.push(`Give at most ${WEEKEND_LIMITS[area]} developments in area ${area}.`)
+      if (lastTry) return checked
+    }
+    if (++kept > limit) checked.problems.push(`Give at most ${limit} developments.`)
+    return checked
+  })
   const calls = answer.calls.map(x => checkCall(x, d))
   const options = answer.options.map(x => checkOption(x, d))
   const buys = calls.filter(c => c.value.action === 'buy')
@@ -304,7 +339,7 @@ export function validateBrief(input: unknown, d: Dossier): ValidatedBrief {
   const answer = parsed.success ? parsed.data : salvage(input)
   const issues = parsed.success ? [] : parsed.error.issues.map(i => `${i.path.join('.') || 'answer'}: ${i.message}`)
   if (!answer) return { content: null, errors: issues }
-  const { developments, calls, options, missing, gathered } = check(d, answer)
+  const { developments, calls, options, missing, gathered } = check(d, answer, false)
   const errors = [...issues, ...new Set([...developments, ...calls, ...options].flatMap(x => x.problems))]
   for (const part of ['headline', 'summary'] as const) {
     const problem = proseProblem(answer[part] ?? '', d)
@@ -332,10 +367,10 @@ export function validateBrief(input: unknown, d: Dossier): ValidatedBrief {
 export function salvageBrief(input: unknown, d: Dossier): BriefAnswer | null {
   const answer = salvage(input)
   if (!answer) return null
-  const { developments, calls, options, held, missing, gathered } = check(d, answer)
+  const { developments, calls, options, held, missing, gathered } = check(d, answer, true)
   const sound = <T>(items: Array<Checked<T>>): T[] => items.filter(x => x.problems.length === 0).map(x => x.value)
   const kept = {
-    developments: sound(developments).slice(0, MAX_DEVELOPMENTS),
+    developments: sound(developments),
     calls: sound(calls).slice(0, MAX_CALLS),
     options: sound(options).slice(0, 3),
   }

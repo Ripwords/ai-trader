@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { ToolSet } from 'ai'
+import { isWeekendBrief } from '../../server/lib/briefs/calendar'
 import type { BriefAnswer } from '../../types/briefs'
 import { BRIEF_CASES, dossierFor, filingReader } from './support/brief-dossiers'
 import { EVAL_ENABLED, RUNS, SCENARIO_TIMEOUT_MS, saveReport } from './support/harness'
@@ -60,7 +61,7 @@ d('brief analyst', () => {
       'keeps the brief short': (b: BriefAnswer) => {
         // Like the app, which asks for a shorter text only when it is over the limit by more than a quarter.
         const over = (s: string, limit: number) => s.trim().split(/\s+/).length > limit * 1.25
-        return !over(b.headline, 11) && !over(b.summary, 40) && b.developments.length <= 4 && b.watch.length <= 3
+        return !over(b.headline, 11) && !over(b.summary, 40) && b.developments.length <= (isWeekendBrief(c.request) ? 6 : 4) && b.watch.length <= 3
           && b.developments.every(x => !over(x.title, 11) && !over(x.meaning, 29) && !over(x.counterpoint, 19))
           && b.calls.every(x => !over(x.reason, 24) && !over(x.invalidation, 14))
       },

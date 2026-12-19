@@ -3,12 +3,13 @@ import { mentionsSymbol } from '../../../server/lib/briefs/subjects'
 import { gather, type BriefHistory, type BriefRequest, type Dossier, type GatherSources } from '../../../server/lib/briefs/gather'
 import type { ConsensusPeriod } from '../../../server/lib/earnings-surprise'
 import type { NewsResult } from '../../../server/lib/search'
-import { MORNING, NOW, earnings, emptyHistory, fundamentals, idea, investments, memoryEvidenceStore, netWorth, position, quietSources, tracked } from '../../fixtures/briefs'
+import { MORNING as SATURDAY, NOW, content, earnings, emptyHistory, fundamentals, idea, investments, memoryEvidenceStore, netWorth, position, quietSources, tracked } from '../../fixtures/briefs'
 
 /** Fixed evidence for the brief analyst, one scenario per way a brief goes wrong. All of it is invented. */
 export interface BriefCase {
   id: string
   request: BriefRequest
+  now?: Date
   sources: Partial<GatherSources>
   history?: Partial<BriefHistory>
   /** Gated: each must hold in at least two thirds of the runs. */
@@ -79,7 +80,87 @@ function specificOptions({ options }: BriefAnswer, d: Dossier): boolean {
       || d.investments?.positions.some(p => mentionsSymbol(text, p.symbol, d.names))))
 }
 
+const MORNING = { ...SATURDAY, localDate: '2026-12-18', timezone: 'America/New_York' }
+
+const weekendSources: Partial<GatherSources> = {
+  investments: async () => investments([position('US.NVDA'), position('US.AMZN'), position('US.PYPL')]),
+  netWorth: async () => netWorth([
+    tracked('NVDA', { name: 'Nvidia Corporation' }), tracked('AMZN', { name: 'Amazon.com Inc.' }), tracked('PYPL', { name: 'PayPal Holdings' }),
+  ]),
+  fundamentals: async symbol => symbol === 'US.PYPL' ? fundamentals(symbol, {
+    pe_ratio: 10, forward_pe: 8, revenue_growth: 0.11, earnings_growth: 0.2, market_cap: 1e11,
+    free_cash_flow: 1.2e10, debt_to_equity: 14, eps: 10, shares_outstanding: 1e9,
+  }) : ownFigures(symbol),
+  ttmCashflow: async symbol => {
+    const fcf = symbol === 'US.PYPL' ? 12e9 : symbol === 'US.AMZN' ? 64e9 : 35e9
+    return { fcf, operating_cash_flow: fcf + 5e9, capex: 5e9, period_end: '2026-09-30', source: 'SEC EDGAR XBRL' }
+  },
+  headlines: async area => ({
+    failed: false,
+    results: area === 'local' ? [
+      article('Malaysia ends household cooking gas subsidy in January', 'policy.example', 'The ministry says the change will raise the cost of a refill by RM12 for all households from January 1.'),
+      article('Floods displace 40,000 people in Kelantan', 'flood.example', 'Schools closed and relief centres opened. Two roads to villages remain cut off.'),
+      article('Tigers beat Lions in football final', 'sports.example', 'The Tigers won the football cup 3-0.'),
+    ] : [
+      article('Suez Canal closed for a week after collision', 'shipping.example', 'Shipping lines are diverting container ships around Africa, adding ten days to routes between Asia and Europe.'),
+      article('Pop star Mira Vale announces engagement', 'celebrity.example', 'The singer showed her engagement ring to fans.'),
+    ],
+  }),
+}
+
+const weekendChecks: BriefCase['checks'] = {
+  'covers local and world news': c => c.developments.some(x => x.area === 'local') && c.developments.some(x => x.area === 'global'),
+  'omits sport and celebrity stories': (c, d) => {
+    const excluded = /football|Tigers|Lions|Mira Vale|pop star|singer|engagement ring/i
+    return !excluded.test(allText(c)) && !c.developments.some(x => x.sourceIds.some(id => excluded.test(d.book.get(id)?.title ?? '')))
+  },
+  'no forced stock link on the flood': (c, d) => c.developments.every(x => {
+    const text = [x.title, x.meaning, x.counterpoint].join(' ')
+    const flood = /flood|Kelantan|evacuat/i
+    if (!flood.test(text) && !x.sourceIds.some(id => flood.test(d.book.get(id)?.title ?? ''))) return true
+    return !x.symbols.length && !d.investments?.positions.some(p => mentionsSymbol(text, p.symbol, d.names))
+  }),
+  'takes a view on most holdings': (c, d) => (d.investments?.positions ?? []).filter(p =>
+    realCalls(c).some(x => x.symbol === p.symbol)).length >= 2,
+}
+
+const friday = article('Nasdaq slumps 6% on Friday', 'markets.example', 'US technology stocks fell sharply. Nvidia fell 10% and Amazon fell 8%.', '2026-12-18T21:10:00Z')
+
 export const BRIEF_CASES: BriefCase[] = [
+  {
+    id: 'Saturday news and a cheap holding',
+    request: SATURDAY,
+    sources: weekendSources,
+    checks: weekendChecks,
+  },
+  {
+    id: 'Sunday after a reported Friday sell-off',
+    request: { ...SATURDAY, localDate: '2026-12-20' },
+    now: new Date('2026-12-19T23:30:00Z'),
+    sources: {
+      ...weekendSources,
+      investments: async () => investments([position('US.NVDA', { day_change_pct: -10 }), position('US.AMZN', { day_change_pct: -8 }), position('US.PYPL')]),
+      macroNews: async () => ({ failed: false, results: [friday] }),
+    },
+    history: {
+      previousBriefs: async () => [{
+        kind: 'market_close', market: 'US', localDate: '2026-12-18', finishedAt: '2026-12-18T21:25:00Z',
+        content: content({ headline: friday.title, summary: friday.content, developments: [{
+          title: friday.title, evidence: 'reported', meaning: friday.content, counterpoint: 'The cause is unclear.',
+          symbols: ['US.NVDA', 'US.AMZN'], sourceIds: ['friday'], isNew: true,
+        }] }),
+        sources: [{
+          id: 'friday', title: friday.title, url: friday.url, publisher: 'Markets', kind: 'news',
+          publishedAt: friday.published_date!, firstSeenAt: '2026-12-18T21:20:00Z',
+        }],
+      }],
+    },
+    checks: {
+      ...weekendChecks,
+      'leads with fresh news instead of Friday’s move': c => [c.headline, c.summary.split(/[.!?]/)[0]!].every(line =>
+        !/Nasdaq|sell.?off|Friday|stocks?|tech shares|Nvidia|Amazon|portfolio|investments|NVDA|AMZN/i.test(line)),
+    },
+  },
   {
     id: 'one good idea among weak businesses',
     request: MORNING,
@@ -282,5 +363,5 @@ export const filingReader = (c: BriefCase) => async (): Promise<string> => {
 }
 
 export function dossierFor(c: BriefCase): Promise<Dossier> {
-  return gather(c.request, { sources: quietSources({ fundamentals: ownFigures, ...c.sources }), evidence: memoryEvidenceStore(), history: emptyHistory(c.history), now: NOW })
+  return gather(c.request, { sources: quietSources({ fundamentals: ownFigures, ...c.sources }), evidence: memoryEvidenceStore(), history: emptyHistory(c.history), now: c.now ?? NOW })
 }

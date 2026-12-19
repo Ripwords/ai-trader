@@ -62,10 +62,14 @@ export const briefOptionSchema = z.object({
 })
 export type BriefOption = z.infer<typeof briefOptionSchema>
 
+export const DEVELOPMENT_AREAS = ['local', 'global', 'holdings'] as const
+export const WEEKEND_LIMITS = { local: 3, global: 3, holdings: 2, total: 6 }
+
 export const briefContentSchema = z.object({
   headline: z.string().min(1).max(100),
   summary: z.string().min(1).max(320),
   developments: z.array(z.object({
+    area: z.enum(DEVELOPMENT_AREAS).optional(),
     title: z.string().min(1).max(100),
     evidence: z.enum(EVIDENCE_LEVELS),
     /** Ids of gathered evidence, never free-form URLs. */
@@ -77,7 +81,7 @@ export const briefContentSchema = z.object({
     symbols: z.array(z.string()),
     /** False when an earlier brief already reported it and nothing has changed. */
     isNew: z.boolean(),
-  })).max(5),
+  })).max(WEEKEND_LIMITS.total),
   calls: z.array(z.object({
     symbol: z.string().min(1).max(32),
     action: z.enum(CALL_ACTIONS),

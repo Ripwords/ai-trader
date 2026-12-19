@@ -45,3 +45,13 @@ export function briefFigures(over: Partial<BriefFigures> = {}): BriefFigures {
     ...over,
   }
 }
+
+export function weekendContent(): BriefContent {
+  const story = briefContent().developments[0]!
+  return briefContent({ figures: briefFigures(), developments: [
+    { ...story, area: 'holdings' },
+    { ...story, area: 'local', title: 'Earlier story', isNew: false },
+    { ...story, area: 'global', title: 'Shipping disrupted' },
+    { ...story, area: 'local', title: 'Flood warning' },
+  ] })
+}

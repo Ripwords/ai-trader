@@ -1,5 +1,5 @@
 /** How a brief reads, shared by the Briefs page and the notification. Pure. */
-import type { BriefContent, BriefFigures, BriefIdeas, BriefKind, BriefSource, CallAction, EVIDENCE_LEVELS, Market } from '../../../types/briefs'
+import { DEVELOPMENT_AREAS, type BriefContent, type BriefFigures, type BriefIdeas, type BriefKind, type BriefSource, type CallAction, type EVIDENCE_LEVELS, type Market } from '../../../types/briefs'
 
 export const BRIEFS_PER_PAGE = 20
 export const GENERAL_NOTE = 'Not checked by the agents, so no order is queued.'
@@ -52,6 +52,17 @@ export function callGroups<T extends Named>(calls: T[], ideas?: BriefIdeas) {
 /** News first: what an earlier brief already reported goes last. */
 export function newestFirst<T extends { isNew: boolean }>(developments: T[]): T[] {
   return [...developments.filter(d => d.isNew), ...developments.filter(d => !d.isNew)]
+}
+
+const AREA_LABELS = { local: 'Malaysia', global: 'World', holdings: 'Your holdings' }
+
+export function storyGroups(developments: BriefContent['developments'], weekend: boolean) {
+  if (!developments.length) return []
+  const stories = newestFirst(developments)
+  if (!weekend || !stories.some(s => s.area)) return [{ title: 'What happened', stories }]
+  return DEVELOPMENT_AREAS.map(area => ({
+    title: AREA_LABELS[area], stories: stories.filter(s => (s.area ?? 'holdings') === area),
+  })).filter(group => group.stories.length)
 }
 
 export const countOf = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`

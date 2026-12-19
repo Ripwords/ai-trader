@@ -91,6 +91,7 @@ export function quietSources(over: Partial<GatherSources> = {}): GatherSources {
     planSettings: async () => ({ ...DEFAULT_PLANNING_SETTINGS, monthly_contribution: 2000 }),
     memories: async () => [],
     news: async () => ({ ticker: [], macro: [], contextual: [] }),
+    headlines: async () => ({ results: [], failed: false }),
     macroNews: async () => ({ results: [], failed: false }),
     filings: async () => [],
     filingText: async () => '',

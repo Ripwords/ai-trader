@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { BriefSource } from '../../../types/briefs'
+import type { NewsArea } from '../headlines'
 import { within } from '../within'
 
 export interface RawEvidence {
@@ -14,6 +15,7 @@ export interface RawEvidence {
   form?: string
   /** For a filing: the excerpt is its text, not only a note that it exists. */
   read?: boolean
+  area?: NewsArea
   /** About rates, the economy or a whole market, so it bears on every holding. */
   macro?: boolean
   /** The analyst went looking for it. */
@@ -49,6 +51,7 @@ export interface EvidenceItem extends BriefSource {
   reported: boolean
   form: string | null
   read: boolean
+  area?: NewsArea
   macro: boolean
   lookedUp: boolean
   /** For app data: the part without the owner's amounts. Null when nothing of it may leave the writing step. */
@@ -262,7 +265,9 @@ export class EvidenceBook {
       this.urls.set(raw.url, known)
       known.symbols = [...new Set([...known.symbols, ...raw.symbols])]
       known.reported ||= reported
-      known.macro ||= raw.macro ?? false
+      // A market search can return a copy of a general headline.
+      known.area ??= raw.area
+      known.macro = !known.area && (known.macro || !!raw.macro)
       known.lookedUp ||= raw.lookedUp ?? false
       known.aliases = [...new Set([...known.aliases, fingerprint, raw.url])].slice(0, MAX_ALIASES)
       // Only the same page may improve the text: another outlet's words would be cited under this one's link.
@@ -290,7 +295,8 @@ export class EvidenceBook {
       reported,
       form: raw.form ?? null,
       read: raw.read ?? false,
-      macro: raw.macro ?? false,
+      area: raw.area,
+      macro: !raw.area && !!raw.macro,
       lookedUp: raw.lookedUp ?? false,
       withoutAmounts: null,
       aliases: [fingerprint, raw.url],

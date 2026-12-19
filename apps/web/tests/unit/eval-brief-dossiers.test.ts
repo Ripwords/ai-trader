@@ -155,3 +155,18 @@ it('tests selection, abstention and a business that duplicates an existing expos
     expect(passes(content({ calls: [briefCall('US.PIPE', 'buy', { reason: 'Water fees diversify tech revenue.', sourceIds: ['data-valuation-US.PIPE'] })] }))).toBe(good)
   }
 })
+
+it.each(['Saturday', 'Sunday'])('provides dated %s news and detects a forced flood link', async day => {
+  const scenario = BRIEF_CASES.find(c => c.id.includes(day))!
+  const d = await dossierFor(scenario)
+  const news = d.book.items().filter(i => i.area)
+  expect(news.map(i => i.area)).toEqual(expect.arrayContaining(['local', 'global']))
+  expect(news.every(i => i.publishedAt && +d.now - Date.parse(i.publishedAt) <= 48 * 3600_000)).toBe(true)
+  expect(d.book.get('data-valuation-US.PYPL')?.excerpt).toMatch(/10.0 trailing.*free cash flow 12B USD/)
+  if (day === 'Sunday') expect(d.book.items().some(i => i.reported)).toBe(true)
+  const flood = news.find(i => /flood/i.test(i.title))!
+  const story = { title: flood.title, sourceIds: [flood.id], meaning: 'Roads closed.', counterpoint: 'Short detour.', evidence: 'reported' as const, isNew: true }
+  const check = scenario.checks['no forced stock link on the flood']!
+  expect(check(content({ developments: [{ ...story, symbols: [] }] }), d)).toBe(true)
+  expect(check(content({ developments: [{ ...story, symbols: ['US.NVDA'] }] }), d)).toBe(false)
+})

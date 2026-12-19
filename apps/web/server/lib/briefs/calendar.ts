@@ -1,4 +1,4 @@
-import type { Market } from '../../../types/briefs'
+import type { BriefSlot, Market } from '../../../types/briefs'
 import { utcToZonedLocal, zonedLocalToUtc } from '../../../types/zoned-time'
 
 interface Session {
@@ -29,6 +29,10 @@ export function marketForSymbol(symbol: string): Market | null {
 export function isWeekday(date: string): boolean {
   const day = new Date(date).getUTCDay()
   return day > 0 && day < 6
+}
+
+export function isWeekendBrief({ kind, localDate }: Pick<BriefSlot, 'kind' | 'localDate'>): boolean {
+  return kind === 'morning' && !isWeekday(localDate)
 }
 
 export function sessionDueTimes(market: Market, date: string) {

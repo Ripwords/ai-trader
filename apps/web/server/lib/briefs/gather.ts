@@ -3,6 +3,7 @@ import type { TtmCashflow } from '../cashflow-series'
 import type { ContextualNews, MacroNews } from '../contextual-news'
 import type { EarningsSurprise } from '../earnings-surprise'
 import type { FedRelease } from '../fed-releases'
+import { getHeadlines, localCountry, type NewsArea } from '../headlines'
 import type { FullPortfolio } from '../holdings'
 import type { BrokerSnapshot, InvestmentPortfolio, InvestmentPosition } from '../investment-portfolio'
 import { buildPlanningSummary, type PlanningSettings, type PlanningSummary } from '../planning'
@@ -10,6 +11,7 @@ import type { NewsResult } from '../search'
 import type { RecentFiling } from '../sec-edgar'
 import { untilAborted, within } from '../within'
 import { toYahooSymbol, type FinancialMetrics } from '../yahoo'
+import { isWeekendBrief } from './calendar'
 import { EvidenceBook, parseWhen, type EvidenceStore, type RawEvidence } from './evidence'
 import { candidateFor, excludedIssuer, portfolioExclusions, readCandidate, recentExclusions, SCREEN_KEY, type Candidate } from './ideas'
 import { symbolKey } from './listing'
@@ -67,6 +69,7 @@ export interface GatherSources {
   planSettings(): Promise<PlanningSettings>
   memories(): Promise<string[]>
   news(args: { symbol: string; companyName?: string; angles: boolean }): Promise<ContextualNews>
+  headlines: typeof getHeadlines
   macroNews(market: Market): Promise<MacroNews>
   /** Null when the company does not file with the SEC. */
   filings(symbol: string, since: string): Promise<RecentFiling[] | null>
@@ -149,6 +152,7 @@ const MAX_HOLDINGS_SEARCHED = 20
 const MAX_FOCUS = 3
 /** A move this large earns the sector and peer queries that can explain it. */
 const FOCUS_MOVE_PCT = 2
+const NEWS_PER_AREA = 8
 const NEWS_PER_HOLDING = 4
 const NEWS_PER_FOCUS = 8
 /** Asked for per search. More than is kept, because copies fold. */
@@ -463,6 +467,23 @@ export async function gather(request: BriefRequest, deps: GatherDeps): Promise<D
   const metrics = new Map<string, { figures: FinancialMetrics; cashflow: TtmCashflow | null }>()
   const reports = new Map<string, EarningsSurprise>()
 
+  const areas: NewsArea[] = []
+  if (isWeekendBrief(brief)) {
+    if (localCountry(brief.timezone)) areas.push('local')
+    areas.push('global')
+  }
+  const readHeadlines = async (area: NewsArea) => {
+    const got = await attempt(() => sources.headlines(area, brief.timezone, now, NEWS_RESULTS), NEWS_MS)
+    if (!got || got.value.failed) {
+      gaps.push(area === 'local' ? 'Local news could not be read.' : 'Global news could not be read.')
+      return
+    }
+    const items = newsEvidence(got.value.results, now)
+      .filter(i => i.publishedAt && Date.parse(i.publishedAt) >= +now - 2 * DAY_MS && Date.parse(i.publishedAt) <= +now)
+      .map(i => ({ ...i, area }))
+    await book.add(items, NEWS_PER_AREA)
+  }
+
   const readNews = async (symbol: string) => {
     const companyName = names.get(symbol)
     const got = await attempt(() => sources.news({ symbol, ...(companyName ? { companyName } : {}), angles: focus.has(symbol) }), NEWS_MS)
@@ -535,6 +556,7 @@ export async function gather(request: BriefRequest, deps: GatherDeps): Promise<D
   }
 
   await Promise.all([
+    ...areas.map(readHeadlines),
     eachLimited(searched, PARALLEL_READS, readDebate),
     eachLimited(markets, PARALLEL_READS, async (market) => {
       const got = await attempt(() => sources.macroNews(market), NEWS_MS)
@@ -652,6 +674,7 @@ export function liveSources(): GatherSources {
       return (await listMemories(await getOwnerId())).map(m => m.content)
     },
     news: async ({ symbol, ...rest }) => (await import('../contextual-news')).getContextualNews({ symbol: ticker(symbol), maxResults: NEWS_RESULTS, forBrief: true, ...rest }),
+    headlines: getHeadlines,
     macroNews: async market => (await import('../contextual-news')).getMacroNews(market, NEWS_RESULTS),
     filings: async (symbol, since) => (await import('../sec-edgar')).getRecentFilings(symbol, since),
     filingText: async filing => (await import('../sec-edgar')).getFilingText(filing, FILING_EXCERPT_CHARS),

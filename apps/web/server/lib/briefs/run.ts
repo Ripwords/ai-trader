@@ -5,7 +5,7 @@ import { figuresOf, gather, liveSources, type BriefHistory, type BriefRequest, t
 import { DATA_ONLY_GAP, firstSentence } from './present'
 import type { ClaimedBrief, RunBriefDeps } from './store'
 import { untilAborted, within } from '../within'
-import { clipGap, plainIntroduction, planStep, shorten } from './plain'
+import { clipGap, plainHeadlines, plainIntroduction, planStep, shorten } from './plain'
 import { noView } from './validate'
 import { whyNoAnalysis } from './why-no-analysis'
 
@@ -25,20 +25,21 @@ function plainBrief(d: Dossier, why: string): { content: BriefContent; cited: st
   const inv = d.investments
   const move = inv?.total_day_change_pct ?? null
   const unread = d.book.items().filter(i => i.kind === 'filing' && !i.reported).slice(0, 4)
-  const intro = plainIntroduction(d, [])
-  const headline = move === null ? 'Data only: the analysis was not available' : intro.headline
-  const summary = shorten(`${why} ${firstSentence(intro.summary)}`, 320)
+  const developments = plainHeadlines(d)
+  const intro = plainIntroduction(d, developments)
+  const headline = move === null && !developments.length ? 'Data only: the analysis was not available' : intro.headline
+  const summary = developments.length ? shorten(why, 320) : shorten(`${why} ${firstSentence(intro.summary)}`, 320)
   const holdings = d.brief.kind === 'morning' ? (inv?.positions ?? []).filter(p => p.qty > 0).slice(0, 60) : []
   return {
     content: {
       headline,
       summary,
-      developments: [],
+      developments,
       calls: holdings.map(p => noView(p.symbol, 'The analysis was not available for this brief.')),
       watch: d.upcoming.slice(0, 3).map(u => `${u.symbol} reports earnings on ${u.date}.`),
       gaps: [...d.gaps.map(clipGap), DATA_ONLY_GAP],
     },
-    cited: [...unread.map(i => i.id), ...d.upcoming.slice(0, 3).map(u => `data-earnings-${u.symbol}`)],
+    cited: [...developments.flatMap(x => x.sourceIds), ...unread.map(i => i.id), ...d.upcoming.slice(0, 3).map(u => `data-earnings-${u.symbol}`)],
   }
 }
 

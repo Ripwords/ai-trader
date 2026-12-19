@@ -487,3 +487,36 @@ describe('gather', () => {
     expect(d.names.get('HK.00700')).toBe('Tencent Holdings Ltd')
   })
 })
+
+describe('weekend headlines', () => {
+  it('uses the local date for morning briefs alone, and only requests local feeds where available', async () => {
+    const headlines = vi.fn<GatherSources['headlines']>(async () => ({ results: [], failed: false }))
+    for (const localDate of ['2026-12-18', '2026-12-21']) await run({ headlines }, { ...MORNING, localDate })
+    await run({ headlines }, { ...MORNING, kind: 'event' })
+    expect(headlines).not.toHaveBeenCalled()
+    await run({ headlines })
+    expect(headlines.mock.calls.map(([area]) => area).sort()).toEqual(['global', 'local'])
+    headlines.mockClear()
+    const d = await run({ headlines }, { ...MORNING, localDate: '2026-12-20', timezone: 'Asia/Tokyo' })
+    expect(headlines.mock.calls.map(([area]) => area)).toEqual(['global'])
+    expect(d.gaps).toEqual([])
+  })
+
+  it('reports failed and timed out areas within the news budget', async () => {
+    vi.useFakeTimers()
+    const pending = run({ headlines: async area => area === 'global' ? new Promise(() => {}) : { results: [], failed: true } })
+    await vi.advanceTimersByTimeAsync(25_000)
+    expect((await pending).gaps).toEqual(expect.arrayContaining([expect.stringMatching(/global news/i), expect.stringMatching(/local news/i)]))
+  })
+
+  it('keeps only dated headlines from the last two days and never turns a copy into macro evidence', async () => {
+    const fresh = item('New tolls on major roads', 'https://wire.example/tolls')
+    const d = await run({
+      headlines: async area => ({ failed: false, results: area === 'global' ? [] : [
+        fresh, item('Undated', 'https://wire.example/a', ''), item('Old', 'https://wire.example/b', '2026-12-16T23:29Z'),
+      ] }),
+      macroNews: async () => ({ failed: false, results: [fresh] }),
+    })
+    expect(d.book.items().filter(i => i.kind === 'news')).toMatchObject([{ area: 'local', macro: false }])
+  })
+})

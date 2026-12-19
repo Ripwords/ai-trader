@@ -3,8 +3,9 @@ import { computed } from 'vue'
 import BriefCall from './BriefCall.vue'
 import BriefSources from './BriefSources.vue'
 import BriefText from './BriefText.vue'
+import { isWeekendBrief } from '../../../server/lib/briefs/calendar'
 import {
-  briefTitle, callGroups, countOf, EVIDENCE_LABELS, figureItems, formatLocalDate, GENERAL_NOTE, ideasNote, isDataOnly, newestFirst, readGaps,
+  briefTitle, callGroups, countOf, EVIDENCE_LABELS, figureItems, formatLocalDate, GENERAL_NOTE, ideasNote, isDataOnly, readGaps, storyGroups,
 } from '../../../server/lib/briefs/present'
 import type { BriefDetail } from '../../../server/lib/briefs/read'
 import { formatInZone } from '../../../types/zoned-time'
@@ -18,8 +19,9 @@ const dataOnly = computed(() => !!content.value && isDataOnly(content.value))
 const noIdea = computed(() => content.value && ideasNote(props.brief.kind, content.value))
 const gaps = computed(() => content.value ? readGaps(content.value) : [])
 const figures = computed(() => figureItems(content.value?.figures))
-const developments = computed(() => newestFirst(content.value?.developments ?? []))
-/** A data-only brief lists what arrived without judging it, so nothing cites those sources. */
+const weekend = computed(() => isWeekendBrief(props.brief))
+const sections = computed(() => storyGroups(content.value?.developments ?? [], weekend.value))
+/** Keep uncited filings and earnings available even when the analyst did not finish. */
 const uncited = computed(() => {
   if (!dataOnly.value) return []
   const used = new Set([...(content.value?.developments ?? []), ...props.brief.calls].flatMap(x => x.sourceIds))
@@ -42,6 +44,7 @@ const moveTone = (direction: number) => direction > 0 ? 'text-[var(--tape-up)]' 
         <p v-if="brief.trigger" class="text-sm leading-relaxed text-[var(--paper-1)]"><span class="text-[var(--paper-0)]">Why now:</span> {{ brief.trigger }}</p>
         <BriefText :text="content.summary" :limit="TEXT_LIMITS.summary" class="text-base text-[var(--paper-1)] whitespace-pre-line" />
         <ul v-if="figures.length > 0" class="flex flex-wrap gap-x-5 gap-y-1 text-sm" aria-label="figures">
+          <li v-if="weekend" class="text-[var(--paper-2)]">Last session</li>
           <li v-for="f in figures" :key="f.label" class="min-w-0 break-words text-[var(--paper-2)]">{{ f.label }} <span class="font-mono" :class="moveTone(f.direction)">{{ f.value }}</span></li>
         </ul>
       </template>
@@ -49,10 +52,10 @@ const moveTone = (direction: number) => direction > 0 ? 'text-[var(--tape-up)]' 
     </header>
 
     <template v-if="content">
-      <section v-if="developments.length > 0" class="space-y-3">
-        <h2 class="brief-heading">what happened</h2>
+      <section v-for="section in sections" :key="section.title" class="space-y-3">
+        <h2 class="brief-heading">{{ section.title }}</h2>
         <ul class="surface-1 divide-y divide-[var(--ink-line)]">
-          <li v-for="(d, i) in developments" :key="i" class="px-4 pt-4 pb-1">
+          <li v-for="(d, i) in section.stories" :key="i" class="px-4 pt-4 pb-1">
             <h3 class="text-base leading-snug break-words" :class="d.isNew ? 'text-[var(--paper-0)]' : 'text-[var(--paper-2)]'">{{ d.title }}</h3>
             <p v-if="d.evidence !== 'confirmed' || !d.isNew" class="text-sm text-[var(--paper-2)]">
               {{ [d.evidence === 'confirmed' ? '' : EVIDENCE_LABELS[d.evidence], d.isNew ? '' : 'already reported'].filter(Boolean).join(' · ') }}

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { briefMessage, type BriefToSend } from '../../server/lib/briefs/message'
 import { DATA_ONLY_GAP } from '../../server/lib/briefs/present'
 import { pushPayload } from '../../server/lib/notifications-messages'
-import { briefCall, briefContent, briefFigures, briefIdeas, briefSource, callResearch } from './support/brief-fixtures'
+import { briefCall, briefContent, briefFigures, briefIdeas, briefSource, callResearch, weekendContent } from './support/brief-fixtures'
 
 const brief: BriefToSend = {
   id: 'b1', kind: 'morning', market: null, localDate: '2026-12-19', trigger: null, content: briefContent(), sources: [briefSource('s1')],
@@ -196,4 +196,17 @@ describe('briefMessage', () => {
     expect(event.subject).toMatch(/^Event brief: /)
     expect(event.bodyText).toContain('Why now: AAA is down 7.2% today.')
   })
+})
+
+it('labels the last session and groups weekend email stories without changing push', () => {
+  const message = briefMessage({ ...brief, content: weekendContent() }, APP, 'Asia/Kuala_Lumpur')
+  expect(pushPayload(message)).toEqual(pushPayload(briefMessage(brief, APP)))
+  for (const body of [message.bodyText, message.bodyHtml]) {
+    expect(body).toMatch(/Last session.*Investments.*Malaysia.*Flood warning.*Earlier story.*World.*Shipping disrupted.*Your holdings.*New export licence rule/is)
+  }
+  const world = weekendContent()
+  world.developments = world.developments.filter(d => d.area === 'global')
+  const only = briefMessage({ ...brief, content: world }, APP)
+  expect(only.bodyText).not.toMatch(/Malaysia|Your holdings|What happened/i)
+  expect(only.bodyHtml).toContain('World')
 })

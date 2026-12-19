@@ -6,7 +6,7 @@ import BriefReader from '../../app/components/briefs/BriefReader.vue'
 import BriefScorecard from '../../app/components/briefs/BriefScorecard.vue'
 import { DATA_ONLY_GAP } from '../../server/lib/briefs/present'
 import type { BriefCallView, BriefDetail, BriefListItem, ScorecardView } from '../../server/lib/briefs/read'
-import { briefCall, briefContent, briefFigures, briefIdeas, briefSource, callResearch } from './support/brief-fixtures'
+import { briefCall, briefContent, briefFigures, briefIdeas, briefSource, callResearch, weekendContent } from './support/brief-fixtures'
 
 const ID = '3f2a9c10-aaaa-4bbb-8ccc-1234567890ab'
 const stubs = {
@@ -94,7 +94,7 @@ describe('BriefReader', () => {
 
     it('gives an idea its own section after the decisions', () => {
       const w = read({ calls: [call('US.AAA', 'trim'), idea], content: ideaContent() })
-      expect(w.findAll('h2').map(h => h.text())).toEqual(['what happened', 'to decide', 'new idea'])
+      expect(w.findAll('h2').map(h => h.text())).toEqual(['What happened', 'to decide', 'new idea'])
       expect(section(w, 'to decide')!.text()).not.toContain('US.NEW')
       const shown = section(w, 'new idea')!
       for (const t of ['Buy', 'US.NEW', 'Newcomer Inc. · not in your portfolio', 'reason for US.NEW', 'Agents agree: buy, 20 Dec']) expect(shown.text()).toContain(t)
@@ -243,4 +243,14 @@ describe('BriefScorecard', () => {
     expect(text).toContain('+USD 1,200.00')
     expect(text).toContain('-HKD 500.00')
   })
+})
+
+it('groups weekend stories in reading order and keeps the old layout for unlabelled briefs', () => {
+  const w = read({ content: weekendContent() })
+  expect(w.get('header').text()).toMatch(/Morning brief.*Last session.*Investments/)
+  expect(w.findAll('h2').map(h => h.text()).slice(0, 3)).toEqual(['Malaysia', 'World', 'Your holdings'])
+  expect(w.findAll('h3').map(h => h.text()).slice(0, 4)).toEqual(['Flood warning', 'Earlier story', 'Shipping disrupted', 'New export licence rule'])
+  expect(read().get('h2').text()).toMatch(/what happened/i)
+  const weekday = read({ localDate: '2026-12-18', content: briefContent({ figures: briefFigures() }) })
+  expect(weekday.text()).not.toContain('Last session')
 })

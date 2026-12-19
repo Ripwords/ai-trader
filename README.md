@@ -174,8 +174,8 @@ A brief says what changed for your holdings, what it means, and which calls need
 
 A brief reads in this order.
 
-1. **Headline and summary.** The biggest news comes first. An event brief says **Why now**. The summary explains what moved your money and why. When figures are available, the next line shows the change in your investments since the previous close and up to four holdings that moved the total most.
-2. **What happened** covers up to four developments, new stories first. Each explains the effect on your holdings. Stories marked **Reported** or **Speculative** have weaker evidence. Open **why, and sources** for the counterpoint, affected holdings and sources.
+1. **Headline and summary.** The biggest news comes first. An event brief says **Why now**. The summary explains what moved your money and why, or covers the biggest story or two on weekend mornings. When figures are available, the next line shows the change in your investments since the previous close and up to four holdings that moved the total most.
+2. **What happened** covers up to four developments, new stories first. Each explains the effect on your holdings. On [weekend mornings](#weekend-mornings), news sections take its place. Stories marked **Reported** or **Speculative** have weaker evidence. Open **why, and sources** for the counterpoint, affected holdings and sources.
 3. **To decide** lists each buy, add, trim or sell and its reason. **Agents agree** under the reason gives the rating and date of the research debate behind it, and opens that run. Where known, you see how many shares a trim or sale affects and when you last sold. **Review order** opens Orders → Approvals for a pending order. Open **details** for confidence, what would prove the call wrong, the price, grades and sources. When no buy, add, trim or sell survives, look here for a **General view**.
 4. **New idea**, in morning briefs only, is at most one buy of a stock you do not own, with the company's name and whether it is on your watchlist. See [New ideas](#new-ideas).
 5. **Holds**, **holdings with no view**, **things to watch** and **things not to rely on** are folded at the end. Open a section to see the reasons for holding, where evidence was too thin to judge, upcoming events or gaps in the evidence.
@@ -185,6 +185,20 @@ A brief reads in this order.
 If the analyst cannot finish or none of its suggestions can be used, the app uses your plan. It prioritises the bucket furthest below target and includes your monthly contribution if set. Without usable targets, it leaves that step out.
 
 With **Queue orders for approval** on, an order can arrive a few minutes after the brief. While the page is visible, it checks each minute for an order on an unanswered buy, add, trim or sell. These checks stop 24 hours after the first call. The **review order** link appears without a reload. The page keeps following an order while it waits for approval or is being submitted.
+
+### Weekend mornings
+
+On Saturday and Sunday in your notification timezone, the **Morning brief** leads with the biggest news at home and abroad. This also applies when you run it yourself. The page and email show up to six stories in all, with new stories first in each section.
+
+- **Malaysia** has up to three local stories from Malay Mail (Malaysia and Money), New Straits Times and Free Malaysia Today. Only Malaysian timezones have local coverage today.
+- **World** has up to three stories from BBC World and Business, CNA World and Al Jazeera.
+- **Your holdings** follows with up to two company stories.
+
+The app reads public RSS feeds when writing the brief. It sends no personal details and needs no key. Stories need a publication date within the last 48 hours. Empty sections are left out. If every feed for an area fails, the brief flags the gap. A data-only brief still lists available headlines and sources.
+
+Stories can matter without affecting a stock. The brief explains what changes for your savings, currency or living costs when the evidence supports it, or what changes for people. **Last session** labels the figures. Friday’s moves lead only if they are the biggest news and the last brief missed them.
+
+Recommendations, debates, the new idea and general view work as usual. General news can support a call only when it names the company. With order queueing on, a backed call can still leave an order for your approval using Friday’s closing quote.
 
 ### Recommendations and debates
 
@@ -304,7 +318,7 @@ A call is buy, add, hold, trim or sell on one symbol. Its confidence is the anal
 - **Markets** for the session briefs: follow your holdings, or choose.
 - **Queue orders for approval**: whether calls may add orders to Orders → Approvals. Turning this or **Write briefs** off expires the brief orders still waiting there at the next five-minute check.
 
-Finished briefs, data-only and event ones included, are sent by email and push. The email gives the headline and summary, the event trigger when relevant, the figures, **What happened** with up to one source per story, then **To decide** and **New idea** with the reasons and a link to each debate. When there is a **General view**, the email includes it and its sources. It counts gaps and links to the full brief for details. The push shows the headline and the start of the summary and opens the brief. The push starts with **Data only.** or **Some data was missing.** when that is so. Failed and skipped briefs are not sent. Turn delivery off with the **Briefs** switch under Settings → **notifications**; the briefs themselves are still written.
+Finished briefs, data-only and event ones included, are sent by email and push. The email gives the headline and summary, the event trigger when relevant, the figures, the news sections with up to one source per story, then **To decide** and **New idea** with the reasons and a link to each debate. When there is a **General view**, the email includes it and its sources. It counts gaps and links to the full brief for details. The push shows the headline and the start of the summary and opens the brief. The push starts with **Data only.** or **Some data was missing.** when that is so. Failed and skipped briefs are not sent. Turn delivery off with the **Briefs** switch under Settings → **notifications**; the briefs themselves are still written.
 
 ### What briefs cost
 

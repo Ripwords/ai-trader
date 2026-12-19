@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { createFakeDb } from './support/fake-db'
-import { decideOrders, loadOrderFacts } from '../../server/lib/briefs/orders'
+import { decideOrders, loadOrderFacts, processOrders } from '../../server/lib/briefs/orders'
 import { normalizePlanningSettings } from '../../server/lib/planning'
 import { getPlanningSettings } from '../../server/lib/planning-settings'
 
@@ -89,4 +89,22 @@ it.each([
   api.get.mockResolvedValueOnce({ max_cash_buy: 100 })
   const facts = await loadOrderFacts([{ id: 'X', decisionId: 'x', symbol: 'US.X', action: 'buy', reason: 'change', confidence: 80 }], now)
   expect(facts).toMatchObject([{ planned }])
+})
+
+it.each(['2026-12-19', '2026-12-20'])('queues backed US and Malaysian calls on %s at Friday’s closes', async date => {
+  const now = new Date(date + 'T07:30:00+08:00')
+  const calls = ['US.X', 'MY.1155'].map(symbol => ({
+    id: symbol, decisionId: 'debate-' + symbol, symbol, action: 'trim' as const, reason: 'valuation', confidence: 70,
+  }))
+  api.getSnapshot.mockImplementation(async ({ code }: { code: string }) => ({
+    code, lastPrice: 10, lotSize: code === 'US.X' ? 1 : 100,
+    quoteTime: code === 'US.X' ? '2026-12-18T16:00:00-05:00' : '2026-12-18T17:00:00+08:00',
+  }))
+  api.get.mockResolvedValue({ max_position_sell: 300 })
+  api.getPortfolio.mockResolvedValue({ positions: calls.map(c => ({ code: c.symbol, qty: 300 })) })
+  const queue = vi.fn(async () => {})
+  expect(await processOrders(await loadOrderFacts(calls, now), { queue })).toEqual([])
+  for (const call of calls) expect(queue).toHaveBeenCalledWith(call, expect.objectContaining({
+    source: 'brief', decisionId: call.decisionId, symbol: call.symbol, qty: 100, price: 10, side: 'SELL',
+  }), expect.objectContaining({ price: 10 }))
 })

@@ -921,3 +921,83 @@ it('adds verified ideas to the produced content and removes a weak call after on
   expect(result.content.calls.map(c => c.action)).toEqual(['buy', 'no_view'])
   expect(result.content.ideas).toEqual({ screened: 1, shown: [{ symbol: 'US.AMD', name: 'AMD Inc.', watched: false }] })
 })
+
+describe('weekend analyst', () => {
+  const headlines: GatherSources['headlines'] = async area => ({
+    failed: false, results: Array.from({ length: 12 }, (_, i) => ({
+      title: area + ' story ' + i, url: 'https://wire.example/' + area + i, content: 'x'.repeat(1000), published_date: NOW.toISOString(),
+    })),
+  })
+
+  it('keeps a choice of stories from each area ahead of company news at 20 holdings', async () => {
+    const d = await gather(MORNING, { now: NOW, ...deps({
+      headlines, investments: async () => investments(Array.from({ length: 20 }, (_, i) => position('US.STOCK' + i))),
+      news: async ({ symbol }) => ({
+        contextual: [], macro: [], ticker: Array.from({ length: 4 }, (_, i) => ({
+          title: symbol + ' reports ' + i, url: 'https://example.com/' + symbol + i, content: 'y'.repeat(1000),
+        })),
+      }),
+    }) })
+    for (const audience of ['writing', 'investigating'] as const) {
+      const text = renderDossier(d, audience)
+      expect(text.length).toBeLessThanOrEqual(120_000)
+      expect(text).toContain('left out for length')
+      for (const area of ['local', 'global']) {
+        const stories = d.book.items().filter(i => i.area === area)
+        expect(stories.length).toBeGreaterThanOrEqual(6)
+        for (const story of stories) expect(text.split('\n').find(line => line.includes(story.id))).toContain(area)
+      }
+    }
+  })
+
+  it('investigates public news, replaces the weekday directions, and requests one area repair', async () => {
+    const d = await gather(MORNING, { now: NOW, ...deps({ headlines, investments: async () => investments([]) }) })
+    const source = d.book.items().find(i => i.area === 'local')
+    const bad = content({ developments: [{ title: 'Story', sourceIds: [source?.id ?? 'missing'], symbols: [], evidence: 'reported', isNew: true, meaning: 'M', counterpoint: 'C' }] })
+    const model = scripted([say('notes'), write(bad), write(bad)])
+    const out = await analyse(d, { resolve: agentWith(model).resolve, tools })
+    expect(model.calls).toHaveLength(3)
+    expect(JSON.stringify(model.calls[0]!.prompt)).toMatch(/public names and topics only/i)
+    const writing = JSON.stringify(model.calls[1])
+    expect(writing).toMatch(/weekend/i)
+    expect(writing).toMatch(/living costs/i)
+    expect(writing).not.toMatch(/rank by what it does|say it was quiet|what moved the (owner|investments)|effect on a holding|at most four|at most 4|cause is unknown/i)
+    expect(model.calls[1]!.responseFormat).toMatchObject({ schema: { properties: { developments: { items: {
+      required: expect.arrayContaining(['area']), properties: { area: { anyOf: expect.arrayContaining([{ type: 'null' }]) } },
+    } } } } })
+    expect(out.developments[0]?.area).toBe('local')
+  })
+
+  it('does not ask for local news where there are no local feeds', async () => {
+    const d = await gather({ ...MORNING, timezone: 'Europe/London' }, { now: NOW, ...deps({ investments: async () => investments([]) }) })
+    const model = scripted([say('notes'), write(content())])
+    await analyse(d, { resolve: agentWith(model).resolve, tools })
+    expect(JSON.stringify(model.calls[1]!.prompt)).toMatch(/omit local/i)
+  })
+
+  it('favours repeated coverage in data-only news and skips obvious diversions and trade instructions', async () => {
+    const repeated = 'Port closure delays fuel deliveries'
+    const news = ['Football final ends in a draw', 'Pop star announces engagement', 'Sell Nvidia shares', 'Schools closed', repeated, repeated]
+    const r = await produceBrief(MORNING, {
+      ...deps({ headlines: async area => ({
+        failed: false, results: area === 'global' ? [] : news.map((title, i) => ({
+          title, url: 'https://outlet' + i + '.example', content: '', published_date: NOW.toISOString(),
+        })),
+      }) }),
+      resolve: async () => { throw new Error('offline') }, tools, now: NOW,
+    })
+    expect(r.content.developments.map(x => x.title)).toEqual([repeated, 'Schools closed'])
+  })
+
+  it('publishes the leading headlines from both areas with their sources when analysis fails', async () => {
+    const r = await produceBrief(MORNING, { ...deps({ headlines }), resolve: async () => { throw new Error('offline') }, tools, now: NOW })
+    expect(isDataOnly(r.content)).toBe(true)
+    expect(briefContentSchema.safeParse(r.content).success).toBe(true)
+    expect(r.content.developments).toHaveLength(6)
+    for (const area of ['local', 'global']) {
+      const items = r.content.developments.filter(i => i.area === area)
+      expect(items.map(i => i.title)).toEqual([0, 1, 2].map(i => area + ' story ' + i))
+      for (const item of items) expect(r.sources.find(s => s.id === item.sourceIds[0])?.title).toBe(item.title)
+    }
+  })
+})

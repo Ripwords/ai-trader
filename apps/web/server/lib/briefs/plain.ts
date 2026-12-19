@@ -1,5 +1,6 @@
-import type { BriefContent, BriefOption } from '../../../types/briefs'
+import { WEEKEND_LIMITS, type BriefContent, type BriefOption } from '../../../types/briefs'
 import { toYahooSymbol } from '../yahoo'
+import { isWeekendBrief } from './calendar'
 import type { Dossier } from './gather'
 import { mentionsSymbol } from './subjects'
 
@@ -29,8 +30,31 @@ export function shorten(text: string, chars: number): string {
 
 export const clipGap = (gap: string): string => shorten(gap, 160)
 
+const SPORT_OR_CELEBRITY = /\b(football|soccer|cricket|badminton|tennis|premier league|champions league|world cup|grand slam|celebrity|pop star|film star|red carpet)\b/i
+
+export function plainHeadlines(d: Dossier): BriefContent['developments'] {
+  if (!isWeekendBrief(d.brief)) return []
+  const named = namesCompany(d)
+  const stories = d.book.items().filter(i => i.area && !SPORT_OR_CELEBRITY.test(i.title)
+    && !tradeAdvice(i.title, named) && !/https?:\/\/|www\./i.test(i.title))
+    .sort((a, b) => Number(a.reported) - Number(b.reported) || b.copies - a.copies)
+  const counts = { local: 0, global: 0 }
+  return stories.flatMap(({ area, id, title, reported }) => {
+    if (!area || ++counts[area] > WEEKEND_LIMITS[area]) return []
+    return [{
+      area, title: shorten(title, 100), evidence: 'reported' as const, sourceIds: [id], symbols: [], isNew: !reported,
+      meaning: 'The impact has not been assessed.', counterpoint: 'This report has not been independently checked.',
+    }]
+  })
+}
+
 /** A headline and summary from the items that passed their checks, so that nothing rejected lives on in prose. */
 export function plainIntroduction(d: Dossier, developments: BriefContent['developments']): Pick<BriefContent, 'headline' | 'summary'> {
+  const weekend = isWeekendBrief(d.brief)
+  if (weekend && developments.length) {
+    const lead = developments.find(x => x.isNew && x.area !== 'holdings') ?? developments[0]!
+    return { headline: lead.title, summary: lead.meaning }
+  }
   const inv = d.investments
   const move = inv?.total_day_change_pct ?? null
   const summary = [
@@ -38,7 +62,7 @@ export function plainIntroduction(d: Dossier, developments: BriefContent['develo
     ...(d.movers.length ? [`Largest effects: ${d.movers.slice(0, 3).map(m => `${toYahooSymbol(m.symbol)} ${signed(m.changePct)}`).join(', ')}.`] : []),
   ].join(' ')
   return {
-    headline: developments[0]?.title ?? (move === null ? 'The investment move is unknown' : `Investments ${signed(move)} since the previous close`),
+    headline: weekend ? 'Last session figures' : developments[0]?.title ?? (move === null ? 'The investment move is unknown' : `Investments ${signed(move)} since the previous close`),
     summary: shorten(summary, 320),
   }
 }
