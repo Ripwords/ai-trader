@@ -134,7 +134,7 @@ describe('AgentRunTee', () => {
   it('enqueues one research-finished notification when it writes the terminal status', async () => {
     fake = createFakeDb(
       table => table === 'agent_decisions' ? [{ rating: 'BUY', confidence: 72, rationale: 'Strong quarter' }] : [],
-      { updateReturning: u => u.set.status ? [{ id: 'run-1', symbol: 'US.AAPL', status: u.set.status, error: u.set.error }] : [] },
+      { updateReturning: u => u.set.status ? [{ id: 'run-1', symbol: 'US.AAPL', origin: 'research', status: u.set.status, error: u.set.error }] : [] },
     )
     const tee = new AgentRunTee('run-1', 'user-1')
     tee.push({ type: 'run-end', run_id: 'run-1', tokens_in: 1, tokens_out: 1, cost_usd: 0 })
@@ -149,9 +149,9 @@ describe('AgentRunTee', () => {
   it('enqueues nothing for a debate the chat started, whose reply notifies instead', async () => {
     fake = createFakeDb(
       () => [],
-      { updateReturning: u => u.set.status ? [{ id: 'run-1', symbol: 'US.AAPL', status: u.set.status, error: u.set.error }] : [] },
+      { updateReturning: u => u.set.status ? [{ id: 'run-1', symbol: 'US.AAPL', origin: 'chat', status: u.set.status, error: u.set.error }] : [] },
     )
-    const tee = new AgentRunTee('run-1', 'user-1', { origin: 'chat' })
+    const tee = new AgentRunTee('run-1', 'user-1')
     tee.push({ type: 'run-end', run_id: 'run-1', tokens_in: 1, tokens_out: 1, cost_usd: 0 })
     await tee.end('unused')
 
@@ -165,4 +165,20 @@ describe('AgentRunTee', () => {
     await tee.end('unused')
     expect(fake.inserts.filter(i => i.table === 'notifications')).toEqual([])
   })
+})
+
+it('persists a resumed brief decision without proposing or notifying', async () => {
+  proposer.propose.mockClear()
+  const run = { symbol: 'US.AAPL', tradeDate: '2026-10-06', origin: 'brief' }
+  fake = createFakeDb(() => [run], {
+    insertReturning: table => table === 'agent_decisions' ? [{ id: 'dec-1' }] : [],
+    updateReturning: u => u.set.status ? [run] : [],
+  })
+  const tee = new AgentRunTee('run-1', 'user-1', { startSeq: 5 })
+  tee.push({ type: 'decision', rating: 'buy', confidence: 63, rationale: 'go' })
+  tee.push({ type: 'run-end', run_id: 'run-1', tokens_in: 1, tokens_out: 1, cost_usd: 0 })
+  await tee.end('unused')
+  expect(fake.inserts.filter(i => i.table === 'agent_decisions')).toHaveLength(1)
+  expect(fake.inserts.filter(i => i.table === 'notifications')).toEqual([])
+  expect(proposer.propose).not.toHaveBeenCalled()
 })

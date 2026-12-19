@@ -34,11 +34,11 @@ function returnable(run: () => unknown[]): Returnable {
 }
 
 /** Records drizzle writes; `selectRows` answers every select chain. */
-export function createFakeDb(selectRows: (table: string) => unknown[] = () => [], opts: FakeDbOptions = {}) {
+export function createFakeDb(selectRows: (table: string, fields?: object) => unknown[] = () => [], opts: FakeDbOptions = {}) {
   const inserts: RecordedInsert[] = []
   const updates: RecordedUpdate[] = []
 
-  function selectChain() {
+  function selectChain(fields?: object) {
     let table = ''
     const chain = {
       from(t: Table) { table = getTableName(t); return chain },
@@ -47,12 +47,13 @@ export function createFakeDb(selectRows: (table: string) => unknown[] = () => []
       orderBy() { return chain },
       limit() { return chain },
       for() { return chain },
-      then<R>(resolve: (rows: unknown[]) => R) { return Promise.resolve(selectRows(table)).then(resolve) },
+      then<R>(resolve: (rows: unknown[]) => R) { return Promise.resolve(selectRows(table, fields)).then(resolve) },
     }
     return chain
   }
 
   const base = {
+    execute: async () => [],
     insert(t: Table) {
       return {
         values(values: Record<string, unknown>) {
@@ -76,7 +77,7 @@ export function createFakeDb(selectRows: (table: string) => unknown[] = () => []
         },
       }
     },
-    select() { return selectChain() },
+    select(fields?: object) { return selectChain(fields) },
   }
   // Runs the callback against the same recorder; no rollback.
   const db = Object.assign(base, { transaction: <T>(fn: (tx: typeof base) => Promise<T>): Promise<T> => fn(base) })

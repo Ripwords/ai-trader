@@ -3,9 +3,11 @@ import { createFakeDb } from './support/fake-db'
 import { DEFAULT_BRIEF_SETTINGS } from '../../types/briefs'
 
 const store = vi.hoisted(() => ({
-  claimBrief: vi.fn(), failBrief: vi.fn(), finishBrief: vi.fn(), planBriefs: vi.fn(),
+  claimBrief: vi.fn(), failBrief: vi.fn(), stageBrief: vi.fn(), planBriefs: vi.fn(),
   renewBriefLease: vi.fn(), skipBrief: vi.fn(), LEASE_MS: 300_000,
 }))
+const check = vi.hoisted(() => vi.fn())
+vi.mock('../../server/lib/briefs/checks', () => ({ checkBriefs: check }))
 const snapshots = vi.hoisted(() => vi.fn())
 vi.mock('../../db/client', () => ({ getDb: () => createFakeDb(snapshots).db }))
 const portfolio = vi.hoisted(() => vi.fn())
@@ -98,12 +100,12 @@ it('still runs queued work and reports the live failure when no snapshot exists'
 it.each(['finish', 'skip'])('ignores an in-flight renewal after %s commits', async (method) => {
   let renew!: (ok: boolean) => void
   store.renewBriefLease.mockReturnValue(new Promise<boolean>(resolve => { renew = resolve }))
-  store.finishBrief.mockResolvedValue(true)
+  store.stageBrief.mockResolvedValue(true)
   store.skipBrief.mockResolvedValue(true)
   await runBriefTick(async (_, deps) => {
     await vi.advanceTimersByTimeAsync(store.LEASE_MS / 3)
     if (method === 'finish') {
-      await deps.finish({ content: { headline: 'test', summary: 'test', developments: [], calls: [], watch: [], gaps: [] }, sources: [] }, vi.fn())
+      await deps.finish({ content: { headline: 'test', summary: 'test', developments: [], calls: [], watch: [], gaps: [] }, sources: [], calls: [] })
     } else {
       await deps.skip('holiday')
     }
@@ -165,13 +167,13 @@ it('aborts when renewal loses the lease and blocks publication', async () => {
       aborted()
       resolve()
     }))
-    await deps.finish({ content: { headline: 'test', summary: 'test', developments: [], calls: [], watch: [], gaps: [] }, sources: [] }, vi.fn())
+    await deps.finish({ content: { headline: 'test', summary: 'test', developments: [], calls: [], watch: [], gaps: [] }, sources: [], calls: [] })
   })
   const failed = expect(tick).rejects.toThrow('lease')
   await vi.advanceTimersByTimeAsync(store.LEASE_MS / 3)
   expect(aborted).toHaveBeenCalledOnce()
   await failed
-  expect(store.finishBrief).not.toHaveBeenCalled()
+  expect(store.stageBrief).not.toHaveBeenCalled()
   expect(store.failBrief).not.toHaveBeenCalled()
   expect(vi.getTimerCount()).toBe(0)
 })
@@ -204,4 +206,29 @@ it('invokes the daily grading runner', async () => {
   const task = (await import('../../server/tasks/calls/grade')).default
   await task.run({ name: 'calls:grade', payload: {}, context: {} })
   expect(grade).toHaveBeenCalledOnce()
+})
+
+it('keeps checking already written briefs when new slots are disabled', async () => {
+  settings.mockResolvedValue({ ...DEFAULT_BRIEF_SETTINGS, enabled: false })
+  const task = (await import('../../server/tasks/briefs/run')).default
+  await task.run({ name: 'briefs:run', payload: {}, context: {} })
+  expect(check).toHaveBeenCalledOnce()
+  expect(store.claimBrief).not.toHaveBeenCalled()
+})
+
+it('checks on the next minute while a different slot is still being written', async () => {
+  let release!: () => void
+  const blocked = new Promise<void>(resolve => { release = resolve })
+  store.claimBrief.mockResolvedValue(null)
+  portfolio.mockImplementation(async () => {
+    await blocked
+    return { status: 'ok', unread_accounts: [], positions: [] }
+  })
+  const task = (await import('../../server/tasks/briefs/run')).default
+  const tick = () => task.run({ name: 'briefs:run', payload: {}, context: {} })
+  await tick()
+  await tick()
+  expect(check).toHaveBeenCalledTimes(2)
+  release()
+  await vi.advanceTimersByTimeAsync(0)
 })

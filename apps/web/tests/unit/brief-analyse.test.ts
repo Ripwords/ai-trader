@@ -1,7 +1,7 @@
 import { isDataOnly } from '../../server/lib/briefs/present'
 import type { LanguageModelV2, LanguageModelV2CallOptions, LanguageModelV2Content } from '@ai-sdk/provider'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { briefContentSchema, DEFAULT_BRIEF_SETTINGS, type BriefContent } from '../../types/briefs'
+import { briefContentSchema, DEFAULT_BRIEF_SETTINGS, type BriefContent, type BriefDraft } from '../../types/briefs'
 import type { RunnerEvent } from '../../server/llm/runner-client'
 import type { ApiClient } from '../../server/llm/http'
 
@@ -722,25 +722,23 @@ describe('produceBrief', () => {
 describe('runBrief', () => {
   const row = (over: object = {}) => ({
     id: 'b1', slotKey: 'market_close:US:2026-12-18', kind: 'market_close' as const, market: 'US' as const, localDate: '2026-12-18',
-    dueAt: NOW, status: 'running' as const, attempts: 1, claimGeneration: 1, leaseUntil: NOW, trigger: null, content: null, sources: [],
+    dueAt: NOW, draft: null, publishAt: null, publishBy: null, status: 'running' as const, attempts: 1, claimGeneration: 1, leaseUntil: NOW, trigger: null, content: null, sources: [],
     error: null, createdAt: NOW, startedAt: NOW, finishedAt: null, ...over,
   })
   const holding = (action: 'hold' | 'sell' | 'no_view') => content({ calls: [{ symbol: 'US.NVDA', action, confidence: 55, reason: 'Fine.', sourceIds: ['data-position-US.NVDA'], invalidation: 'A guide cut.' }] })
 
   function setup(over: { open?: 'yes' | 'no' | 'unknown'; answer?: BriefContent } = {}) {
-    const recorded: unknown[] = []
     const model = scripted([say('n'), write(over.answer ?? content())])
     const tradingDay = vi.fn(() => over.open ?? 'yes' as const)
     const ports = {
       ...deps(), tools, resolve: agentWith(model).resolve, tradingDay,
       quote: async (symbol: string) => ({ price: symbol === 'SPY' ? 600 : 5000, at: NOW }),
       benchmarkFor: () => 'SPY',
-      recordCalls: async (_tx: unknown, briefId: string, calls: unknown) => { recorded.push([briefId, calls]) },
     }
-    const finish = vi.fn(async (_result: { content: BriefContent }, publish: (tx: never) => Promise<void>) => { await publish({} as never); return true })
+    const finish = vi.fn(async (_draft: BriefDraft) => true)
     const skip = vi.fn(async () => true)
     const runDeps = { settings: DEFAULT_BRIEF_SETTINGS, timezone: 'Asia/Kuala_Lumpur', finish, skip, signal: new AbortController().signal }
-    return { ports, finish, skip, runDeps, recorded, model, tradingDay }
+    return { ports, finish, skip, runDeps, model, tradingDay }
   }
 
   it('skips a market holiday before spending anything on it', async () => {
@@ -768,16 +766,16 @@ describe('runBrief', () => {
     }
   })
 
-  it('records calls with the app\'s prices and benchmark, sized only when the call sells everything', async () => {
+  it('drafts calls with the app\'s prices and benchmark, sized only when the call sells everything', async () => {
     const t = setup({ answer: holding('sell') })
     await runBrief(row(), t.runDeps, t.ports)
-    expect(t.recorded).toEqual([['b1', [{
+    expect(t.finish.mock.calls[0]![0].calls).toEqual([{
       symbol: 'US.NVDA', action: 'sell', confidence: 55, reason: 'Fine.', invalidation: 'A guide cut.',
       priceAtCall: 100, currency: 'USD', benchmarkSymbol: 'SPY', benchmarkAtCall: 600, qty: 10,
-    }]]])
+    }])
     const held = setup({ answer: holding('hold') })
     await runBrief(row(), held.runDeps, held.ports)
-    expect(held.recorded).toEqual([['b1', [expect.objectContaining({ action: 'hold', qty: null })]]])
+    expect(held.finish.mock.calls[0]![0].calls).toMatchObject([{ action: 'hold', qty: null }])
   })
 
   it('does not wait on a benchmark that never answers', async () => {
@@ -786,7 +784,7 @@ describe('runBrief', () => {
     const pending = runBrief(row({ kind: 'morning', market: null }), t.runDeps, { ...t.ports, quote: () => new Promise(() => {}) })
     await vi.advanceTimersByTimeAsync(15_000)
     await pending
-    expect(t.recorded).toEqual([['b1', [expect.objectContaining({ priceAtCall: 100, benchmarkAtCall: null })]]])
+    expect(t.finish.mock.calls[0]![0].calls).toMatchObject([{ priceAtCall: 100, benchmarkAtCall: null }])
   })
 
   it('gives the analysis a deadline that leaves a minute to publish', async () => {
@@ -803,7 +801,7 @@ describe('runBrief', () => {
   it('never records no_view', async () => {
     const t = setup({ answer: holding('no_view') })
     await runBrief(row(), t.runDeps, t.ports)
-    expect(t.recorded).toEqual([['b1', []]])
+    expect(t.finish.mock.calls[0]![0].calls).toEqual([])
   })
 
   it('neither finishes nor skips once it is aborted', async () => {

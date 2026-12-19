@@ -45,7 +45,7 @@ it('checks both sides, prices the plan from the broker and subtracts pending and
   api.get.mockResolvedValue({ max_cash_buy: 10, max_position_sell: 3 })
   api.getPortfolio.mockResolvedValue({ positions: [{ code: 'US.S', qty: 9 }] })
   const calls = ['P', 'W', 'BAD', 'X', 'S'].map(id => ({
-    id, symbol: 'US.' + id, action: id === 'S' ? 'sell' as const : 'buy' as const, reason: 'change', confidence: 80,
+    id, decisionId: id, symbol: 'US.' + id, action: id === 'S' ? 'sell' as const : 'buy' as const, reason: 'change', confidence: 80,
   }))
   const facts = await loadOrderFacts(calls, now)
   expect(api.getSnapshot).toHaveBeenCalledTimes(3)
@@ -54,8 +54,8 @@ it('checks both sides, prices the plan from the broker and subtracts pending and
     { pending: true }, { working: true }, { retry: true },
     { price: 10, planned: 50, cash: 100, reserved: 30 }, { held: 9, sellable: 3 },
   ])
-  expect(decideOrders(facts, now)).toMatchObject({
-    debate: { symbol: 'US.X' }, proposals: [{ input: { symbol: 'US.S', qty: 3 } }],
+  expect(decideOrders(facts)).toMatchObject({
+    proposals: [{ input: { symbol: 'US.X', decisionId: 'X', qty: 7 } }, { input: { symbol: 'US.S', decisionId: 'S', qty: 3 } }],
   })
 })
 
@@ -65,7 +65,7 @@ it('uses only native cash for missing broker limits and respects an explicit zer
   api.get.mockResolvedValueOnce({ max_cash_buy: null }).mockResolvedValueOnce({ max_cash_buy: 0 })
   api.getPortfolio.mockResolvedValue({ positions: [], cash_by_currency: { MYR: 20000, USD: 55 } })
   const facts = await loadOrderFacts(['X', 'Y'].map(id => ({
-    id, symbol: 'US.' + id, action: 'buy' as const, reason: 'change', confidence: 80,
+    id, decisionId: id, symbol: 'US.' + id, action: 'buy' as const, reason: 'change', confidence: 80,
   })), now)
   expect(facts).toMatchObject([{ cash: 55 }, { cash: 0 }])
 })
@@ -87,6 +87,6 @@ it.each([
   }))
   api.getSnapshot.mockResolvedValueOnce({ code: 'US.X', lastPrice: 10, quoteTime: now.toISOString() })
   api.get.mockResolvedValueOnce({ max_cash_buy: 100 })
-  const facts = await loadOrderFacts([{ id: 'X', symbol: 'US.X', action: 'buy', reason: 'change', confidence: 80 }], now)
+  const facts = await loadOrderFacts([{ id: 'X', decisionId: 'x', symbol: 'US.X', action: 'buy', reason: 'change', confidence: 80 }], now)
   expect(facts).toMatchObject([{ planned }])
 })

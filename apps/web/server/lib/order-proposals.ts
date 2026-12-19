@@ -2,7 +2,7 @@ import { createError } from 'h3'
 import { and, desc, eq, gt, inArray, lte, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { getDb } from '../../db/client'
-import { agentDecisions, appSettings, orderProposals } from '../../db/schema'
+import { agentDecisions, agentRuns, orderProposals } from '../../db/schema'
 import type { Account, Order, PlaceOrderResult } from '../llm/http'
 import {
   orderRuleProblem,
@@ -505,8 +505,8 @@ export function drizzleProposalStore(db: ReturnType<typeof getDb> | Transaction 
           const [existing] = await tx.select().from(orderProposals).where(eq(orderProposals.decisionId, decisionId))
           if (existing) return rowToProposal(existing)
           const [owned] = await tx.select({ id: agentDecisions.id }).from(agentDecisions)
-            .innerJoin(appSettings, sql`${appSettings.key} like 'brief:order:%' and ${appSettings.value}->>'runId' = ${agentDecisions.runId}::text`)
-            .where(eq(agentDecisions.id, decisionId))
+            .innerJoin(agentRuns, eq(agentRuns.id, agentDecisions.runId))
+            .where(and(eq(agentDecisions.id, decisionId), eq(agentRuns.origin, 'brief')))
           if (owned) throw createError({ statusCode: 409, statusMessage: 'brief owns this debate' })
         }
         const [pending] = await tx.select({ id: orderProposals.id }).from(orderProposals)
