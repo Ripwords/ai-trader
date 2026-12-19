@@ -1,5 +1,5 @@
 import { describe, expect, expectTypeOf, it } from 'vitest'
-import { toolGuideOf, toolOutputOf, type ChatToolOutput } from '../../app/utils/chat-tool-output'
+import { searchResultsOf, toolGuideOf, toolOutputOf, type ChatToolOutput } from '../../app/utils/chat-tool-output'
 import type { KLineResponse } from '../../server/llm/http'
 
 const kline = { code: 'US.NVDA', ktype: '1d', bars: [] }
@@ -32,6 +32,20 @@ describe('toolOutputOf', () => {
 
   it('types the output from the server tool definitions', () => {
     expectTypeOf<ChatToolOutput<'market_kline'>>().toEqualTypeOf<KLineResponse>()
+  })
+})
+
+describe('searchResultsOf', () => {
+  it.each(['search_news', 'search_web'])('reads static and dynamic saved %s results only on success', (toolName) => {
+    const results = [{ title: 'News', url: 'https://example.test', content: 'Story' }]
+    for (const part of [{ type: `tool-${toolName}` }, { type: 'dynamic-tool', toolName }]) {
+      const done = { ...part, state: 'output-available', output: { results } }
+      expect(searchResultsOf(done)).toBe(results)
+      expect(searchResultsOf({ ...done, output: { results: [] } })).toEqual([])
+      expect(searchResultsOf({ ...done, output: { results: 'bad' } })).toBeUndefined()
+      expect(searchResultsOf({ ...done, state: 'input-available' })).toBeUndefined()
+      expect(searchResultsOf({ ...done, state: 'output-error' })).toBeUndefined()
+    }
   })
 })
 

@@ -23,6 +23,7 @@ export interface PromptView {
   default: string | null
   override: string | null
   modified: boolean
+  retiredToolWarnings: string[]
 }
 
 export interface PromptListResponse {

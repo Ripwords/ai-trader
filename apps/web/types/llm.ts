@@ -23,7 +23,6 @@ export const modelRefSchema = z.object({
   providerId: z.string().uuid(),
   modelId: z.string().trim().min(1).max(200),
 })
-export type ModelRef = z.infer<typeof modelRefSchema>
 
 export const llmSettingsSchema = z.object({
   chat: modelRefSchema,

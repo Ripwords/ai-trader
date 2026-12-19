@@ -53,6 +53,7 @@ vi.mock('../../server/db/repo', () => ({
   ...repo,
 }))
 const deps = vi.hoisted(() => ({
+  guideAccess: null as string | null,
   listWatchlist: async (): Promise<unknown[]> => [],
   getGhostfolioTools: async (): Promise<Record<string, unknown>> => ({}),
   getGhostfolioStatus: async (): Promise<string> => 'ok',
@@ -61,6 +62,10 @@ const deps = vi.hoisted(() => ({
   listMemories: async (_owner: string): Promise<Array<{ content: string }>> => [],
 }))
 const rememberFromTurn = vi.hoisted(() => vi.fn(async (_turn: { ownerId: string; userText: string; priorAssistantText: string }) => {}))
+vi.mock('../../server/lib/agents', () => ({
+  getJobAssignments: async () => deps.guideAccess ? { chat: 'a1' } : null,
+  getAgent: async () => deps.guideAccess ? { toolAccess: deps.guideAccess } : null,
+}))
 vi.mock('../../server/lib/chat-memory', () => ({ listMemories: (owner: string) => deps.listMemories(owner) }))
 vi.mock('../../server/lib/chat-memory-extract', () => ({ rememberFromTurn }))
 vi.mock('../../server/llm/http', () => ({ getApiClient: () => ({ listWatchlist: () => deps.listWatchlist() }) }))
@@ -270,6 +275,30 @@ describe('POST /api/chat usage', () => {
 })
 
 describe('POST /api/chat /tools', () => {
+  it('filters the guide to agent access and discovered views without resolving a model', async () => {
+    lastModel = undefined
+    deps.guideAccess = 'read'
+    deps.makeTools = () => ({ research_get: {}, trade_place_order: {} })
+    try {
+      const res = await post(event({ messages: [userMessage('/tools')], chatId: 'th-1' }))
+      const body = await res.text()
+      expect(body).toContain('research_get')
+      expect(body).not.toContain('trade_place_order')
+      expect(body).not.toContain('ghostfolio_read')
+      expect(lastModel).toBeUndefined()
+    } finally {
+      deps.guideAccess = null
+      deps.makeTools = () => ({})
+    }
+  })
+
+  it('explains unavailable commands without asking the model to use them', async () => {
+    const res = await post(event({ messages: [userMessage('/thesis-tracker NVDA')], chatId: 'th-1' }))
+    const body = await res.text()
+    expect(body).toMatch(/agent.*access/i)
+    expect(lastModel?.doStreamCalls).toHaveLength(0)
+  })
+
   it('answers with the tool guide without resolving or calling a model', async () => {
     lastModel = undefined
     const res = await post(event({ messages: [userMessage('/tools')], chatId: 'th-1' }))
@@ -289,6 +318,8 @@ describe('POST /api/chat /tools', () => {
     expect(types).toContain('text')
     const guide = (saved!.parts as Array<{ type: string; data?: { categories: unknown[]; commands: unknown[] } }>)
       .find(p => p.type === 'data-tool-guide')!.data!
+    expect(body).toMatch(/app.*capabilities/i)
+    expect(body).not.toContain('ghostfolio_read')
     expect(guide.categories.length).toBeGreaterThan(0)
     expect(guide.commands.length).toBeGreaterThan(0)
   })
@@ -590,6 +621,27 @@ describe('POST /api/chat/:id/stop', () => {
       expect(saved?.metadata).toMatchObject({ stopped: true })
       const call = saved?.parts.find(p => (p as { type: string }).type === 'tool-slow') as { state: string } | undefined
       expect(call?.state).toBe('output-error')
+    } finally {
+      deps.makeTools = () => ({})
+    }
+  })
+
+  it('passes saved static and dynamic calls through as history without running them again', async () => {
+    const names = ['search_news', 'search_web', 'thesis_tracker', 'research_get', 'dyp_ask', 'investment_research', 'ghostfolio_get_orders']
+    const parts = names.flatMap(toolName => ['dynamic-tool', `tool-${toolName}`].map(type => ({
+      type, toolName, toolCallId: `${type}-${toolName}`, input: {}, state: 'output-available', output: { results: [] },
+    })))
+    const execute = vi.fn()
+    deps.makeTools = () => ({ search_web: tool({ inputSchema: z.object({}), execute }) })
+    try {
+      const reply = { id: 'a', role: 'assistant', parts }
+      await post(event({ messages: [userMessage('hi'), reply, userMessage('again')], chatId: 'th-1' }))
+      await until(() => feeder !== undefined)
+      finish()
+      await until(() => !chatStreams.isActive('th-1'))
+      const prompt = JSON.stringify(lastModel!.doStreamCalls[0]!.prompt)
+      for (const part of parts) expect(prompt).toContain(part.toolCallId)
+      expect(execute).not.toHaveBeenCalled()
     } finally {
       deps.makeTools = () => ({})
     }

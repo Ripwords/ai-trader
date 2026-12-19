@@ -129,6 +129,7 @@ describe('agents_debate tool catalogue', () => {
     tailFrames = [{ kind: 'end', status: 'complete', error: null }]
     await drain(tools.agents_debate.execute(args, {} as unknown))
     const headers = (fetchSpy.mock.calls[0]?.[1] as RequestInit).headers as Record<string, string>
+    expect((fetchSpy.mock.calls[0]?.[1] as RequestInit).signal).toBeInstanceOf(AbortSignal)
     expect(headers.cookie).toBe('session=abc123')
   })
 

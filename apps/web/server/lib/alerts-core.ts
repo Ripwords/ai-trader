@@ -7,7 +7,6 @@
 export type AlertKind = 'price_above' | 'price_below' | 'pct_move_day'
 export type AlertStatus = 'active' | 'triggered' | 'cancelled'
 
-export const ALERT_KINDS: readonly AlertKind[] = ['price_above', 'price_below', 'pct_move_day'] as const
 export const ALERT_STATUSES: readonly AlertStatus[] = ['active', 'triggered', 'cancelled'] as const
 
 /** Wire/API shape of an alert (numerics parsed, dates ISO strings). */

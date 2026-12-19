@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest'
-import { stepToolChoice } from '../../server/llm/research/dispatch'
+import { slashDispatch, stepToolChoice } from '../../server/llm/research/dispatch'
 describe('stepToolChoice', () => {
+  it('forces the question shortcut on the first step', () => {
+    const d = slashDispatch('/dyp-ask Is this priced in?')!
+    expect(stepToolChoice(d.toolName, 0)).toEqual({ type: 'tool', toolName: 'investment_research' })
+  })
   it('forces the tool on step 0', () => {
     expect(stepToolChoice('investment_research', 0)).toEqual({ type: 'tool', toolName: 'investment_research' })
   })
