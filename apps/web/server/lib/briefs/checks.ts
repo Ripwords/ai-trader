@@ -1,12 +1,13 @@
-import { and, asc, count, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, isNull, sql, type SQL } from 'drizzle-orm'
 import { getDb } from '../../../db/client'
-import { agentDecisions, agentMessages, agentRuns, briefResearch, briefs } from '../../../db/schema'
-import type { BriefKind, CallResearch } from '../../../types/briefs'
+import { agentDecisions, agentMessages, agentRuns, appSettings, briefResearch, briefs } from '../../../db/schema'
+import type { BriefDraft, BriefKind, CallResearch } from '../../../types/briefs'
 import { utcToZonedLocal } from '../../../types/zoned-time'
 import { getOwnerId } from '../../db/repo'
+import { AGENT_JOBS_KEY } from '../agents'
 import { drainIntoTee, startAgentRun } from '../agents/start-run'
 import { finishBrief, recordCalls, type BriefTransaction } from './store'
-import { filterDraft, planChecks } from './support'
+import { countsAgainstLimit, filterDraft, planChecks } from './support'
 
 const limits: Record<BriefKind, number> = { morning: 3, event: 1, market_open: 0, midday: 0, market_close: 0 }
 const DAILY_LIMIT = 5
@@ -16,11 +17,17 @@ interface Request {
   symbol: string
 }
 
+const runOutcome = { started: briefResearch.started, status: agentRuns.status, runError: agentRuns.error }
+
+async function usedPlaces(tx: BriefTransaction, where: SQL) {
+  const rows = await tx.select(runOutcome).from(briefResearch).leftJoin(agentRuns, eq(agentRuns.id, briefResearch.runId))
+    .where(and(eq(briefResearch.started, true), where))
+  return rows.filter(countsAgainstLimit).length
+}
+
 async function remaining(tx: BriefTransaction, timezone: string, now: Date) {
   const today = utcToZonedLocal(now, timezone).slice(0, 10)
-  const [row] = await tx.select({ n: count() }).from(briefResearch).where(and(eq(briefResearch.started, true),
-    sql`(${briefResearch.createdAt} at time zone ${timezone})::date = ${today}::date`))
-  return DAILY_LIMIT - (row?.n ?? 0)
+  return DAILY_LIMIT - await usedPlaces(tx, sql`(${briefResearch.createdAt} at time zone ${timezone})::date = ${today}::date`)
 }
 
 async function latestDecisions(tx: BriefTransaction, userId: string, symbols: string[]) {
@@ -55,21 +62,34 @@ async function reconcile(userId: string, timezone: string, now: Date) {
     if (!pending.length) return
     const [active] = await tx.select({ id: agentRuns.id, symbol: agentRuns.symbol, userId: agentRuns.userId })
       .from(agentRuns).where(eq(agentRuns.status, 'running')).limit(1)
+    const [jobs] = await tx.select({
+      updatedAt: appSettings.updatedAt,
+      deep: sql<string | null>`${appSettings.value}->>'debate_deep'`,
+      fast: sql<string | null>`${appSettings.value}->>'debate_fast'`,
+    }).from(appSettings).where(eq(appSettings.key, AGENT_JOBS_KEY))
     const allowance = await remaining(tx, timezone, now)
     let request: Request | undefined
     for (const brief of pending) {
       const { draft, publishAt, publishBy, id: briefId } = brief
       if (!draft || !publishAt || !publishBy) continue
-      const checks = await tx.select({
-        symbol: briefResearch.symbol, runId: briefResearch.runId, started: briefResearch.started,
-        error: briefResearch.error, status: agentRuns.status,
+      const rows = await tx.select({
+        ...runOutcome, symbol: briefResearch.symbol, runId: briefResearch.runId, error: briefResearch.error,
+        startedAt: agentRuns.startedAt, finishedAt: agentRuns.finishedAt,
+        deep: sql<string | null>`${agentRuns.agents}->>'deep'`, fast: sql<string | null>`${agentRuns.agents}->>'fast'`,
       }).from(briefResearch).leftJoin(agentRuns, eq(agentRuns.id, briefResearch.runId))
         .where(eq(briefResearch.briefId, briefId))
+      const pendingDraft: BriefDraft & { limitRetries?: string[] } = draft
+      const retried = pendingDraft.limitRetries ?? []
+      const checks = rows.map(row => ({ ...row, retried: retried.includes(row.symbol) }))
       const latest = await latestDecisions(tx, userId, checks.map(c => c.symbol))
-      const places = Math.min(allowance, limits[brief.kind] - checks.filter(c => c.started).length)
-      const plan = planChecks(draft.content, checks, latest, active?.userId === userId ? active : null, places, now, publishBy)
-      for (const { symbol, runId, error } of plan.updates) {
-        await tx.update(briefResearch).set({ runId, error }).where(matching({ briefId, symbol }))
+      const places = Math.min(allowance, limits[brief.kind] - checks.filter(countsAgainstLimit).length)
+      const plan = planChecks(draft.content, checks, latest, active?.userId === userId ? active : null, places, now, publishBy, jobs)
+      if (plan.retries.length) {
+        pendingDraft.limitRetries = [...retried, ...plan.retries]
+        await tx.update(briefs).set({ draft: pendingDraft }).where(eq(briefs.id, briefId))
+      }
+      for (const { symbol, ...update } of plan.updates) {
+        await tx.update(briefResearch).set(update).where(matching({ briefId, symbol }))
       }
       if (!active && plan.next) request ??= { briefId, symbol: plan.next }
       if (plan.waiting || now < publishAt) continue
@@ -89,9 +109,8 @@ async function reserve(tx: BriefTransaction, request: Request, runId: string, ti
   const [brief] = await tx.select({ kind: briefs.kind }).from(briefs)
     .where(and(eq(briefs.id, request.briefId), eq(briefs.status, 'checking'), gt(briefs.publishBy, now))).for('update')
   if (!brief || await remaining(tx, timezone, now) <= 0) throw new ReservationLost()
-  const [used] = await tx.select({ n: count() }).from(briefResearch)
-    .where(and(eq(briefResearch.briefId, request.briefId), eq(briefResearch.started, true)))
-  if ((used?.n ?? 0) >= limits[brief.kind]) throw new ReservationLost()
+  const used = await usedPlaces(tx, eq(briefResearch.briefId, request.briefId))
+  if (used >= limits[brief.kind]) throw new ReservationLost()
   const rows = await tx.update(briefResearch).set({ runId, started: true, createdAt: now })
     .where(and(matching(request), eq(briefResearch.started, false), isNull(briefResearch.runId), isNull(briefResearch.error)))
     .returning({ symbol: briefResearch.symbol })

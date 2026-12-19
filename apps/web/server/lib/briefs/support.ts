@@ -118,36 +118,84 @@ export interface Check {
   status: string | null
   started: boolean
   error: string | null
+  runError?: string | null
+  startedAt?: Date | null
+  finishedAt?: Date | null
+  deep?: string | null
+  fast?: string | null
+  retried?: boolean
+}
+
+interface DebateJobs {
+  updatedAt: Date
+  deep: string | null
+  fast: string | null
+}
+
+const LIMIT_ERROR = 'The plan limit was reached.'
+
+// The debate stream keeps the runner's message but loses its typed 'limit' outcome.
+function planLimit(check: Pick<Check, 'status' | 'runError'>) {
+  return check.status === 'failed' && check.runError?.match(/^(?:Claude Code|Codex) reached its plan limit(?:; it resets at (\S+))?\./)
+}
+
+export function countsAgainstLimit(check: Pick<Check, 'started' | 'status' | 'runError'>) {
+  return check.started && !planLimit(check)
+}
+
+function limitHolds(check: Check, now: Date, jobs?: DebateJobs) {
+  const limit = planLimit(check)
+  if (!limit || !check.startedAt) return false
+  if (jobs && jobs.updatedAt > check.startedAt
+    && (!check.deep || !check.fast || jobs.deep !== check.deep || jobs.fast !== check.fast)) return false
+  const reset = Date.parse(limit[1] ?? '')
+  return +now < (Number.isFinite(reset) ? reset : +(check.finishedAt ?? check.startedAt) + 3_600_000)
 }
 
 export function planChecks(
   content: BriefContent, checks: Check[], latest: ReadonlyMap<string, CallResearch>,
-  running: { symbol: string, id: string } | null, places: number, now: Date, deadline: Date,
+  running: { symbol: string, id: string } | null, places: number, now: Date, deadline: Date, jobs?: DebateJobs,
 ) {
-  const updates: Pick<Check, 'symbol' | 'runId' | 'error'>[] = []
+  const updates: (Pick<Check, 'symbol' | 'runId' | 'error'> & { started?: false })[] = []
   const decisions = new Map<string, CallResearch>()
-  const candidates: string[] = []
+  const candidates: Check[] = []
+  const retries: string[] = []
+  const blocked = checks.some(check => limitHolds(check, now, jobs))
+  const tooLate = now >= deadline || (!running && +now + DEBATE_MS > +deadline)
   let waiting = false
-  for (const { symbol, runId, started, status, error } of checks) {
+  for (const check of checks) {
+    const { symbol, runId, started, status, error } = check
+    if (error && error !== LIMIT_ERROR) continue
     const decision = latest.get(symbol)
-    if (error) continue
-    if ((started && !runId) || (runId && status !== 'complete' && status !== 'running')) {
+    const limited = planLimit(check)
+    if ((started && !runId) || (runId && !limited && status !== 'complete' && status !== 'running')) {
       updates.push({ symbol, runId, error: 'The debate did not finish.' })
-    } else if (now < deadline && (status === 'running' || (!runId && running?.symbol === symbol))) {
+    } else if (!blocked && now < deadline && (status === 'running' || (!runId && running?.symbol === symbol))) {
       waiting = true
       if (!runId && running) updates.push({ symbol, runId: running.id, error: null })
-    } else if (decision && freshResearch(decision, now, deadline) && status !== 'running') {
+    } else if (decision && freshResearch(decision, now, deadline) && (blocked || status !== 'running')) {
       decisions.set(symbol, decision)
-      if (runId !== decision.runId) updates.push({ symbol, runId: decision.runId, error: null })
-    } else if (runId || now >= deadline || (!running && +now + DEBATE_MS > +deadline)) {
+      // Until delivery the failed run is still the evidence that the limit holds.
+      if (limited && blocked) continue
+      if (runId !== decision.runId || error) updates.push({ symbol, runId: decision.runId, error: null, ...(limited && { started: false }) })
+    } else if (blocked || (limited && (check.retried || places <= 0 || tooLate))) {
+      if (!error) updates.push({ symbol, runId, error: LIMIT_ERROR })
+    } else if ((runId && !limited) || tooLate) {
       updates.push({ symbol, runId, error: 'No recent decision was ready in time.' })
     } else {
-      candidates.push(symbol)
+      candidates.push(check)
     }
   }
-  const selected = nextChecks(content, candidates, places)
-  for (const symbol of candidates) {
-    if (!selected.includes(symbol)) updates.push({ symbol, runId: null, error: 'No debate allowance left.' })
+  const selected = nextChecks(content, candidates.map(c => c.symbol), places)
+  const next = running ? undefined : selected[0]
+  for (const { symbol, runId, error } of candidates) {
+    // A running or selected debate may still give its place back.
+    if (!waiting && !selected.length) {
+      updates.push({ symbol, runId, error: 'No debate allowance left.' })
+    } else if (symbol === next && (runId || error)) {
+      if (runId) retries.push(symbol)
+      updates.push({ symbol, runId: null, error: null, started: false })
+    }
   }
-  return { updates, decisions, waiting: waiting || selected.length > 0, next: running ? undefined : selected[0] }
+  return { updates, decisions, retries, waiting: waiting || selected.length > 0, next }
 }

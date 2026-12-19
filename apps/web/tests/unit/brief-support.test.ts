@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { BriefDraft, CallAction, CallResearch } from '../../types/briefs'
-import { backedAction, filterDraft, freshResearch, nextChecks, planChecks, publicationWindow, type Check } from '../../server/lib/briefs/support'
+import { backedAction, countsAgainstLimit, filterDraft, freshResearch, nextChecks, planChecks, publicationWindow, type Check } from '../../server/lib/briefs/support'
 import { briefCall, briefContent, briefFigures, briefSource } from './support/brief-fixtures'
 
 const now = new Date('2026-12-18T23:30Z')
@@ -103,6 +103,92 @@ it('shares running debates, never retries a lost start and settles late or over-
   expect(idle(1, 7)).toMatchObject({ waiting: false, next: undefined })
   expect(idle(0)).toMatchObject({ waiting: false })
   expect(idle(1)).toMatchObject({ waiting: true, next: 'US.AAA' })
+})
+
+const limited: Check = {
+  symbol: 'US.AAA', runId: 'failed', started: true, status: 'failed', error: null,
+  runError: 'Claude Code reached its plan limit; it resets at 2026-12-21T03:00:00.000Z.',
+  startedAt: new Date(+now - 14_000), finishedAt: now,
+}
+const unchecked: Check = { symbol: idea.symbol, runId: null, started: false, status: null, error: null }
+const deadline = new Date(+now + 20 * 60_000)
+
+it('charges lost, cancelled and ordinary failed starts but neither shared nor plan-limited debates', () => {
+  expect(countsAgainstLimit(limited)).toBe(false)
+  expect(countsAgainstLimit({ ...limited, runError: 'Codex reached its plan limit. Rate limit.' })).toBe(false)
+  expect(countsAgainstLimit({ ...limited, status: 'cancelled' })).toBe(true)
+  expect(countsAgainstLimit({ ...limited, runError: 'upstream 429' })).toBe(true)
+  expect(countsAgainstLimit(unchecked)).toBe(false)
+  expect(countsAgainstLimit({ ...unchecked, started: true })).toBe(true)
+})
+
+it('settles the whole brief on a live plan limit, preserving recent decisions and hiding engine details', () => {
+  const content = draft('add').content
+  const checks = [unchecked, limited]
+  const plan = planChecks(content, checks, new Map(), null, 2, now, deadline)
+  expect(plan).toMatchObject({ waiting: false, next: undefined })
+  expect(plan.updates.map(u => u.error)).toEqual(['The plan limit was reached.', 'The plan limit was reached.'])
+  const recent = new Map([[idea.symbol, research]])
+  const reuse = planChecks(content, checks, recent, null, 2, now, deadline)
+  expect(reuse.decisions).toEqual(recent)
+  expect(reuse.waiting).toBe(false)
+})
+
+it('allows one retry after a switch or a reset, but never for a lost or interrupted debate', () => {
+  const plan = (check: Check, changedAt?: Date) =>
+    planChecks(draft('add').content, [check], new Map(), null, 1, now, deadline,
+      changedAt && { updatedAt: changedAt, deep: null, fast: null })
+  expect(plan(limited, new Date(+now - 15_000)).waiting).toBe(false)
+  expect(plan(limited, now).next).toBe(limited.symbol)
+  expect(plan({ ...limited, retried: true }, now).waiting).toBe(false)
+  expect(plan({ ...limited, runError: 'interrupted by a web server restart' }, now).waiting).toBe(false)
+  expect(plan({ ...limited, runId: null, status: null }, now).waiting).toBe(false)
+  expect(plan({ ...limited, runError: 'Claude Code reached its plan limit; it resets at 2026-12-18T23:30:00.000Z.' }).next).toBe(limited.symbol)
+})
+
+it('holds a limit without a reset for an hour after failure', () => {
+  const check = { ...limited, runError: 'Codex reached its plan limit. Try again later.' }
+  const plan = (ms: number) => {
+    const at = new Date(+now + ms)
+    return planChecks(draft('add').content, [check], new Map(), null, 1, at, new Date(+at + 600_000))
+  }
+  expect(plan(3_599_999).waiting).toBe(false)
+  expect(plan(3_600_000).next).toBe(limited.symbol)
+})
+
+it('reopens skipped checks before scheduled publication only if the debate agents changed', () => {
+  const content = draft('add').content
+  const checks = [unchecked, { ...limited, deep: 'a', fast: 'b' }]
+  const plan = (rows: Check[], fast: string) => planChecks(content, rows, new Map(), null, 2, now, deadline,
+    { updatedAt: now, deep: 'a', fast })
+  const first = plan(checks, 'b')
+  expect(first.waiting).toBe(false)
+  const settled = checks.map(c => ({ ...c, ...first.updates.find(u => u.symbol === c.symbol) }))
+  expect(plan(settled, 'b')).toMatchObject({ waiting: false, updates: [] })
+  expect(plan(settled, 'c')).toMatchObject({ next: limited.symbol, retries: [limited.symbol] })
+})
+
+it('does not lose the block before publication when a fresh decision covers the failed symbol', () => {
+  const content = draft('add').content
+  const checks = [limited, unchecked]
+  const plan = (rows: Check[]) => planChecks(content, rows, new Map([[limited.symbol, research]]), null, 2, now, deadline)
+  const first = plan(checks)
+  const settled = checks.map(c => {
+    const updated = first.updates.find(u => u.symbol === c.symbol)
+    return updated?.runId === research.runId ? { ...c, ...updated, status: 'complete', runError: null } : { ...c, ...updated }
+  })
+  expect(plan(settled).waiting).toBe(false)
+  expect(plan(settled).decisions.get(limited.symbol)).toEqual(research)
+})
+
+it('keeps the next symbol available while the last place might be refunded', () => {
+  const first = { ...unchecked, symbol: limited.symbol }
+  const plan = planChecks(draft('add').content, [first, unchecked], new Map(), null, 1, now, deadline)
+  expect(plan.next).toBe(idea.symbol)
+  expect(plan.updates).toEqual([])
+  const running = { ...unchecked, started: true, status: 'running', runId: 'in-progress' }
+  const active = { symbol: running.symbol, id: running.runId }
+  expect(planChecks(draft('add').content, [first, running], new Map(), active, 0, now, deadline).updates).toEqual([])
 })
 
 it('omits a failed buy even if the analyst supplied no idea metadata', () => {
