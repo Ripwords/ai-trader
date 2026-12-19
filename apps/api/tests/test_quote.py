@@ -35,7 +35,7 @@ class FakeAdapter:
             change_rate=0.0372,
             volume=12_345_678,
             turnover=1_500_000_000.0,
-            update_time=datetime(2026, 5, 7, 16, 0),
+            update_time=None,
         )
 
     def get_order_book(self, code, *, num):
@@ -69,6 +69,7 @@ def test_snapshot_endpoint_returns_quote(client_with_bearer_and_fake: TestClient
     assert res.status_code == 200
     body = res.json()
     assert body["last_price"] == 125.5
+    assert body["update_time"] is None
 
 
 def test_order_book_endpoint_returns_depth(client_with_bearer_and_fake: TestClient):

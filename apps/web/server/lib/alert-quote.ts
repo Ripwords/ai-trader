@@ -36,7 +36,7 @@ export async function alertQuote(code: string, deps: AlertQuoteDeps = defaultDep
       changeRate: q.changeRate ?? 0,
       volume: q.volume ?? 0,
       turnover: 0,
-      updateTime: q.updateTime ?? '',
+      updateTime: q.updateTime,
     }
   }
 }

@@ -89,12 +89,28 @@ def test_get_kline_raises_on_sdk_error():
         a.get_kline("US.NVDA", ktype="1d", num=1)
 
 
-def test_get_snapshot_returns_typed_snapshot():
+@pytest.mark.parametrize(("code", "raw", "expected"), [
+    ("US.NVDA", None, None),
+    ("US.NVDA", "", None),
+    ("US.NVDA", "not a time", None),
+    ("US.NVDA", "2026-05-07", None),
+    ("US.NVDA", "2026-05-07 16:00:00", "2026-05-07T16:00:00-04:00"),
+    ("US.NVDA", "2026-01-07 16:00:00", "2026-01-07T16:00:00-05:00"),
+    ("US.NVDA", "2026-05-07T20:00:00+00:00", "2026-05-07T20:00:00+00:00"),
+    ("HK.00700", "2026-05-07 16:00:00", "2026-05-07T16:00:00+08:00"),
+    ("SH.600519", "2026-05-07 15:00:00", "2026-05-07T15:00:00+08:00"),
+    ("SZ.000001", "2026-05-07 15:00:00", "2026-05-07T15:00:00+08:00"),
+    ("SG.D05", "2026-05-07 17:00:00", "2026-05-07T17:00:00+08:00"),
+    ("MY.1066", "2026-05-07 17:00:00", "2026-05-07T17:00:00+08:00"),
+    ("JP.7203", "2026-05-07 15:30:00", "2026-05-07T15:30:00+09:00"),
+    ("XX.TEST", "2026-05-07 16:00:00", None),
+])
+def test_get_snapshot_returns_typed_snapshot(code, raw, expected):
     _set_ctx(
         FakeQuoteCtx(
             snapshot_payload=[
                 {
-                    "code": "US.NVDA",
+                    "code": code,
                     "name": "NVIDIA",
                     "last_price": 125.5,
                     "open_price": 120.0,
@@ -104,15 +120,16 @@ def test_get_snapshot_returns_typed_snapshot():
                     "change_rate": 0.0372,
                     "volume": 12_345_678,
                     "turnover": 1_500_000_000.0,
-                    "update_time": "2026-05-07 16:00:00",
+                    **({"update_time": raw} if raw is not None else {}),
                 }
             ]
         )
     )
     a = OpendAdapter(host="ignored", port=0, _ctx_factory=lambda: _ctx)
-    snap = a.get_snapshot("US.NVDA")
+    snap = a.get_snapshot(code)
     assert isinstance(snap, Snapshot)
     assert snap.last_price == 125.5
+    assert (snap.update_time.isoformat() if snap.update_time else None) == expected
 
 
 def test_get_order_book_subscribes_and_normalizes_levels():

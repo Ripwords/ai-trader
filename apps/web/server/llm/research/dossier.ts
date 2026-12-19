@@ -59,7 +59,11 @@ export async function buildResearchDossier(
       earnings: await getEarningsInfo(symbol),
     })),
     section('technicals', async () => computeTechnicals(await getDailyBars(symbol))),
-    section('insider', () => getInsiderTrades(symbol)),
+    section('insider', async () => {
+      const trades = await getInsiderTrades(symbol)
+      if (trades === null) throw new Error('Yahoo did not return insider transactions')
+      return trades
+    }),
     section('news', async () => {
       const news = await getContextualNews({ symbol, companyName, maxResults: 10 })
       // getContextualNews never throws; a total search outage arrives as an

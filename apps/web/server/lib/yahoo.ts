@@ -421,7 +421,8 @@ const fetchInsiderTrades = defineCachedFunction(
   async (symbol: string, limit: number): Promise<InsiderTrade[]> => {
     const yfSym = toYahooSymbol(symbol)
     const q = await yahoo.quoteSummary(yfSym, { modules: ['insiderTransactions'] })
-    const txns = q.insiderTransactions?.transactions ?? []
+    const txns = q.insiderTransactions?.transactions
+    if (!Array.isArray(txns)) throw new Error('Yahoo omitted insider transactions')
     const out: InsiderTrade[] = []
     for (const t of txns) {
       if (out.length >= limit) break
@@ -446,12 +447,12 @@ const fetchInsiderTrades = defineCachedFunction(
   },
 )
 
-export async function getInsiderTrades(symbol: string, limit = 20): Promise<InsiderTrade[]> {
+export async function getInsiderTrades(symbol: string, limit = 20): Promise<InsiderTrade[] | null> {
   try {
     return await fetchInsiderTrades(symbol, limit)
   } catch (err) {
     console.error('[yahoo] getInsiderTrades failed', symbol, err)
-    return []
+    return null
   }
 }
 

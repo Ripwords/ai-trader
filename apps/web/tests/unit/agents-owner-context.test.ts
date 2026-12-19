@@ -2,9 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HoldingPosition, HoldingSummary } from '../../server/lib/holdings'
 
 const holding = vi.fn<(symbol: string) => Promise<Partial<HoldingSummary>>>()
-const planning = vi.fn<() => Promise<{ monthly_contribution: number }>>()
+const planning = vi.fn<() => Promise<{ monthly_contribution: number, locked_symbols?: string[] }>>()
+const portfolio = vi.fn()
 const memories = vi.fn<(userId: string) => Promise<{ content: string }[]>>()
 
+vi.mock('../../server/lib/portfolio-cache', () => ({ getFullPortfolioCached: portfolio }))
 vi.mock('../../server/lib/holdings', () => ({ getHoldingForSymbol: holding }))
 vi.mock('../../server/lib/planning-settings', () => ({ getPlanningSettings: planning }))
 vi.mock('../../server/lib/chat-memory', () => ({ listMemories: memories }))
@@ -30,18 +32,26 @@ const TRACKER = position({ source: 'ghostfolio', quantity: 10.01, market_value: 
 
 beforeEach(() => {
   holding.mockReset()
+  portfolio.mockReset().mockResolvedValue({
+    ghostfolio_status: 'ok', net_worth_total: 520000, net_worth_currency: 'MYR',
+    positions: [
+      { symbol: 'NVDA', market_value: 5300, asset_class: 'EQUITY' },
+      { symbol: 'PENSION', market_value: 420000, asset_class: 'OTHER' },
+    ],
+  })
   planning.mockReset().mockResolvedValue({ monthly_contribution: 3000 })
   memories.mockReset().mockResolvedValue([{ content: 'Tech concentration is deliberate.' }])
 })
 
 describe('buildOwnerContext', () => {
-  it('describes a broker position in the broker currency with the tracker weight', async () => {
+  it('describes a broker position in the broker currency with the unlocked tracker weight', async () => {
+    planning.mockResolvedValue({ monthly_contribution: 3000, locked_symbols: ['PENSION'] })
     holding.mockResolvedValue({
       answer_source: 'moomoo_live',
       owned_quantity: 10,
       owned_market_value: 1200,
       positions: [TRACKER, position({}), position({ source: 'moomoo_paper', quantity: 500 })],
-      allocation_pct: 4.2,
+      allocation_pct: 1.02,
       net_worth_total: 520000,
       net_worth_currency: 'MYR',
       ghostfolio_status: 'ok',
@@ -49,8 +59,8 @@ describe('buildOwnerContext', () => {
 
     expect(await buildOwnerContext('US.NVDA', 'user-1')).toEqual({
       base_currency: 'MYR',
-      position: { status: 'held', quantity: 10, market_value: 1200, currency: 'USD', weight_pct: 4.2, unrealized_pnl_pct: 20 },
-      investable_total: 520000,
+      position: { status: 'held', quantity: 10, market_value: 1200, currency: 'USD', weight_pct: 5.3, unrealized_pnl_pct: 20 },
+      investable_total: 100000,
       monthly_contribution: 3000,
       notes: ['Tech concentration is deliberate.'],
     })
@@ -77,7 +87,30 @@ describe('buildOwnerContext', () => {
     })
   })
 
+  it('omits the weight of a locked position', async () => {
+    planning.mockResolvedValue({ monthly_contribution: 0, locked_symbols: ['NVDA'] })
+    holding.mockResolvedValue({
+      answer_source: 'ghostfolio_tracker', owned_quantity: 10.01, owned_market_value: 5300,
+      positions: [TRACKER], allocation_pct: 1.02, net_worth_currency: 'MYR',
+    })
+    expect(await buildOwnerContext('US.NVDA', 'user-1')).toMatchObject({
+      investable_total: 514700, position: { status: 'held', weight_pct: null },
+    })
+  })
+
+  it('does not substitute net worth when the plan cannot be read', async () => {
+    planning.mockRejectedValue(new Error('db down'))
+    holding.mockResolvedValue({
+      answer_source: 'ghostfolio_tracker', owned_quantity: 10.01, owned_market_value: 5300,
+      positions: [TRACKER], allocation_pct: 1.02, net_worth_total: 520000, net_worth_currency: 'MYR',
+    })
+    expect(await buildOwnerContext('US.NVDA', 'user-1')).toMatchObject({
+      investable_total: null, position: { status: 'held', weight_pct: null },
+    })
+  })
+
   it('weights the gain across accounts and drops a currency the accounts disagree on', async () => {
+    portfolio.mockRejectedValue(new Error('tracker down'))
     holding.mockResolvedValue({
       answer_source: 'moomoo_live',
       owned_quantity: 20,
@@ -127,6 +160,7 @@ describe('buildOwnerContext', () => {
 
   it('still starts a run when every source fails', async () => {
     holding.mockRejectedValue(new Error('accounts down'))
+    portfolio.mockRejectedValue(new Error('accounts down'))
     planning.mockRejectedValue(new Error('db down'))
     memories.mockRejectedValue(new Error('db down'))
 
