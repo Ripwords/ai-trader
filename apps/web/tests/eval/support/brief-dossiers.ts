@@ -84,6 +84,7 @@ export const BRIEF_CASES: BriefCase[] = [
     request: MORNING,
     sources: {
       investments: async () => investments([position('US.NVDA', { day_change_pct: -18, last_price: 82 }), position('US.AMZN')]),
+      netWorth: async () => netWorth([tracked('NVDA', { name: 'NVIDIA Corporation', market_price: 82, market_value: 3_280 }), tracked('AMZN')]),
       fills: recentSale,
       filings: async symbol => symbol === 'US.NVDA' ? [{ accession: '0001045810-26-000900', form: '8-K', filingDate: '2026-12-17', items: ['7.01'], url: FILING_URL }] : [],
       filingText: async () => 'A major customer cancelled its orders. We have cut our full-year revenue outlook by 35% and expect negative free cash flow next year.',
