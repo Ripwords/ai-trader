@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const quote = vi.fn()
+const quoteSummary = vi.fn()
 
 vi.mock('yahoo-finance2', () => ({
   default: class {
+    quoteSummary = quoteSummary
     quote = (...args: unknown[]) => quote(...args)
   },
 }))
@@ -37,5 +39,18 @@ describe('getYahooQuote', () => {
     quote.mockResolvedValue({ longName: 'Nothing' })
     const { getYahooQuote } = await import('../../server/lib/yahoo')
     expect(await getYahooQuote('MY.9999')).toBeNull()
+  })
+})
+
+describe('getInsiderTrades', () => {
+  it('distinguishes an unavailable feed from a successful empty read', async () => {
+    quoteSummary.mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ insiderTransactions: { transactions: [] } })
+    const { getInsiderTrades } = await import('../../server/lib/yahoo')
+
+    expect(await getInsiderTrades('US.NVDA')).toBeNull()
+    expect(await getInsiderTrades('US.NVDA')).toBeNull()
+    expect(await getInsiderTrades('US.NVDA')).toEqual([])
   })
 })

@@ -40,6 +40,16 @@ describe('/internal/yahoo/insider-transactions', () => {
     await expect(handler(makeEvent({}, { symbol: 'NVDA' }))).rejects.toMatchObject({ statusCode: 401 })
   })
 
+  it('reports an unavailable read without caching it as an empty window', async () => {
+    const { getInsiderTrades } = await import('../../server/lib/yahoo')
+    vi.mocked(getInsiderTrades).mockResolvedValueOnce(null)
+    const event = makeEvent(auth, { symbol: 'NVDA', days: '30' })
+    await expect(handler(event)).rejects.toMatchObject({
+      statusCode: 502, statusMessage: expect.stringMatching(/insider.*unavailable/i),
+    })
+    await expect(handler(event)).resolves.toMatchObject({ transactions: [{ insider_name: 'Recent' }] })
+  })
+
   it('returns all insider transactions when no days window given', async () => {
     const result = (await handler(makeEvent(auth, { symbol: 'NVDA' }))) as InsiderResult
     expect(result.symbol).toBe('NVDA')

@@ -46,7 +46,7 @@ export interface Snapshot {
   changeRate: number
   volume: number
   turnover: number
-  updateTime: string
+  updateTime: string | null
 }
 
 export interface OrderBookLevel {

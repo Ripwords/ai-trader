@@ -21,6 +21,7 @@ describe('alertQuote', () => {
       yahoo: async () => ({ name: 'DBS', lastPrice: 41.2, openPrice: null, highPrice: 41.5, lowPrice: 40.9, prevClosePrice: 40.8, changeRate: 0.0098, volume: null, updateTime: null }),
     })
     expect(q.lastPrice).toBe(41.2)
+    expect(q.updateTime).toBeNull()
     expect(q.prevClosePrice).toBe(40.8)
     // Missing fields read as 0, which the evaluator and the email treat as absent.
     expect(q.openPrice).toBe(0)
