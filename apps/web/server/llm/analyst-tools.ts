@@ -3,7 +3,7 @@ import { z } from 'zod'
 import type { Dossier } from '../lib/briefs/gather'
 import type { EvidenceItem, RawEvidence } from '../lib/briefs/evidence'
 import type { ContextualNews, GetContextualNewsArgs } from '../lib/contextual-news'
-import { parseListing, type Listing } from '../lib/briefs/listing'
+import { parseListing, symbolKey, type Listing } from '../lib/briefs/listing'
 import { ownerAmounts, refuseToSend } from '../lib/briefs/privacy'
 import { untilAborted, within } from '../lib/within'
 
@@ -24,6 +24,8 @@ export const ANALYST_TOOLS: ReadonlySet<string> = new Set([
 const MAX_LOOKUPS = 16
 const LOOKUP_MS = 40_000
 const MAX_HITS = 8
+/** Asked for per news lookup. More than is kept, because copies fold. */
+const NEWS_RESULTS = 15
 /** What the analyst sees of one result. The evidence keeps less. */
 const RESULT_CHARS = 12_000
 const FILING_CHARS = 16_000
@@ -34,7 +36,7 @@ const searchHit = z.object({ title: z.string(), url: z.string(), content: z.stri
 const searchOutput = z.object({ results: z.array(searchHit) })
 const pulseOutput = z.object({ ticker: z.array(searchHit), macro: z.array(searchHit), contextual: z.array(searchHit), failed: z.array(z.string()).optional() })
 const releaseOutput = z.object({ status: z.literal('ok'), ticker: z.string(), form: z.string(), filing_date: z.string(), exhibit_url: z.string(), text: z.string() })
-const quoteOutput = z.object({ code: z.string().nullish(), lastPrice: z.number().positive(), prevClosePrice: z.number().nullish(), changeRate: z.number().nullish(), currency: z.string().nullish() })
+const quoteOutput = z.object({ code: z.string().nullish(), name: z.string().nullish(), lastPrice: z.number().positive(), prevClosePrice: z.number().nullish(), changeRate: z.number().nullish(), currency: z.string().nullish() })
 
 type Hit = z.infer<typeof searchHit>
 type Outcome = 'success' | 'empty' | 'partial' | 'failed'
@@ -49,7 +51,7 @@ function outcomeOf(name: string, output: unknown): Outcome {
     return found ? 'success' : 'empty'
   }
   const o = output as Record<string, unknown>
-  if (typeof o.error === 'string') return /^(no research run|run not found|could not resolve)/i.test(o.error) ? 'empty' : 'failed'
+  if (typeof o.error === 'string') return /^(no research run|run not found|could not resolve .*\((not_found|ambiguous)\))/i.test(o.error) ? 'empty' : 'failed'
   if (o.status === 'unavailable') return o.reason === 'empty' ? 'empty' : 'failed'
   if (o.status === 'not_found' || o.status === 'no_release') return 'empty'
   if (o.ok === false) return 'failed'
@@ -65,22 +67,33 @@ function outcomeOf(name: string, output: unknown): Outcome {
  * ids to cite it by. Something never registered cannot be cited.
  */
 async function register(name: string, listing: Listing | null, output: unknown, d: Dossier): Promise<unknown> {
+  const quote = name === 'market_snapshot' ? quoteOutput.safeParse(output).data : undefined
+  if (quote?.code && listing && parseListing(quote.code).symbol !== listing.symbol) {
+    d.gaps.push(`The quote looked up for ${listing.symbol} was for another security, so it was not used.`)
+    return { error: `This lookup answered for ${quote.code}, not ${listing.symbol}. Nothing is known about ${listing.symbol} from it.` }
+  }
   const about = listing ? [listing.symbol] : []
   if (listing) d.mentions.add(listing.symbol)
   const cite = async (hits: Hit[], symbols: string[], macro = false) => {
-    const kept = hits.slice(0, MAX_HITS)
-    const items = await d.book.add(kept.map((h): RawEvidence => ({
+    const items = await d.book.add(hits.map((h): RawEvidence => ({
       kind: 'news', title: h.title, url: h.url, excerpt: h.content, symbols, publishedAt: h.published_date, macro, lookedUp: true,
-    })))
-    return items.flatMap(i => i ? [{ source_id: i.id, already_reported: i.reported, title: i.title, publisher: i.publisher, published: i.publishedAt, content: i.excerpt }] : [])
+    })), MAX_HITS)
+    leftOut += items.filter(i => i === null).length
+    return [...new Set(items)].flatMap(i => i ? [{ source_id: i.id, already_reported: i.reported, title: i.title, publisher: i.publisher, published: i.publishedAt, content: i.excerpt }] : [])
   }
+  let leftOut = 0
+  const omitted = () => leftOut ? { left_out: leftOut } : {}
 
   const search = searchOutput.safeParse(output)
-  if (search.success) return { results: await cite(search.data.results, []) }
+  if (search.success) {
+    const results = await cite(search.data.results, [])
+    return { results, ...omitted() }
+  }
   const pulse = pulseOutput.safeParse(output)
   if (pulse.success) {
     const { ticker, macro, contextual } = pulse.data
-    return { ticker: await cite(ticker, about), macro: await cite(macro, [], true), contextual: await cite(contextual, []) }
+    const cited = { ticker: await cite(ticker, about), macro: await cite(macro, [], true), contextual: await cite(contextual, []) }
+    return { ...cited, ...omitted() }
   }
   const release = releaseOutput.safeParse(output)
   if (release.success) {
@@ -92,10 +105,12 @@ async function register(name: string, listing: Listing | null, output: unknown, 
     return item ? { source_id: item.id, ...r, text: text.slice(0, RESULT_CHARS) } : { error: 'The release has no usable address.' }
   }
 
-  const quote = name === 'market_snapshot' ? quoteOutput.safeParse(output) : null
-  // Only a listing asked for with its market, and answered as that listing, has a price a call can rest on.
-  if (quote?.success && listing?.kind === 'listed' && !listing.bare && (!quote.data.code || parseListing(quote.data.code).symbol === listing.symbol)) {
-    const { lastPrice, prevClosePrice, changeRate, currency } = quote.data
+  // Only a listing asked for with its market has a price a call can rest on.
+  if (quote && listing?.kind === 'listed' && !listing.bare) {
+    const { lastPrice, prevClosePrice, changeRate, currency } = quote
+    const known = d.names.get(listing.symbol)
+    // The tracker repeats the ticker when it has no name.
+    if (quote.name && (!known || symbolKey(known) === listing.symbol)) d.names.set(listing.symbol, quote.name)
     d.quotes.set(listing.symbol, {
       price: lastPrice,
       previousClose: prevClosePrice ?? null,
@@ -182,7 +197,7 @@ export function analystTools(chatTools: ToolSet, d: Dossier, { readFiling = live
     news_pulse: {
       description: 'Recent news about one company, and the market news beside it.',
       inputSchema: z.object({ symbol: z.string(), companyName: z.string().optional() }),
-      run: ({ symbol, companyName }) => news({ symbol: String(symbol), ...(companyName ? { companyName: String(companyName) } : {}), maxResults: MAX_HITS, angles: false }),
+      run: ({ symbol, companyName }) => news({ symbol: String(symbol), ...(companyName ? { companyName: String(companyName) } : {}), maxResults: NEWS_RESULTS, angles: false }),
     },
   }
 

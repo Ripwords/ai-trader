@@ -131,6 +131,15 @@ describe('getMacroNews', () => {
     expect(searchMock.mock.calls.length).toBe(calls)
   })
 
+  it('says when only some of its searches answered', async () => {
+    searchMock.mockImplementation(async (_k: string, q: string) => {
+      if (q.includes('Federal Reserve')) throw new Error('down')
+      return [news('stocks', 'https://m/1')]
+    })
+    const { getMacroNews } = await import('../../server/lib/contextual-news')
+    expect(await getMacroNews('US')).toMatchObject({ results: [expect.anything()], failed: false, partial: true })
+  })
+
   it('reports an outage instead of an empty day', async () => {
     searchMock.mockRejectedValue(new Error('down'))
     const { getMacroNews } = await import('../../server/lib/contextual-news')

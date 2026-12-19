@@ -3,7 +3,10 @@ import { analyse, type AnalyseDeps } from './analyse'
 import { toBriefSource, type EvidenceStore } from './evidence'
 import { gather, liveSources, type BriefHistory, type BriefRequest, type Dossier, type GatherDeps } from './gather'
 import type { BriefTransaction, ClaimedBrief, NewCall, RunBriefDeps } from './store'
+import { untilAborted, within } from '../within'
+import { dataInWords, plainIntroduction } from './plain'
 import { noView } from './validate'
+import { whyNoAnalysis } from './why-no-analysis'
 
 export type ProduceDeps = GatherDeps & AnalyseDeps
 
@@ -17,19 +20,17 @@ export interface ProducedBrief {
   analysisError: string | null
 }
 
-const signed = (n: number) => `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`
-
 /** A brief with no analysis in it: what the data says, and that nobody has judged it. */
-function plainBrief(d: Dossier): { content: BriefContent; cited: string[] } {
+function plainBrief(d: Dossier, why: string): { content: BriefContent; cited: string[] } {
   const inv = d.investments
   const move = inv?.total_day_change_pct ?? null
   const unread = d.book.items().filter(i => i.kind === 'filing' && !i.reported).slice(0, 4)
   const headline = move === null
     ? 'Data only: the analysis was not available'
-    : `Investments ${signed(move)} since the previous close; analysis not available`
+    : `${plainIntroduction(d, { developments: [], calls: [] }).headline}; analysis not available`
   const summary = [
-    inv === null ? 'The investments could not be read.' : `${inv.positions.length} holding${inv.positions.length === 1 ? '' : 's'}${move === null ? '' : `, ${signed(move)} together since the previous close`}.`,
-    ...(d.movers.length ? [`Largest effects: ${d.movers.slice(0, 3).map(m => `${m.symbol} ${signed(m.changePct)}`).join(', ')}.`] : []),
+    why,
+    dataInWords(d),
     ...(unread.length ? [`New and not yet judged: ${unread.map(i => i.title).join('; ')}.`] : []),
     'This brief lists data only. Nothing here is a view on what to do.',
   ].join(' ')
@@ -41,7 +42,7 @@ function plainBrief(d: Dossier): { content: BriefContent; cited: string[] } {
       developments: [],
       calls: holdings.map(p => noView(p.symbol, 'The analysis was not available for this brief.')),
       watch: d.upcoming.slice(0, 6).map(u => `${u.symbol} reports earnings on ${u.date}.`),
-      gaps: [...d.gaps.map(g => g.slice(0, 240)), 'The analysis could not be completed.'],
+      gaps: [...d.gaps.map(g => g.slice(0, 240)), why],
     },
     cited: [...unread.map(i => i.id), ...d.upcoming.slice(0, 6).map(u => `data-earnings-${u.symbol}`)],
   }
@@ -54,13 +55,14 @@ export async function produceBrief(request: BriefRequest, deps: ProduceDeps): Pr
   let cited: string[]
   let analysisError: string | null = null
   try {
-    content = await analyse(d, deps)
+    const signal = AbortSignal.any([...(deps.signal ? [deps.signal] : []), AbortSignal.timeout(Math.max(0, Math.min(RUN_MS, (deps.deadline ?? Infinity) - Date.now())))])
+    content = await untilAborted(analyse(d, { ...deps, signal }), signal)
     cited = [...content.developments, ...content.calls].flatMap(x => x.sourceIds)
   }
   catch (err) {
     deps.signal?.throwIfAborted()
     analysisError = err instanceof Error ? err.message : String(err)
-    ;({ content, cited } = plainBrief(d))
+    ;({ content, cited } = plainBrief(d, whyNoAnalysis(err, request.timezone)))
   }
   return {
     content,
@@ -97,12 +99,16 @@ function triggerOf(raw: ClaimedBrief['trigger']): BriefRequest['trigger'] {
   }
 }
 
+/** The task stops a brief after 15 minutes. One of them is kept for publishing. */
+const RUN_MS = 14 * 60_000
+const QUOTE_MS = 10_000
+
 async function callsToRecord(made: ProducedBrief, ports: RunPorts): Promise<NewCall[]> {
   const judged = made.content.calls.filter(c => c.action !== 'no_view')
   const benchmarks = new Map<string, number | null>()
-  for (const symbol of new Set(judged.map(c => ports.benchmarkFor(c.symbol)))) {
-    if (symbol) benchmarks.set(symbol, (await ports.quote(symbol).catch(() => null))?.price ?? null)
-  }
+  await Promise.all([...new Set(judged.map(c => ports.benchmarkFor(c.symbol)))].map(async (symbol) => {
+    if (symbol) benchmarks.set(symbol, (await within(ports.quote(symbol), QUOTE_MS, null))?.price ?? null)
+  }))
   return judged.map(({ symbol, action, confidence, reason, invalidation }) => {
     const known = made.positions.find(p => p.symbol === symbol)
     const benchmarkSymbol = ports.benchmarkFor(symbol)
@@ -122,10 +128,11 @@ async function callsToRecord(made: ProducedBrief, ports: RunPorts): Promise<NewC
 export async function runBrief(brief: ClaimedBrief, deps: RunBriefDeps, given?: RunPorts): Promise<void> {
   const { signal } = deps
   signal.throwIfAborted()
+  const deadline = Date.now() + RUN_MS
   const ports = given ?? await livePorts()
   const knownGaps: string[] = []
   if (brief.market && brief.kind !== 'event') {
-    const index = await ports.quote(INDEX[brief.market]).catch(() => null)
+    const index = await within(ports.quote(INDEX[brief.market]), QUOTE_MS, null)
     signal.throwIfAborted()
     const traded = ports.tradingDay(brief.market, brief.localDate, index?.at ?? null)
     if (traded === 'no') {
@@ -137,7 +144,7 @@ export async function runBrief(brief: ClaimedBrief, deps: RunBriefDeps, given?: 
 
   const made = await produceBrief({
     kind: brief.kind, market: brief.market, localDate: brief.localDate, timezone: deps.timezone, trigger: triggerOf(brief.trigger), knownGaps,
-  }, { ...ports, now: new Date(), signal })
+  }, { ...ports, now: new Date(), signal, deadline: deadline - QUOTE_MS })
   if (made.analysisError) console.error(`[briefs] ${brief.slotKey} has data only:`, made.analysisError)
 
   const calls = await callsToRecord(made, ports)

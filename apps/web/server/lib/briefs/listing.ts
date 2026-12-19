@@ -11,9 +11,9 @@ const PREFIX_OF_SUFFIX: ReadonlyMap<string, string> = new Map(
  * writing a listing compare equal: HK.0700, 0700.HK and HK.00700.
  */
 export type Listing =
-  /** A security on an exchange, as moomoo writes it. `bare` when the market was left out. */
+  /** An ordinary security on an exchange, as moomoo writes it. `bare` when the market was left out. */
   | { kind: 'listed'; symbol: string; bare: boolean }
-  /** An index, a currency, a fund or the tracker's own id. */
+  /** An index, a future, a pair, an option or the tracker's own id. */
   | { kind: 'other'; symbol: string }
   /** The market prefix contradicts the code: US.0700.HK. */
   | { kind: 'invalid'; symbol: string }
@@ -36,16 +36,19 @@ export function parseListing(raw: string): Listing {
 
   const listed = (c: string): Listing => ({ kind: 'listed', symbol: `${prefix ?? 'US'}.${c}`, bare })
   const invalid: Listing = { kind: 'invalid', symbol: whole }
+  const other: Listing = { kind: 'other', symbol: whole }
   switch (prefix ?? 'US') {
     case 'US':
-      if (/^[.^]/.test(code)) return { kind: 'other', symbol: whole }
-      return /^[A-Z]/.test(code) ? listed(code.replace(/-([A-Z]{1,2})$/, '.$1')) : invalid
+      if (/^[A-Z]{1,5}([.-][A-Z]{1,2})?$/.test(code)) return listed(code.replace('-', '.'))
+      return /^\d/.test(code) ? invalid : other
     case 'HK':
-      if (/^\d{6}$/.test(code)) return { kind: 'other', symbol: whole }
+      if (/^\d{6}$/.test(code)) return other
       return /^\d{1,5}$/.test(code) ? listed(code.replace(/^0+/, '').padStart(5, '0')) : invalid
+    // Index codes share the six digits: 000300 in Shanghai, 399001 in Shenzhen.
     case 'SH':
     case 'SZ':
-      return /^\d{6}$/.test(code) ? listed(code) : invalid
+      if (!/^\d{6}$/.test(code)) return invalid
+      return (prefix === 'SH' ? /^[569]/ : /^(?!399)/).test(code) ? listed(code) : other
     default:
       return /^[A-Z0-9-]+$/.test(code) ? listed(code) : invalid
   }

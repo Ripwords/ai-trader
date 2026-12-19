@@ -2,10 +2,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { NewsResult } from '../../server/lib/search'
 import { gather, type BriefRequest, type GatherSources } from '../../server/lib/briefs/gather'
 import type { BriefHistory } from '../../server/lib/briefs/gather'
-import { MORNING, NOW, content, earnings, emptyHistory, investments, memoryEvidenceStore, netWorth, position, quietSources, tracked } from '../fixtures/briefs'
+import { MORNING, NOW, content, earnings, emptyHistory, fundamentals, investments, memoryEvidenceStore, netWorth, position, quietSources, tracked } from '../fixtures/briefs'
 
 const run = (sources: Partial<GatherSources> = {}, brief: BriefRequest = MORNING, history: Partial<BriefHistory> = {}) =>
   gather(brief, { sources: quietSources(sources), evidence: memoryEvidenceStore(), history: emptyHistory(history), now: NOW })
+
+const estimate = { period: '0y', period_end: null, eps_avg: null, eps_low: null, eps_high: null, year_ago_eps: null, analysts: null, revenue_avg: null, revenue_low: null, revenue_high: null, year_ago_revenue: null, revenue_growth: null, eps_trend: null, revisions: null }
 
 const item = (title: string, url: string, published_date = '2026-12-18T10:00:00Z'): NewsResult => ({ title, url, content: `${title}. Details follow.`, published_date })
 
@@ -186,6 +188,84 @@ describe('gather', () => {
     expect(d.netWorth).toBeNull()
     expect(d.plan).toBeNull()
     expect(d.gaps.join()).toMatch(/net worth/i)
+  })
+
+  describe('what a holding is worth', () => {
+    const excerpt = async (id: string, sources: Partial<GatherSources>) => (await run(sources)).book.get(id)?.excerpt
+
+    it('gives every holding its valuation, growth, quality and place in the year\'s range', async () => {
+      const text = await excerpt('data-valuation-US.NVDA', {
+        fundamentals: async s => fundamentals(s, { pe_ratio: 60, forward_pe: 45, fifty_two_week_low: 50, fifty_two_week_high: 150 }),
+        earnings: async s => earnings(s, { current_year: { ...estimate, eps_avg: 4.4, eps_trend: { current: 4.4, d7: 4.4, d30: 4.2, d60: 4.1, d90: 4 }, revisions: { up_7d: 1, up_30d: 12, down_7d: 0, down_30d: 3 } } }),
+      })
+      for (const part of [/60\.0 trailing.*45\.0 forward/, /revenue \+12\.0%/i, /earnings \+14\.0%/i, /net margin 22\.0%/i, /free cash flow 35B USD.*3\.5%/i, /debt.*40%/i, /50% of the way/, /\+10\.0% in 90 days/, /12 raised, 3 cut/]) expect(text).toMatch(part)
+    })
+
+    it('names what is missing instead of leaving it out', async () => {
+      const text = await excerpt('data-valuation-US.NVDA', { fundamentals: async s => fundamentals(s, { forward_pe: null, free_cash_flow: null }) })
+      expect(text).toMatch(/not available: forward P\/E, free cash flow/i)
+    })
+
+    it('calls a fund a fund, with only what applies to one', async () => {
+      const text = await excerpt('data-valuation-US.NVDA', { fundamentals: async s => fundamentals(s, { quote_type: 'ETF', pe_ratio: 22, forward_pe: null, revenue_growth: null, free_cash_flow: null }) })
+      expect(text).toMatch(/is a fund/)
+      expect(text).toMatch(/22\.0/)
+      expect(text).toMatch(/60% of the way/)
+      expect(text).not.toMatch(/revenue|not available/i)
+    })
+
+    it('shows the latest debate, and marks one older than seven days', async () => {
+      const debate = (finishedAt: string) => async () => ({ runId: 'r1', rating: 'reduce', cappedFrom: null, ownerVerdict: 'trim' as const, finishedAt })
+      const recent = await excerpt('data-debate-US.NVDA', { debate: debate('2026-12-15T10:00:00Z') })
+      expect(recent).toMatch(/reduce.*trim/s)
+      expect(recent).toMatch(/2026-12-15.*3 days ago/)
+      expect(recent).not.toMatch(/older than seven days/i)
+      expect(await excerpt('data-debate-US.NVDA', { debate: debate('2026-12-01T10:00:00Z') })).toMatch(/older than seven days/i)
+    })
+
+    it('turns a failed read into a gap, and no debate into nothing', async () => {
+      const d = await run({ fundamentals: async () => { throw new Error('429') }, debate: async () => { throw new Error('db') } })
+      expect(d.gaps).toEqual([expect.stringMatching(/valuation.*NVDA, AMZN/i), expect.stringMatching(/debate.*NVDA, AMZN/i)])
+      expect((await run()).book.get('data-debate-US.NVDA')).toBeUndefined()
+    })
+
+    it('holds none of the owner\'s amounts, so the investigation may read it', async () => {
+      const item = (await run()).book.get('data-valuation-US.NVDA')!
+      expect(item.withoutAmounts).toBe(item.excerpt)
+      expect(item.excerpt).not.toMatch(/1,000|4,000/)
+    })
+  })
+
+  it('counts a holding that fell to nothing in what moved the total', async () => {
+    const d = await run({ investments: async () => investments([
+      position('US.UP', { market_value: 2000, day_change_value: 1000, day_change_pct: 100 }),
+      position('US.ZERO', { last_price: 0, market_value: 0, day_change_value: -1000, day_change_pct: -100 }),
+    ]) })
+    expect(d.movers).toEqual([{ symbol: 'US.UP', changePct: 100, contributionPct: expect.closeTo(50) }, { symbol: 'US.ZERO', changePct: -100, contributionPct: expect.closeTo(-50) }])
+  })
+
+  it('says so when market news was only partly read', async () => {
+    const d = await run({ macroNews: async () => ({ results: [item('Fed cuts its policy rate by a quarter point', 'https://a.com/1')], failed: false, partial: true }) })
+    expect(d.gaps).toEqual([expect.stringMatching(/market news for US.*partly/i)])
+  })
+
+  it('starts no filing text after its time is up, even inside one holding', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(0)
+    let texts = 0
+    const pending = gather(MORNING, {
+      sources: quietSources({
+        investments: async () => investments([position('US.NVDA')]),
+        filings: async () => Array.from({ length: 6 }, (_, i) => ({ accession: String(i), form: '8-K', filingDate: '2026-12-17', items: [], url: `https://www.sec.gov/Archives/edgar/data/1/00000000012600000${i}/a.htm` })),
+        filingText: () => { texts++; return new Promise(() => {}) },
+      }),
+      evidence: memoryEvidenceStore(), history: emptyHistory(), now: NOW, deadline: 60_000,
+    })
+    await vi.advanceTimersByTimeAsync(60_000)
+    const d = await pending
+    expect(texts).toBeLessThanOrEqual(3)
+    expect(d.gaps.join()).toMatch(/text of a new filing.*NVDA/i)
+    expect(d.book.items().filter(i => i.kind === 'filing')).toHaveLength(6)
   })
 
   it('ranks movers by what they did to the investments, not by percent alone', async () => {

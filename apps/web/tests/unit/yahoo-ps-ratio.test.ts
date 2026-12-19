@@ -53,6 +53,15 @@ describe('getFinancialMetrics price/sales', () => {
   })
 })
 
+describe('getFinancialMetrics for a brief', () => {
+  it('carries the forward P/E, the year\'s range and whether it is a fund', async () => {
+    const s = summary('USD', 'USD', 10)
+    quoteSummary.mockResolvedValue({ ...s, summaryDetail: { ...s.summaryDetail, forwardPE: 24, fiftyTwoWeekLow: 70, fiftyTwoWeekHigh: 120 }, price: { currency: 'USD', quoteType: 'ETF' } })
+    const { getFinancialMetrics } = await import('../../server/lib/yahoo')
+    expect(await getFinancialMetrics('US.SPY')).toMatchObject({ forward_pe: 24, fifty_two_week_low: 70, fifty_two_week_high: 120, quote_type: 'ETF' })
+  })
+})
+
 describe('getFinancialMetrics industry', () => {
   it('carries the industry so the valuation can tell a bank from an operating company', async () => {
     quoteSummary.mockResolvedValue(summary('USD', 'USD', 4.7))

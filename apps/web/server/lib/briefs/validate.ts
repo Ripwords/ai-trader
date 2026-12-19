@@ -1,8 +1,9 @@
-import type { ZodIssue } from 'zod'
+import type { SafeParseReturnType, ZodIssue, ZodType } from 'zod'
 import { briefContentSchema, type BriefContent } from '../../../types/briefs'
-import { likeness, type EvidenceItem } from './evidence'
+import type { EvidenceItem } from './evidence'
 import type { Dossier } from './gather'
-import { symbolKey } from './listing'
+import { parseListing, symbolKey } from './listing'
+import { plainIntroduction } from './plain'
 import { wrongPrice } from './prices'
 import { mentionsSymbol } from './subjects'
 
@@ -57,7 +58,8 @@ function clip(text: string, max: number): string {
  */
 function cutToLimits(input: unknown, issues: readonly ZodIssue[]): unknown {
   const out: unknown = structuredClone(input)
-  for (const issue of issues) {
+  // Innermost first: cutting a list removes the items that deeper issues point into.
+  for (const issue of [...issues].sort((a, b) => b.path.length - a.path.length)) {
     if (issue.code !== 'too_big' || (issue.type !== 'string' && issue.type !== 'array')) continue
     const max = Number(issue.maximum)
     const last = issue.path.at(-1)
@@ -69,12 +71,22 @@ function cutToLimits(input: unknown, issues: readonly ZodIssue[]): unknown {
   return out
 }
 
+function fitted<T>(schema: ZodType<T>, input: unknown): SafeParseReturnType<unknown, T> {
+  const parsed = schema.safeParse(input)
+  // Wrapped, because a bare string has no parent to be cut in.
+  return parsed.success ? parsed : schema.safeParse((cutToLimits({ it: input }, parsed.error.issues.map(i => ({ ...i, path: ['it', ...i.path] }))) as { it: unknown }).it)
+}
+
 const LINK = /https?:\/\/|\bwww\.|\]\(/i
 const LINK_ERROR = 'contains a link. Never write one; cite the source id and the app adds the link.'
 
 function positionError({ symbol, action }: Call, d: Dossier): string | null {
   if (action === 'no_view') return null
-  switch (stakeOf(d, symbol)) {
+  const stake = stakeOf(d, symbol)
+  if ((stake === 'held' || stake === 'not_held') && parseListing(symbol).kind !== 'listed') {
+    return `${symbol} is not an ordinary listed security, so the only allowed action is no_view.`
+  }
+  switch (stake) {
     case 'unknown': return `${symbol}: whether the owner holds it and may trade it could not be read, so the only allowed action is no_view.`
     case 'locked': return `${symbol} is locked: the owner cannot trade it. Use no_view or leave it out.`
     case 'held': return action === 'buy' ? `${symbol} is already held, so buying more is "add", not "buy".` : null
@@ -84,12 +96,14 @@ function positionError({ symbol, action }: Call, d: Dossier): string | null {
   }
 }
 
-/** A call must rest on something about that company, or on news that reaches every company. Totals and the plan are context. */
+/** Whether a source is about this symbol, or about the whole market it trades in. Totals and the plan are context. */
+const concerns = (s: EvidenceItem, symbol: string, d: Dossier): boolean =>
+  s.macro || s.symbols.includes(symbol) || (s.kind === 'news' && mentionsSymbol(`${s.title} ${s.excerpt}`, symbol, d.names))
+
 function supportError({ symbol, action, sourceIds }: Call, d: Dossier): string | null {
   if (action === 'no_view') return null
   if (sourceIds.length === 0) return `${symbol}: "${action}" cites no source. Cite the evidence behind it, or use no_view.`
-  const support = sourceIds.flatMap(id => d.book.get(id) ?? []).filter(s =>
-    s.macro || s.symbols.includes(symbol) || (s.kind === 'news' && mentionsSymbol(`${s.title} ${s.excerpt}`, symbol, d.names)))
+  const support = sourceIds.flatMap(id => d.book.get(id) ?? []).filter(s => concerns(s, symbol, d))
   if (support.length === 0) return `${symbol}: "${action}" cites nothing about ${symbol}. Cite a source about it, or use no_view.`
   if ((action === 'buy' || action === 'add') && support.every(s => s.id === `data-position-${symbol}`)) {
     return `${symbol}: "${action}" rests only on the owner's own position. Cite a reason to own more, or use no_view.`
@@ -100,11 +114,12 @@ function supportError({ symbol, action, sourceIds }: Call, d: Dossier): string |
 const LEVELS = ['speculative', 'reported', 'confirmed'] as const
 
 /** The strongest label the cited sources carry. The model may claim less, never more. */
-function supportedLevel(sources: readonly EvidenceItem[], symbols: readonly string[]): Development['evidence'] {
+function supportedLevel(sources: readonly EvidenceItem[], symbols: readonly string[], d: Dossier): Development['evidence'] {
   const about = (s: EvidenceItem) => s.symbols.some(x => symbols.includes(x))
   const confirms = (s: EvidenceItem) => s.kind === 'data' ? about(s) : s.kind === 'filing' && s.read && (s.macro || symbols.length === 0 || about(s))
   if (sources.some(confirms)) return 'confirmed'
-  return sources.some(s => s.kind === 'news') ? 'reported' : 'speculative'
+  const reports = (s: EvidenceItem) => s.kind === 'news' && (symbols.length === 0 || symbols.some(x => concerns(s, x, d)))
+  return sources.some(reports) ? 'reported' : 'speculative'
 }
 
 /** An item of the answer with what is wrong with it. */
@@ -123,7 +138,7 @@ function checkDevelopment(dev: Development, d: Dossier): Checked<Development> {
   }))]
   const texts = [dev.title, dev.meaning, dev.counterpoint]
   for (const symbol of symbols) {
-    const claim = texts.map(t => wrongPrice(t, symbol, d, { impliedSubject: symbols.length === 1 })).find(Boolean)
+    const claim = texts.map(t => wrongPrice(t, symbol, d)).find(Boolean)
     if (claim) problems.push(`${where}: ${claim}`)
   }
   if (texts.some(t => LINK.test(t))) problems.push(`${where} ${LINK_ERROR}`)
@@ -132,7 +147,7 @@ function checkDevelopment(dev: Development, d: Dossier): Checked<Development> {
     problems,
     value: {
       ...dev, sourceIds, symbols,
-      evidence: LEVELS[Math.min(claimed, LEVELS.indexOf(supportedLevel(sources, symbols)))]!,
+      evidence: LEVELS[Math.min(claimed, LEVELS.indexOf(supportedLevel(sources, symbols, d)))]!,
       isNew: dev.isNew && !(sources.length > 0 && sources.every(s => s.reported)),
     },
   }
@@ -149,127 +164,137 @@ function checkCall(raw: Call, d: Dossier): Checked<Call> {
   const misfit = positionError(call, d) ?? (problems.length ? null : supportError(call, d))
   if (misfit) problems.push(misfit)
   const texts = [call.reason, call.invalidation]
-  const claim = texts.map(t => wrongPrice(t, known, d, { impliedSubject: true })).find(Boolean)
+  const claim = texts.map(t => wrongPrice(t, known, d)).find(Boolean)
   if (claim) problems.push(`call on ${known}: ${claim}`)
   if (texts.some(t => LINK.test(t))) problems.push(`call on ${known} ${LINK_ERROR}`)
   return { value: call, problems }
 }
 
-const sentences = (text: string): string[] => text.split(/(?<=[.!?])\s+(?=[^a-z\s])/)
-
-/** What is wrong with a sentence of the headline or summary. These name no symbol of their own, so only an explicit ticker counts. */
-function sentenceProblem(text: string, d: Dossier): string | null {
+/** What is wrong with the headline or the summary. */
+function introProblem(text: string, d: Dossier): string | null {
   if (LINK.test(text)) return LINK_ERROR
   for (const symbol of d.quotes.keys()) {
-    const claim = wrongPrice(text, symbol, d, { impliedSubject: false })
+    const claim = wrongPrice(text, symbol, d)
     if (claim) return `: ${claim}`
   }
   return null
 }
 
-/** Removes the items of a list that do not have their shape, so one bad call does not cost the others. */
-function withoutMisshapen(input: unknown, issues: readonly ZodIssue[]): unknown {
-  const out = structuredClone(input) as Record<string, unknown>
-  const bad = new Map<string, Set<number>>()
-  for (const { path: [field, index] } of issues) {
-    if (typeof field === 'string' && typeof index === 'number') bad.set(field, (bad.get(field) ?? new Set()).add(index))
+const shape = briefContentSchema.shape
+
+interface Salvaged {
+  developments: Development[]
+  calls: Call[]
+  watch: string[]
+  gaps: string[]
+  headline: string | null
+  summary: string | null
+  /** Items that did not have their shape. */
+  unreadable: number
+}
+
+/** Reads an answer item by item, so one bad call does not cost the others. Null when it is not a brief at all. */
+function salvage(input: unknown): Salvaged | null {
+  if (input === null || typeof input !== 'object') return null
+  const given = input as Record<string, unknown>
+  if (!Array.isArray(given.developments) && !Array.isArray(given.calls)) return null
+  let unreadable = 0
+  const each = <T>(raw: unknown, schema: ZodType<T>, max: number): T[] => {
+    const items = (Array.isArray(raw) ? raw : []).flatMap((item) => {
+      const parsed = fitted(schema, item)
+      if (!parsed.success) unreadable += 1
+      return parsed.success ? [parsed.data] : []
+    })
+    return items.slice(0, max)
   }
-  for (const [field, at] of bad) out[field] = (out[field] as unknown[]).filter((_, i) => !at.has(i))
-  return out
+  return {
+    developments: each(given.developments, shape.developments.element, MAX_DEVELOPMENTS),
+    calls: each(given.calls, shape.calls.element, MAX_CALLS),
+    watch: each(given.watch, shape.watch.element, MAX_WATCH),
+    gaps: each(given.gaps, shape.gaps.element, Infinity),
+    headline: fitted(shape.headline, given.headline).data ?? null,
+    summary: fitted(shape.summary, given.summary).data ?? null,
+    unreadable,
+  }
 }
 
 const count = (n: number, what: string): string[] => n > 0 ? [`${n} ${what}${n === 1 ? '' : 's'}`] : []
 
-/**
- * Checks an answer against what was gathered. Small things with one right fix
- * are fixed here; anything that needs judgement is returned as an error.
- *
- * `last` is for when nobody will try again: what is wrong is taken out, the
- * brief says so, and the rest stands. Content is null when too little is left.
- */
-export function validateBrief(input: unknown, d: Dossier, opts: { last?: boolean } = {}): ValidatedBrief {
-  let parsed = briefContentSchema.safeParse(input)
-  let misshapen = 0
-  if (!parsed.success) parsed = briefContentSchema.safeParse(input = cutToLimits(input, parsed.error.issues))
-  if (!parsed.success && opts.last) {
-    const items = new Set(parsed.error.issues.flatMap(({ path }) => typeof path[1] === 'number' ? [`${path[0]}.${path[1]}`] : []))
-    misshapen = items.size
-    if (misshapen) parsed = briefContentSchema.safeParse(withoutMisshapen(input, parsed.error.issues))
-  }
-  if (!parsed.success) return { content: null, errors: parsed.error.issues.map(i => `${i.path.join('.') || 'answer'}: ${i.message}`) }
-
-  const answer = parsed.data
+/** Small things with one right fix are fixed in each `value`; the rest is listed as its `problems`. */
+function check(d: Dossier, answer: Pick<BriefContent, 'developments' | 'calls'>) {
   const developments = answer.developments.map(x => checkDevelopment(x, d))
   const calls = answer.calls.map(x => checkCall(x, d))
   const uses = new Map<string, number>()
   for (const { value } of calls) uses.set(value.symbol, (uses.get(value.symbol) ?? 0) + 1)
   for (const c of calls) if (uses.get(c.value.symbol)! > 1) c.problems.push(`${c.value.symbol} has more than one call. Give one.`)
 
-  const heldFirst = (d.investments?.positions ?? []).filter(p => p.qty > 0).sort((a, b) => (b.weight_pct ?? 0) - (a.weight_pct ?? 0)).map(p => p.symbol)
-  const missing = d.brief.kind === 'morning' ? heldFirst.filter(s => !uses.has(s)).slice(0, Math.max(0, MAX_CALLS - uses.size)) : []
-  const gathered = d.gaps.map(clipGap)
+  const held = (d.investments?.positions ?? []).filter(p => p.qty > 0).sort((a, b) => (b.weight_pct ?? 0) - (a.weight_pct ?? 0)).map(p => p.symbol)
+  const missing = d.brief.kind === 'morning' ? held.filter(s => !uses.has(s)).slice(0, Math.max(0, MAX_CALLS - uses.size)) : []
+  return { developments, calls, held, missing, gathered: d.gaps.map(clipGap) }
+}
 
-  if (!opts.last) {
-    const errors = [...new Set([...developments, ...calls].flatMap(x => x.problems))]
-    for (const part of ['headline', 'summary'] as const) {
-      const problem = sentenceProblem(answer[part], d)
-      if (problem) errors.push(`The ${part} ${problem}`)
-    }
-    if ([...answer.watch, ...answer.gaps].some(t => LINK.test(t))) errors.push(`A watch item or gap ${LINK_ERROR}`)
-    if (missing.length > 0) errors.push(`The morning brief needs a call or no_view on every holding. Missing: ${missing.join(', ')}.`)
-    const content = { ...answer, developments: developments.map(x => x.value), calls: calls.map(x => x.value), gaps: [...new Set([...gathered, ...answer.gaps])] }
-    return { content, errors }
+/** Checks an answer against what was gathered. Anything that needs judgement is returned as an error. */
+export function validateBrief(input: unknown, d: Dossier): ValidatedBrief {
+  const parsed = fitted(briefContentSchema, input)
+  if (!parsed.success) return { content: null, errors: parsed.error.issues.map(i => `${i.path.join('.') || 'answer'}: ${i.message}`) }
+  const answer = parsed.data
+  const { developments, calls, missing, gathered } = check(d, answer)
+  const errors = [...new Set([...developments, ...calls].flatMap(x => x.problems))]
+  for (const part of ['headline', 'summary'] as const) {
+    const problem = introProblem(answer[part], d)
+    if (problem) errors.push(`The ${part} ${problem}`)
   }
-
-  const kept = developments.filter(x => x.problems.length === 0).map(x => x.value)
-  const dropped = developments.filter(x => x.problems.length > 0).map(x => x.value.title)
-  const keptCalls = new Map<string, Call>()
-  for (const { value, problems } of calls) {
-    if (problems.length === 0) keptCalls.set(value.symbol, value)
-    else if (heldFirst.includes(value.symbol)) keptCalls.set(value.symbol, noView(value.symbol, 'The call suggested here failed a check against the evidence.'))
-  }
-  for (const symbol of missing) keptCalls.set(symbol, noView(symbol, 'The analyst gave no view on this holding.'))
-
-  let cut = 0
-  const problems = new Set([...developments, ...calls].flatMap(x => x.problems))
-  const clean = (text: string): string => {
-    const all = sentences(text)
-    const sound = all.filter((s) => {
-      const problem = sentenceProblem(s, d)
-      if (problem) problems.add(`The headline or summary ${problem}`)
-      // A story that was taken out must not live on in the sentence that announced it.
-      return problem === null && !dropped.some(title => likeness(s, title) >= 0.5)
-    })
-    cut += all.length - sound.length
-    return sound.length === all.length ? text : sound.join(' ')
-  }
-  const headline = clean(answer.headline) || kept[0]?.title
-  const hasViews = [...keptCalls.values()].some(c => c.action !== 'no_view')
-  const summary = clean(answer.summary) || (kept.length > 0 || hasViews ? clip(kept.map(x => x.title).join('. ') || 'See the calls below.', 1200) : '')
-  // With every finding taken out, what is left would be an introduction to nothing.
-  const gutted = dropped.length > 0 && kept.length === 0 && !hasViews
-  if (!headline || !summary || gutted) return { content: null, errors: [...problems] }
-
-  const removed = [
-    ...count(dropped.length, 'development'),
-    ...count(calls.filter(x => x.problems.length > 0).length, 'call'),
-    ...count(misshapen, 'unreadable item'),
-    ...count(cut, 'sentence'),
-  ]
+  if ([...answer.watch, ...answer.gaps].some(t => LINK.test(t))) errors.push(`A watch item or gap ${LINK_ERROR}`)
+  if (missing.length > 0) errors.push(`The morning brief needs a call or no_view on every holding. Missing: ${missing.join(', ')}.`)
   return {
-    errors: [],
-    content: {
-      headline, summary, developments: kept, calls: [...keptCalls.values()],
-      watch: answer.watch.filter(t => !LINK.test(t)),
-      gaps: [...new Set([
-        ...gathered,
-        ...answer.gaps.filter(t => !LINK.test(t)),
-        ...(removed.length ? [`Part of the analysis was left out because it failed a check against the evidence: ${removed.join(', ')}.`] : []),
-      ])],
-    },
+    errors,
+    content: { ...answer, developments: developments.map(x => x.value), calls: calls.map(x => x.value), gaps: [...new Set([...gathered, ...answer.gaps])] },
   }
 }
 
+/**
+ * For when nobody will try again: keeps every item that is sound and says what
+ * was left out. Once anything is rejected the app writes the headline and
+ * summary, because the model's own may still rest on it. Null when no sound
+ * item is left to introduce.
+ */
+export function salvageBrief(input: unknown, d: Dossier): BriefContent | null {
+  const answer = salvage(input)
+  if (!answer) return null
+  const { developments, calls, held, missing, gathered } = check(d, answer)
+  const sound = <T>(items: Array<Checked<T>>): T[] => items.filter(x => x.problems.length === 0).map(x => x.value)
+  const kept = { developments: sound(developments), calls: sound(calls) }
+
+  const { headline, summary } = answer
+  const introIsSound = headline !== null && summary !== null && !introProblem(headline, d) && !introProblem(summary, d)
+  const rejected = [
+    ...count(developments.length - kept.developments.length, 'development'),
+    ...count(calls.length - kept.calls.length, 'call'),
+    ...count(answer.unreadable, 'unreadable item'),
+    ...(introIsSound ? [] : ['the headline and summary']),
+  ]
+  if (rejected.length > 0 && kept.developments.length + kept.calls.length === 0) return null
+
+  const failed = new Set(calls.filter(x => x.problems.length > 0).map(x => x.value.symbol))
+  return {
+    ...(rejected.length === 0 && headline !== null && summary !== null ? { headline, summary } : plainIntroduction(d, kept)),
+    developments: kept.developments,
+    calls: [
+      ...kept.calls,
+      ...held.filter(s => failed.has(s)).map(s => noView(s, 'The call suggested here failed a check against the evidence.')),
+      ...missing.map(s => noView(s, 'The analyst gave no view on this holding.')),
+    ],
+    watch: answer.watch.filter(t => !LINK.test(t)),
+    gaps: [...new Set([
+      ...gathered,
+      ...answer.gaps.filter(t => !LINK.test(t)),
+      ...(rejected.length ? [`Part of the analysis was left out because it failed a check against the evidence: ${rejected.join(', ')}.`] : []),
+    ])],
+  }
+}
+
+const MAX_DEVELOPMENTS = 8
+const MAX_WATCH = 6
 const MAX_CALLS = 60
 const GAP_CHARS = 240
 const clipGap = (gap: string): string => gap.length > GAP_CHARS ? clip(gap, GAP_CHARS) : gap

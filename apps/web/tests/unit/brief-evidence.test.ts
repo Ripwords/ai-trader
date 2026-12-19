@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { EvidenceBook, canonicalUrl, parseWhen, toBriefSource, type EvidenceStore, type RawEvidence } from '../../server/lib/briefs/evidence'
 import { NOW, memoryEvidenceStore } from '../fixtures/briefs'
 
@@ -76,6 +76,28 @@ describe('EvidenceBook', () => {
     expect(b.items()[0]).toMatchObject({ url: 'https://www.reuters.com/tech/nvidia-h20', excerpt: 'Short lead.', copies: 2 })
   })
 
+  it('keeps the first publisher\'s text when another outlet\'s copy of the story is read again', async () => {
+    const b = book()
+    await b.add([story({ excerpt: 'Forecast raised by 5%.' }), story({ url: 'https://other.com/2', excerpt: 'Short.' })])
+    await b.add([story({ url: 'https://other.com/2', excerpt: 'A much longer text at the other address, which now says the forecast was cut by 25%.' })])
+    expect(b.items()).toHaveLength(1)
+    expect(b.items()[0]).toMatchObject({ url: 'https://www.reuters.com/tech/nvidia-h20', excerpt: 'Forecast raised by 5%.' })
+  })
+
+  it('keeps stories apart when a headline number or its sign differs, even at one address', async () => {
+    const b = book()
+    const title = (n: string) => `Nvidia shares move ${n} after the ruling on chips for China`
+    await b.add([
+      story({ title: title('+8%'), url: 'https://a.com/1' }),
+      story({ title: title('-8%'), url: 'https://b.com/2' }),
+      story({ title: title('+3%'), url: 'https://a.com/1' }),
+    ])
+    expect(b.items().map(i => [i.title, i.copies])).toEqual([[title('+8%'), 1], [title('-8%'), 1], [title('+3%'), 1]])
+    const later = book(memoryEvidenceStore(), { cited: b.items().map(toBriefSource) })
+    const [changed] = await later.add([story({ title: title('-30%'), url: 'https://a.com/1' })])
+    expect(changed!.reported).toBe(false)
+  })
+
   it('recognises the copies of a reported story in a later brief', async () => {
     const rewrite = story({ title: 'Nvidia gets approval to resume selling H20 chips to China', url: 'https://example.com/3' })
     const first = book()
@@ -137,6 +159,25 @@ describe('EvidenceBook', () => {
     const [item] = await b.add([story()])
     expect(item!.firstSeenAt).toBe(NOW.toISOString())
     expect(b.noveltyUnknown).toBe(true)
+  })
+
+  it('keeps the first text of a short headline whose number changed, rather than swapping it under the same id', async () => {
+    const b = book()
+    await b.add([story({ title: 'Shares fall 3%', url: 'https://a.com/1', excerpt: 'Three.' }), story({ title: 'Shares fall 9%', url: 'https://a.com/1', excerpt: 'Nine.' })])
+    expect(b.items().map(i => i.excerpt)).toEqual(['Three.'])
+  })
+
+  it('waits only so long for a store that never answers, and asks it once', async () => {
+    vi.useFakeTimers()
+    const touch = vi.fn(() => new Promise<never>(() => {}))
+    const b = book({ touch })
+    const pending = b.add([story()])
+    await vi.advanceTimersByTimeAsync(10_000)
+    await pending
+    expect(b.noveltyUnknown).toBe(true)
+    await b.add([story({ title: 'Amazon raises its 2027 capital spending plan again', url: 'https://a.com/9' })])
+    expect(touch).toHaveBeenCalledTimes(1)
+    vi.useRealTimers()
   })
 
   it('registers app data under a readable id without storing it', async () => {

@@ -1,5 +1,5 @@
 import type { LanguageModelV2, LanguageModelV2CallOptions, LanguageModelV2Content } from '@ai-sdk/provider'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_BRIEF_SETTINGS, type BriefContent } from '../../types/briefs'
 import type { RunnerEvent } from '../../server/llm/runner-client'
 import type { ApiClient } from '../../server/llm/http'
@@ -10,10 +10,12 @@ vi.mock('../../server/lib/prompts/store', () => ({ readPromptOverrides: async ()
 const runner = vi.hoisted(() => ({ startTurn: vi.fn(), resumeTurn: vi.fn(), cancelTurn: vi.fn() }))
 vi.mock('../../server/llm/runner-client', async original => ({ ...await original<object>(), ...runner }))
 
+const { AgentUnavailableError } = await import('../../server/llm/runner-client')
 const { analyse, renderDossier } = await import('../../server/lib/briefs/analyse')
 const EXCLUDED = ['value_stock', 'investment_research', 'investment_portfolio', 'investment_performance', 'portfolio_performance', 'holdings_context', 'planning_get']
 const { gather } = await import('../../server/lib/briefs/gather')
 const { produceBrief, runBrief, scorecardText } = await import('../../server/lib/briefs/run')
+const { whyNoAnalysis } = await import('../../server/lib/briefs/why-no-analysis')
 const { ANALYST_TOOLS, analystTools } = await import('../../server/llm/analyst-tools')
 const { TRADING_TOOLS } = await import('../../server/llm/tool-access')
 const { makeTools } = await import('../../server/llm/tools')
@@ -21,7 +23,7 @@ const { RunnerLanguageModel } = await import('../../server/llm/runner-model')
 import type { AnalystAgent } from '../../server/lib/briefs/analyse'
 import type { GatherSources } from '../../server/lib/briefs/gather'
 import type { ToolAccess } from '../../types/agent-config'
-import type { ToolSet } from 'ai'
+import { APICallError, RetryError, type ToolSet } from 'ai'
 import { MORNING, NOW, content, emptyHistory, investments, memoryEvidenceStore, netWorth, position, quietSources } from '../fixtures/briefs'
 
 const CLOSE = { ...MORNING, kind: 'market_close' as const, market: 'US' as const, localDate: '2026-12-18', trigger: null }
@@ -63,6 +65,10 @@ const tools = () => makeTools(client)
 beforeEach(() => {
   recordUsageSafely.mockReset()
   for (const f of Object.values(runner)) f.mockReset()
+})
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
 })
 
 describe('analyst tools', () => {
@@ -164,6 +170,25 @@ describe('analyst tools', () => {
       expect(out).toMatchObject({ error: expect.stringMatching(/US\.0700\.HK/) })
       expect(d.gaps.join()).not.toMatch(/lookup/)
     })
+    it('keeps nothing of a quote that answers for another security', async () => {
+      const d = await dossier()
+      const before = d.book.items().length
+      const set = analystTools({ ...tools(), market_snapshot: { ...tools().market_snapshot, execute: async () => ({ ...SNAPSHOT, code: 'US.AMAT' }) } } as ToolSet, d)
+      expect(await set.market_snapshot!.execute!({ code: 'US.AMD' }, { toolCallId: '1', messages: [] })).toMatchObject({ error: expect.any(String) })
+      expect(d.book.items()).toHaveLength(before)
+      expect([d.quotes.has('US.AMD'), d.mentions.has('US.AMD')]).toEqual([false, false])
+      expect(d.gaps).toEqual([expect.stringMatching(/US\.AMD.*another security/)])
+    })
+    it('gives no quote to call on for a future or a pair, whatever its prefix', async () => {
+      for (const code of ['US.GC=F', 'US.BTC-USD', '000300.SS']) {
+        const { d } = await snapshotFor(code)
+        expect([...d.quotes.keys()], code).toEqual(['HK.00700'])
+      }
+    })
+    it('learns the company name from a quote', async () => {
+      const { d } = await snapshotFor('US.AMD')
+      expect(d.names.get('US.AMD')).toBe('AMD')
+    })
     it('lets an index or a bare ticker be named, without a quote to call on', async () => {
       for (const [code, name] of [['^HSI', '^HSI'], ['SPY', 'US.SPY']] as const) {
         const { d } = await snapshotFor(code)
@@ -205,6 +230,23 @@ describe('analyst tools', () => {
       const r = await look('news_pulse', { ticker: [hit], macro: [], contextual: [], error: 'macro news search failed', failed: ['macro'] })
       expect(r.added).toBe(1)
       expect(r.d.gaps).toEqual([expect.stringMatching(/only partly/)])
+    })
+
+    it('tells a symbol that does not exist from a symbol search that failed', async () => {
+      const absent = await look('technical_analysis', { error: 'could not resolve symbol "US.AMD" (not_found)' })
+      expect([absent.out.nothing_found, absent.d.gaps]).toEqual([true, []])
+      const down = await look('technical_analysis', { error: 'could not resolve symbol "US.AMD" (error)' })
+      expect(down.d.gaps).toEqual([expect.stringMatching(/could not be read/)])
+    })
+
+    it('folds copies before it cuts the list, and says how many stories it left out', async () => {
+      const copies = Array.from({ length: 8 }, (_, i) => ({ ...hit, url: `https://copy${i}.com/x` }))
+      const other = { title: 'Nvidia signs a supply agreement with a car maker', url: 'https://b.com/1', content: 'N' }
+      const r = await look('search_web', { results: [...copies, other] }, { query: 'q' })
+      expect((r.out.results as Array<{ title: string }>).map(x => x.title)).toEqual([hit.title, other.title])
+      const topics = ['cotton harvest', 'steel tariffs', 'railway strike', 'solar subsidy', 'coffee blight', 'port closure', 'gold refinery', 'wheat embargo', 'pension reform', 'satellite launch']
+      const many = await look('search_web', { results: topics.map((t, i) => ({ title: `Report on the ${t} in region ${i}`, url: `https://c${i}.com/x`, content: t })) }, { query: 'q' })
+      expect(many.out).toMatchObject({ results: { length: 8 }, left_out: 2 })
     })
 
     it('treats "nothing there" as an answer, not a gap, and cites nothing from it', async () => {
@@ -295,6 +337,27 @@ describe('the size of the dossier', () => {
     expect(text).toContain('Story number 399')
     expect(text).toMatch(/\d+ less relevant items were left out/)
   })
+
+  it('keeps every open call and shortens their prose when there are very many', async () => {
+    const symbols = Array.from({ length: 120 }, (_, i) => `US.${String.fromCharCode(65 + i % 26)}${String.fromCharCode(65 + Math.floor(i / 26))}X`)
+    const d = await gather(MORNING, { ...deps({ investments: async () => investments(symbols.slice(0, 40).map(s => position(s))) }), now: NOW, history: emptyHistory({
+      openCalls: async () => symbols.map(symbol => ({ symbol, action: 'hold' as const, confidence: 60, reason: 'r'.repeat(600), invalidation: 'i'.repeat(300), priceAtCall: 1, currency: 'USD', createdAt: '2026-12-10T00:00:00Z' })),
+    }) })
+    const text = renderDossier(d)
+    expect(text.length).toBeLessThanOrEqual(120_000)
+    for (const s of symbols) expect(text).toContain(`- ${s} hold`)
+  })
+
+  it('still fits a short story after one that is too long', async () => {
+    const d = await dossier({ investments: async () => investments([position('US.NVDA')]) })
+    const filler = (n: number, chars: number, symbols: string[]) => d.book.add([{ kind: 'filing', title: `Filing ${n}`, url: `https://www.sec.gov/${n}`, excerpt: 'x'.repeat(chars), symbols }])
+    for (let i = 0; i < 18; i++) await filler(i, 6_000, ['US.NVDA'])
+    const room = 120_000 - renderDossier(d).length
+    expect(room).toBeLessThan(12_000)
+    for (let i = 20; i < 23; i++) await filler(i, 6_000, ['US.NVDA'])
+    await d.book.add([{ kind: 'news', title: 'A short story that would still fit', url: 'https://a.com/short', excerpt: 'Short.', symbols: [] }])
+    expect(renderDossier(d)).toContain('A short story that would still fit')
+  })
 })
 
 describe('analyse', () => {
@@ -302,12 +365,12 @@ describe('analyse', () => {
     const d = await gather(CLOSE, { ...deps({
       memories: async () => ['The mortgage is RM 654,321.'],
       netWorth: async () => netWorth([], { net_worth_total: 123_456, cash_total: 7_890 }),
-      investments: async () => investments([position('US.NVDA', { qty: 37, market_value: 4321, weight_pct: 42, day_change_pct: -3 })], { cash_by_currency: { USD: 5555 } }),
+      investments: async () => investments([position('US.NVDA', { qty: 37, market_value: 4321, weight_pct: 42, day_change_value: -133.639 })], { cash_by_currency: { USD: 5555 } }),
     }), now: NOW, history: emptyHistory({ openCalls: async () => [{ symbol: 'US.NVDA', action: 'hold', confidence: 60, reason: 'Pays for the RM 654,321 loan.', invalidation: 'I.', priceAtCall: 90, currency: 'USD', createdAt: '2026-12-10T00:00:00Z' }] }) })
     const model = scripted([say('n'), write(content())])
     await analyse(d, { resolve: agentWith(model).resolve, tools })
     const [digging, writing] = model.calls.map(c => JSON.stringify(c.prompt))
-    for (const secret of ['654,321', '123,456', '7,890', '4,321', '5,555', '8,000', '37 shares', '2,000', 'mortgage']) {
+    for (const secret of ['654,321', '123,456', '7,890', '4,321', '5,555', '17,284', '37 shares', '2,000', 'mortgage']) {
       expect(digging, secret).not.toContain(secret)
     }
     for (const part of ['42.0% of investments', '-3.00%', 'US.NVDA hold']) expect(digging).toContain(part)
@@ -365,6 +428,54 @@ describe('analyse', () => {
     const out = await analyse(await dossier(), { resolve: agentWith(model).resolve, tools })
     expect(out.headline).toBe('Repaired')
     expect(JSON.stringify(model.calls.at(-1)!.prompt)).toContain('news-invented is not a source id')
+  })
+
+  it('saves the sound items of an answer its schema refused', async () => {
+    const good = { symbol: 'US.NVDA', action: 'hold', confidence: 55, reason: 'Fine.', sourceIds: ['data-position-US.NVDA'], invalidation: 'A guide cut.' }
+    const mixed = say(JSON.stringify({ ...content(), calls: [good, { ...good, symbol: 'US.AMZN', action: 'short' }] }))
+    const model = scripted([say('n'), mixed, mixed])
+    const out = await analyse(await dossier(), { resolve: agentWith(model).resolve, tools })
+    expect(out.calls.map(c => [c.symbol, c.action])).toEqual([['US.NVDA', 'hold']])
+    expect(JSON.stringify(model.calls[2]!.prompt)).toContain('calls.1.action')
+  })
+
+  describe('with a deadline', () => {
+    /** A model whose every answer takes `minutes` on a clock nobody waits for. */
+    function slow(minutes: number, steps: Step[]) {
+      const start = Date.now()
+      let passed = 0
+      vi.spyOn(Date, 'now').mockImplementation(() => start + passed * 60_000)
+      const model = scripted(steps)
+      const answer = model.doGenerate.bind(model)
+      model.doGenerate = async (o) => { passed += minutes; return answer(o) }
+      return { model, start }
+    }
+    const bad = content({ developments: [
+      { title: 'Good', evidence: 'confirmed', sourceIds: ['data-position-US.NVDA'], meaning: 'M', counterpoint: 'C', symbols: ['US.NVDA'], isNew: true },
+      { title: 'Invented', evidence: 'confirmed', sourceIds: ['news-invented'], meaning: 'M', counterpoint: 'C', symbols: ['US.NVDA'], isNew: true },
+    ] })
+
+    it('skips the repair there is no time for, and keeps what was sound', async () => {
+      const d = await dossier()
+      const { model, start } = slow(2.5, [say('n'), write(bad), write(content())])
+      const out = await analyse(d, { resolve: agentWith(model).resolve, tools, deadline: start + 5.5 * 60_000 })
+      expect(model.calls).toHaveLength(2)
+      expect(out.developments.map(x => x.title)).toEqual(['Good'])
+    })
+
+    it('goes straight to writing when there is no time to investigate, and starts nothing when there is none at all', async () => {
+      const d = await dossier()
+      const { model, start } = slow(0, [write(content())])
+      expect((await analyse(d, { resolve: agentWith(model).resolve, tools, deadline: start + 2 * 60_000 })).gaps).toContainEqual(expect.stringMatching(/no time/i))
+      await expect(analyse(await dossier(), { resolve: agentWith(model).resolve, tools, deadline: start + 10_000 })).rejects.toThrow(/time/)
+      expect(model.calls).toHaveLength(1)
+    })
+  })
+
+  it('always tells the model where a warning about a manipulated source goes', async () => {
+    const model = scripted([say('n'), write(content())])
+    await analyse(await dossier(), { resolve: agentWith(model).resolve, tools })
+    for (const c of model.calls) expect(JSON.stringify(c.prompt)).toMatch(/one plain sentence in gaps/)
   })
 
   it('gives up after one repair', async () => {
@@ -426,13 +537,50 @@ describe('produceBrief', () => {
   })
 
   it('publishes a plain data brief when no model can answer, with no_view on every holding in the morning', async () => {
-    const r = await produceBrief(MORNING, { ...deps(), resolve: async () => { throw new Error('No agent is set up.') }, tools, now: NOW })
+    const r = await produceBrief(MORNING, { ...deps({ investments: async () => investments([position('US.NVDA', { day_change_pct: -10, last_price: 90 }), position('US.AMZN')]) }), resolve: async () => { throw new Error('No agent is set up.') }, tools, now: NOW })
     expect(r.analysisError).toMatch(/No agent/)
     expect(r.content.calls.map(c => [c.symbol, c.action])).toEqual([['US.NVDA', 'no_view'], ['US.AMZN', 'no_view']])
     expect(r.content.developments).toEqual([])
     expect(r.content.gaps).toContainEqual(expect.stringMatching(/analysis/i))
-    expect(`${r.content.headline} ${r.content.summary}`).toMatch(/1\.00%/)
+    expect(`${r.content.headline} ${r.content.summary}`).toMatch(/-5\.00%/)
     expect(r.content.gaps.join()).not.toMatch(/No agent/)
+  })
+
+  describe('says in plain words why there is no analysis', () => {
+    const failing = async (err: Error) => {
+      const { content: c } = await produceBrief(MORNING, { ...deps(), resolve: agentWith(scripted([err, err])).resolve, tools, now: NOW })
+      expect(c.gaps.at(-1)!.length).toBeLessThanOrEqual(240)
+      expect(c.summary).toContain(c.gaps.at(-1))
+      return c.gaps.at(-1)!
+    }
+    it('with the time a plan limit resets, where the owner is', async () => {
+      const why = await failing(new AgentUnavailableError('limit', 'Claude Code reached its plan limit; it resets at 2026-12-21T03:00:00.000Z.', '2026-12-21T03:00:00.000Z'))
+      expect(why).toBe('Claude Code reached its plan limit until 21 December, 11:00, so nothing was analysed.')
+    })
+    it('with what Codex says about its limit, and without its link', async () => {
+      expect(await failing(new AgentUnavailableError('limit', 'Codex reached its plan limit. You\'ve hit your usage limit. Visit https://chatgpt.com/x or try again at 3:45 PM.'))).toBe('Codex reached its plan limit (try again at 3:45 PM), so nothing was analysed.')
+      expect(await failing(new AgentUnavailableError('limit', 'Codex reached its plan limit. Rate limit.'))).toBe('Codex reached its plan limit, so nothing was analysed.')
+    })
+    it('when it is signed out or cannot be reached', async () => {
+      expect(await failing(new AgentUnavailableError('signed-out', 'Codex is signed out. Sign in again under Settings → models.'))).toMatch(/Codex is signed out.*Settings/)
+      const down = await failing(new AgentUnavailableError('unreachable', 'The agent runner is unreachable: ECONNREFUSED 10.0.0.1'))
+      expect(down).toMatch(/runner could not be reached/)
+      expect(down).not.toMatch(/ECONN/)
+    })
+    it('when a provider refuses the key or is out of credit', async () => {
+      const refused = (statusCode: number) => new APICallError({ message: 'secret detail', url: 'https://x', requestBodyValues: {}, statusCode, isRetryable: false })
+      expect(await failing(refused(401))).toMatch(/refused its key/)
+      expect(whyNoAnalysis(new RetryError({ message: 'x', reason: 'maxRetriesExceeded', errors: [refused(429)] }), 'UTC')).toMatch(/out of credit or over its limit/)
+    })
+  })
+
+  it('falls back to data at the deadline even when the model never answers', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => { const c = new AbortController(); setTimeout(() => c.abort(new Error('timed out')), ms); return c.signal })
+    const model = { ...scripted([]), doGenerate: () => new Promise<never>(() => {}) }
+    const pending = produceBrief(CLOSE, { ...deps(), resolve: agentWith(model).resolve, tools, now: NOW, deadline: Date.now() + 14 * 60_000 })
+    await vi.advanceTimersByTimeAsync(14 * 60_000)
+    expect((await pending).analysisError).toEqual(expect.any(String))
   })
 
   it('stops without publishing anything when its lease is gone', async () => {
@@ -501,6 +649,26 @@ describe('runBrief', () => {
     const held = setup({ answer: holding('hold') })
     await runBrief(row(), held.runDeps, held.ports)
     expect(held.recorded).toEqual([['b1', [expect.objectContaining({ action: 'hold', qty: null })]]])
+  })
+
+  it('does not wait on a benchmark that never answers', async () => {
+    vi.useFakeTimers()
+    const t = setup({ answer: holding('hold') })
+    const pending = runBrief(row({ kind: 'morning', market: null }), t.runDeps, { ...t.ports, quote: () => new Promise(() => {}) })
+    await vi.advanceTimersByTimeAsync(15_000)
+    await pending
+    expect(t.recorded).toEqual([['b1', [expect.objectContaining({ priceAtCall: 100, benchmarkAtCall: null })]]])
+  })
+
+  it('gives the analysis a deadline that leaves a minute to publish', async () => {
+    const t = setup()
+    const start = Date.now()
+    vi.spyOn(Date, 'now').mockReturnValue(start)
+    const seen: number[] = []
+    const timeout = AbortSignal.timeout.bind(AbortSignal)
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => { seen.push(ms); return timeout(ms) })
+    await runBrief(row(), t.runDeps, t.ports)
+    expect(Math.max(...seen)).toBeLessThanOrEqual(14 * 60_000 - 10_000)
   })
 
   it('never records no_view', async () => {
