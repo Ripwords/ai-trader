@@ -30,7 +30,7 @@ beforeEach(async () => {
   vi.setSystemTime(new Date('2026-03-09T13:50Z'))
   snapshots.mockReturnValue([])
   settings.mockResolvedValue(DEFAULT_BRIEF_SETTINGS)
-  portfolio.mockResolvedValue({ status: 'ok', positions: [{ symbol: 'US.X', qty: 1 }, { symbol: 'HK.Y', qty: 0 }] })
+  portfolio.mockResolvedValue({ status: 'ok', unread_accounts: [], positions: [{ symbol: 'US.X', qty: 1 }, { symbol: 'HK.Y', qty: 0 }] })
   store.claimBrief.mockResolvedValue(brief)
   store.renewBriefLease.mockResolvedValue(true)
 })
@@ -48,31 +48,83 @@ it('plans the held market, renews until the runner skips a holiday and clears it
   expect(vi.getTimerCount()).toBe(0)
 })
 
-it('uses the latest snapshot under 36 hours old even when a live read is cached', async () => {
+const snapshot = {
+  capturedAt: new Date('2026-02-01'),
+  positions: [{ symbol: 'HK.Y', qty: 1 }, { symbol: 'US.X', qty: 0 }],
+}
+
+it('prefers cached live holdings even with a recent snapshot', async () => {
+  snapshots.mockReturnValue([{ ...snapshot, capturedAt: new Date() }])
   await runBriefTick(vi.fn())
-  snapshots.mockReturnValue([{
-    capturedAt: new Date(Date.now() - 36 * 3_600_000 + 1),
-    positions: [{ symbol: 'HK.Y', qty: 1 }, { symbol: 'US.X', qty: 0 }],
-  }])
   await runBriefTick(vi.fn())
-  expect(snapshots).toHaveBeenCalledWith('investment_snapshots')
   expect(portfolio).toHaveBeenCalledOnce()
-  const plan = store.planBriefs.mock.calls[1]?.[0]
-  expect(plan.due).toEqual([expect.objectContaining({ market: 'HK', kind: 'market_close' })])
+  expect(store.planBriefs.mock.calls[1]?.[0].due).toEqual([expect.objectContaining({ market: 'US' })])
+})
+
+it('combines partially read accounts with the latest snapshot regardless of age', async () => {
+  snapshots.mockReturnValue([snapshot])
+  portfolio.mockResolvedValue({ status: 'ok', unread_accounts: ['other'], positions: [{ symbol: 'US.X', qty: 2 }] })
+  await runBriefTick(vi.fn())
+  expect(store.planBriefs.mock.calls[0]?.[0].due.map((s: { market: string }) => s.market).sort()).toEqual(['HK', 'US'])
+})
+
+it('uses the latest snapshot when the broker returns unavailable', async () => {
+  snapshots.mockReturnValue([snapshot])
+  portfolio.mockResolvedValue({ status: 'unavailable' })
+  await runBriefTick(vi.fn())
+  expect(store.planBriefs.mock.calls[0]?.[0].due).toEqual([expect.objectContaining({ market: 'HK' })])
 })
 
 it.each([false, true])('reads live at most twice in 60 ticks with a stale snapshot (failure %s)', async (failure) => {
-  snapshots.mockReturnValue([{ capturedAt: new Date(Date.now() - 36 * 3_600_000), positions: [] }])
+  snapshots.mockReturnValue([snapshot])
   if (failure) portfolio.mockRejectedValue(new Error('offline'))
   store.claimBrief.mockResolvedValue(null)
   for (let minute = 0; minute < 60; minute++) {
-    const tick = runBriefTick(vi.fn())
-    if (failure) await expect(tick).rejects.toThrow('offline')
-    else await tick
+    await runBriefTick(vi.fn())
     expect(portfolio).toHaveBeenCalledTimes(minute < 30 ? 1 : 2)
     await vi.advanceTimersByTimeAsync(60_000)
   }
+  expect(store.planBriefs.mock.calls[0]?.[0].due).toEqual([expect.objectContaining({ market: failure ? 'HK' : 'US' })])
   expect(store.claimBrief).toHaveBeenCalledTimes(60)
+})
+
+it('still runs queued work and reports the live failure when no snapshot exists', async () => {
+  portfolio.mockRejectedValue(new Error('offline'))
+  const run = vi.fn()
+  await expect(runBriefTick(run)).rejects.toThrow('offline')
+  expect(run).toHaveBeenCalledOnce()
+})
+
+it.each(['finish', 'skip'])('ignores an in-flight renewal after %s commits', async (method) => {
+  let renew!: (ok: boolean) => void
+  store.renewBriefLease.mockReturnValue(new Promise<boolean>(resolve => { renew = resolve }))
+  store.finishBrief.mockResolvedValue(true)
+  store.skipBrief.mockResolvedValue(true)
+  await runBriefTick(async (_, deps) => {
+    await vi.advanceTimersByTimeAsync(store.LEASE_MS / 3)
+    if (method === 'finish') {
+      await deps.finish({ content: { headline: 'test', summary: 'test', developments: [], calls: [], watch: [], gaps: [] }, sources: [] }, vi.fn())
+    } else {
+      await deps.skip('holiday')
+    }
+    renew(false)
+    await vi.advanceTimersByTimeAsync(store.LEASE_MS)
+    expect(deps.signal.aborted).toBe(false)
+  })
+  expect(store.failBrief).not.toHaveBeenCalled()
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it('waits for the skip result when a renewal sees the committed row first', async () => {
+  store.renewBriefLease.mockResolvedValue(false)
+  store.skipBrief.mockImplementation(async () => {
+    await vi.advanceTimersByTimeAsync(store.LEASE_MS / 3)
+    return true
+  })
+  await runBriefTick(async (_, deps) => {
+    expect(await deps.skip('holiday')).toBe(true)
+    expect(deps.signal.aborted).toBe(false)
+  })
 })
 
 it('aborts at the deadline and waits for cleanup before releasing the slot', async () => {
