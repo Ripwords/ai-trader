@@ -1,7 +1,7 @@
 /** What the Briefs page reads, and its one write: asking for a morning brief now. */
 import { and, count, desc, eq, gt, inArray, isNull, lte, min, ne, or, sql } from 'drizzle-orm'
 import { getDb } from '../../../db/client'
-import { adviceCalls, adviceGrades, briefs, orderProposals } from '../../../db/schema'
+import { adviceCalls, adviceGrades, agentRuns, briefResearch, briefs, orderProposals } from '../../../db/schema'
 import {
   CALL_HORIZONS, type BriefContent, type BriefKind, type BriefSource, type BriefStatus, type CallHorizon, type CallOutcome, type Market, type OwnerResponse,
 } from '../../../types/briefs'
@@ -17,6 +17,7 @@ export interface BriefListItem {
   market: Market | null
   localDate: string
   status: BriefStatus
+  checking?: { total: number, done: number } | null
   dueAt: string
   finishedAt: string | null
   error: string | null
@@ -38,7 +39,13 @@ export interface BriefPage {
   failedMorning: BriefListItem | null
 }
 
+const checking = sql<{ total: number, done: number } | null>`case when ${briefs.status} = 'checking' then (
+  select json_build_object('total', count(*), 'done', count(*) filter (where r.error is not null or a.status <> 'running'))
+  from ${briefResearch} r left join ${agentRuns} a on r.run_id = a.id where r.brief_id = ${briefs}.id
+) end`
+
 const listed = {
+  checking,
   id: briefs.id, kind: briefs.kind, market: briefs.market, localDate: briefs.localDate, status: briefs.status,
   dueAt: briefs.dueAt, finishedAt: briefs.finishedAt, error: briefs.error,
   headline: sql<string | null>`${briefs.content}->>'headline'`,
@@ -97,6 +104,7 @@ export interface BriefDetail {
   market: Market | null
   localDate: string
   status: BriefStatus
+  checking?: { total: number, done: number } | null
   dueAt: string
   startedAt: string | null
   finishedAt: string | null
@@ -131,7 +139,11 @@ function withoutCalls({ calls: _calls, ...content }: BriefContent): BriefDetail[
 
 export async function getBriefDetail(id: string, now = new Date()): Promise<BriefDetail | null> {
   const db = getDb()
-  const [brief] = await db.select().from(briefs).where(eq(briefs.id, id)).limit(1)
+  const [brief] = await db.select({
+    id: briefs.id, kind: briefs.kind, market: briefs.market, localDate: briefs.localDate, status: briefs.status,
+    dueAt: briefs.dueAt, startedAt: briefs.startedAt, finishedAt: briefs.finishedAt, error: briefs.error,
+    content: briefs.content, sources: briefs.sources, trigger: briefs.trigger, checking,
+  }).from(briefs).where(eq(briefs.id, id)).limit(1)
   if (!brief) return null
   const calls = brief.content?.calls ?? []
   const symbols = [...new Set(calls.map(c => c.symbol))]
@@ -149,11 +161,12 @@ export async function getBriefDetail(id: string, now = new Date()): Promise<Brie
     : []
 
   return {
+    checking: brief.checking,
     id: brief.id, kind: brief.kind, market: brief.market, localDate: brief.localDate, status: brief.status, error: brief.error,
     dueAt: brief.dueAt.toISOString(),
     startedAt: brief.startedAt?.toISOString() ?? null,
     finishedAt: brief.finishedAt?.toISOString() ?? null,
-    trigger: describeTrigger(brief.trigger),
+    trigger: brief.status === 'checking' ? null : describeTrigger(brief.trigger),
     content: brief.content && withoutCalls(brief.content),
     sources: brief.sources,
     calls: matched.map(({ call, row }) => ({

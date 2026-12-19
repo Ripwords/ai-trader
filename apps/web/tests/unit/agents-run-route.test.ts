@@ -9,6 +9,11 @@ const selectLimit = vi.fn()
 
 vi.mock('../../db/client', () => ({
   getDb: () => ({
+    transaction: (fn: (tx: object) => unknown) => fn({
+      execute: async () => [],
+      select: () => ({ from: () => ({ where: () => ({ limit: selectLimit }) }) }),
+      insert: () => ({ values: insertValues }),
+    }),
     insert: () => ({ values: insertValues }),
     update: () => ({ set: updateSet }),
     select: () => ({ from: () => ({ where: () => ({ limit: selectLimit }) }) }),
@@ -26,6 +31,8 @@ vi.mock('../../server/lib/agents/start-run', async (orig) => {
     },
   }
 })
+
+vi.mock('../../server/lib/agents/owner-context', () => ({ buildOwnerContext: async () => null }))
 
 vi.mock('../../server/db/repo', () => ({
   getOwnerId: vi.fn().mockResolvedValue('owner-id'),
@@ -66,7 +73,7 @@ beforeEach(async () => {
     { id: 'run-1', symbol: 'NVDA', tradeDate: '2026-05-10' },
   ])
   updateSet.mockReturnValue({ where: updateWhere })
-  updateWhere.mockResolvedValue(undefined)
+  updateWhere.mockReturnValue({ returning: async () => [] })
   selectLimit.mockResolvedValue([])
 
   process.env.NUXT_API_BASE_URL = 'http://api:8000'
@@ -118,7 +125,7 @@ describe('POST /api/research/agents-run', () => {
   })
 
   it('returns 409 when a run is already in-flight for the same (user, symbol)', async () => {
-    selectLimit.mockResolvedValueOnce([{ id: 'inflight-run-7' }])
+    selectLimit.mockResolvedValueOnce([{ id: 'inflight-run-7', symbol: 'NVDA', userId: 'owner-id' }])
     const event = makeEvent({ symbol: 'NVDA' })
     await expect(handler(event)).rejects.toMatchObject({
       statusCode: 409,
@@ -157,11 +164,10 @@ describe('POST /api/research/agents-run', () => {
     })
   })
 
-  it('forwards a chat origin to the drain and treats anything else as a research-page run', async () => {
-    drainSpy.mockClear()
+  it('stores a chat origin on the run and treats anything else as a research-page run', async () => {
     await handler(makeEvent({ symbol: 'NVDA', origin: 'chat' }))
     await handler(makeEvent({ symbol: 'NVDA', origin: 'bogus' }))
     await handler(makeEvent({ symbol: 'NVDA' }))
-    expect(drainSpy.mock.calls.map(c => c[3])).toEqual([{ origin: 'chat' }, { origin: 'research' }, { origin: 'research' }])
+    expect(insertValues.mock.calls.map(c => c[0].origin)).toEqual(['chat', 'research', 'research'])
   })
 })

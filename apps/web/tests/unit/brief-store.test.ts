@@ -12,7 +12,7 @@ const now = new Date('2026-03-09T13:50Z')
 const brief: ClaimedBrief = {
   id: 'brief', kind: 'market_open', slotKey: 'market_open:US:2026-03-09', localDate: '2026-03-09', market: 'US',
   dueAt: now, createdAt: now, startedAt: now, finishedAt: null, leaseUntil: new Date(+now + 300_000),
-  status: 'running', attempts: 1, claimGeneration: 1, content: null, sources: [], trigger: null, error: null,
+  status: 'running', attempts: 1, claimGeneration: 1, draft: null, publishAt: null, publishBy: null, content: null, sources: [], trigger: null, error: null,
 }
 const hold = { symbol: 'US.X', action: 'hold' as const, confidence: 60, reason: 'growth', invalidation: 'loss' }
 

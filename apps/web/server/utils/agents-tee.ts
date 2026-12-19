@@ -9,9 +9,6 @@ import { liveDebateDeps, proposeFromDecision, type DebateDecision } from '../lib
 
 const QUEUE_CAP = 100
 
-/** Who started the run. The chat waits on its own debates and pushes when the reply finishes, so those runs don't announce themselves. */
-export type RunOrigin = 'chat' | 'research'
-
 /** Events that change agent_runs.status or its terminal payload. Dropping
  *  one leaves the run "running" forever, which 409s every later run on the
  *  same symbol, so they bypass the queue cap. */
@@ -55,12 +52,9 @@ export class AgentRunTee {
   private errorMessage: string | null = null
   private ended = false
 
-  private origin: RunOrigin
-
   /** `startSeq` continues a resumed run's timeline after its existing rows. */
-  constructor(public runId: string, public userId: string, opts: { startSeq?: number; origin?: RunOrigin } = {}) {
+  constructor(public runId: string, public userId: string, opts: { startSeq?: number } = {}) {
     this.seq = opts.startSeq ?? 0
-    this.origin = opts.origin ?? 'research'
   }
 
   push(ev: AgentEvent) {
@@ -106,10 +100,10 @@ export class AgentRunTee {
         .update(agentRuns)
         .set({ status, finishedAt: new Date(), error: msg })
         .where(and(eq(agentRuns.id, this.runId), eq(agentRuns.status, 'running')))
-        .returning({ symbol: agentRuns.symbol })
+        .returning({ symbol: agentRuns.symbol, origin: agentRuns.origin })
       // Only the writer that flipped the status notifies, so a run is
       // announced once even when end() and run-end race.
-      if (finished[0] && this.origin === 'research') await this.enqueueFinished(finished[0].symbol, status, msg)
+      if (finished[0]?.origin === 'research') await this.enqueueFinished(finished[0].symbol, status, msg)
     }
     finally {
       notifyRun(this.runId, { final: true })
@@ -149,7 +143,7 @@ export class AgentRunTee {
             seq: s,
             kind: ev.type,
             node: 'node' in ev ? (ev.node ?? null) : null,
-            payload: ev as unknown as Record<string, unknown>,
+            payload: ev,
           })
         } catch (e: unknown) {
           console.error('[agents-tee] message write failed', (e as Error)?.message)
@@ -174,7 +168,7 @@ export class AgentRunTee {
                 rationale: ev.rationale,
               }).returning({ id: agentDecisions.id })
               const decisionId = stored[0]?.id
-              if (decisionId) {
+              if (decisionId && run.origin !== 'brief') {
                 proposeOrder({ decisionId, symbol: run.symbol, rating: ev.rating, confidence: ev.confidence, rationale: ev.rationale })
               }
             }

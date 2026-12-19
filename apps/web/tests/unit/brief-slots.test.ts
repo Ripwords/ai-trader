@@ -76,3 +76,16 @@ describe('planSlots', () => {
     expect(planSlots(new Date(), 'UTC', { ...settings, enabled: false }, ['US'])).toEqual({ due: [], expired: [] })
   })
 })
+
+it.each([
+  ['UTC', '00:15', '2026-03-08T00:15Z'],
+  ['America/New_York', '02:30', '2026-03-08T07:00Z'],
+  ['America/New_York', '01:30', '2026-11-01T05:30Z'],
+])('writes 45 real minutes early for %s at %s and expires from delivery', (zone, morningTime, iso) => {
+  const dueAt = new Date(iso)
+  const plan = (minutes: number) => planSlots(new Date(+dueAt + minutes * 60000), zone, { ...settings, morningTime }, [])
+  expect(plan(-46).due).toEqual([])
+  expect(plan(-45).due).toMatchObject([{ dueAt, localDate: iso.slice(0, 10) }])
+  expect(plan(239).due).toMatchObject([{ dueAt }])
+  expect(plan(240).expired).toMatchObject([{ dueAt }])
+})

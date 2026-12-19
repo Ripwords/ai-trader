@@ -1,10 +1,10 @@
-import { and, eq, lt } from 'drizzle-orm'
+import { and, eq, lt, sql } from 'drizzle-orm'
 import { createError } from 'h3'
 import { getDb } from '../../../db/client'
 import { agentRuns, RUNNING_PER_SYMBOL_UQ } from '../../../db/schema'
 import { getOwnerId } from '../../db/repo'
 import { resolveSymbol } from '../../lib/yahoo'
-import { AgentRunTee, type RunOrigin } from '../../utils/agents-tee'
+import { AgentRunTee } from '../../utils/agents-tee'
 import { buildOwnerContext } from './owner-context'
 import { splitNdjson } from '../../utils/ndjson'
 
@@ -21,6 +21,16 @@ export interface AgentsRunBody {
   origin?: string
 }
 
+type Transaction = Parameters<Parameters<ReturnType<typeof getDb>['transaction']>[0]>[0]
+type Reserve = (tx: Transaction, runId: string) => Promise<void>
+
+/** The API runs one debate at a time and queues the rest. A brief has a deadline, so it starts only when nothing is ahead of it. */
+async function requireIdle(tx: Transaction, userId: string, symbol: string) {
+  const [active] = await tx.select({ id: agentRuns.id, userId: agentRuns.userId, symbol: agentRuns.symbol })
+    .from(agentRuns).where(eq(agentRuns.status, 'running')).limit(1)
+  if (active) throw alreadyRunning(active.userId === userId && active.symbol === symbol ? active.id : null)
+}
+
 export interface StartedRun {
   run: typeof agentRuns.$inferSelect
   userId: string
@@ -32,7 +42,7 @@ export interface StartedRun {
  * FastAPI NDJSON stream. Throws createError on every failure path
  * (400/409/422/502/503).
  */
-export async function startAgentRun(body: AgentsRunBody): Promise<StartedRun> {
+export async function startAgentRun(body: AgentsRunBody, reserve?: Reserve): Promise<StartedRun> {
   const userId = await getOwnerId()
   if (!body?.symbol) throw createError({ statusCode: 400, statusMessage: 'symbol required' })
 
@@ -55,14 +65,13 @@ export async function startAgentRun(body: AgentsRunBody): Promise<StartedRun> {
 
   const inflight = await runningRunId(userId, symbol)
   if (inflight) throw alreadyRunning(inflight)
+  if (reserve && symbol !== body.symbol) throw createError({ statusCode: 422, statusMessage: 'listing mismatch' })
   const ownerContext = await buildOwnerContext(symbol, userId)
-  const inserted = await db
-    .insert(agentRuns)
-    .values({
-      userId,
-      symbol,
-      tradeDate,
-      status: 'running',
+  const run = await db.transaction(async tx => {
+    if (reserve) await requireIdle(tx, userId, symbol)
+    const [inserted] = await tx.insert(agentRuns).values({
+      userId, symbol, tradeDate, status: 'running',
+      origin: reserve ? 'brief' : body.origin === 'chat' ? 'chat' : 'research',
       config: {
         company_name: companyName,
         max_debate_rounds: body.max_debate_rounds ?? 1,
@@ -74,14 +83,14 @@ export async function startAgentRun(body: AgentsRunBody): Promise<StartedRun> {
         // Kept so a resumed run decides for the same owner it started with.
         owner_context: ownerContext,
       },
-    })
-    .returning()
-    .catch(async (e: unknown) => {
-      // The pre-check races a concurrent start; the partial unique index decides.
-      if (!isRunningPerSymbolViolation(e)) throw e
-      throw alreadyRunning(await runningRunId(userId, symbol))
-    })
-  const run = inserted[0]!
+    }).returning()
+    if (!inserted) throw new Error('failed to insert run')
+    await reserve?.(tx, inserted.id)
+    return inserted
+  }).catch(async (e: unknown) => {
+    if (!isRunningPerSymbolViolation(e)) throw e
+    throw alreadyRunning(await runningRunId(userId, symbol))
+  })
 
   const apiBase = process.env.NUXT_API_BASE_URL ?? 'http://api:8000'
   const internalBearer = process.env.INTERNAL_BEARER ?? process.env.NUXT_INTERNAL_BEARER ?? ''
@@ -139,7 +148,7 @@ async function runningRunId(userId: string, symbol: string): Promise<string | nu
 function alreadyRunning(runId: string | null) {
   return createError({
     statusCode: 409,
-    statusMessage: 'a run is already in progress for this symbol',
+    statusMessage: runId ? 'a run is already in progress for this symbol' : 'another debate is in progress',
     data: { run_id: runId },
   })
 }
@@ -180,10 +189,10 @@ export async function drainIntoTee(
   upstream: Response,
   runId: string,
   userId: string,
-  opts: { idleTimeoutMs?: number; startSeq?: number; origin?: RunOrigin } = {},
+  opts: { idleTimeoutMs?: number; startSeq?: number } = {},
 ): Promise<void> {
   const idleTimeoutMs = opts.idleTimeoutMs ?? UPSTREAM_IDLE_TIMEOUT_MS
-  const tee = new AgentRunTee(runId, userId, { startSeq: opts.startSeq, origin: opts.origin })
+  const tee = new AgentRunTee(runId, userId, { startSeq: opts.startSeq })
   const reader = upstream.body!.getReader()
   const decoder = new TextDecoder()
   let buf = ''

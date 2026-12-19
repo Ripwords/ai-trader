@@ -56,6 +56,7 @@ describe('startAgentRun', () => {
     const { buildOwnerContext } = await import('../../server/lib/agents/owner-context')
     expect(buildOwnerContext).toHaveBeenCalledWith('US.NVDA', 'user-1')
     const row = fake.inserts.find(i => i.table === 'agent_runs')
+    expect(row?.values.origin).toBe('chat')
     expect((row?.values.config as { owner_context: unknown }).owner_context).toEqual(OWNER)
   })
 
@@ -74,4 +75,21 @@ describe('startAgentRun', () => {
     })
     expect(fetch).not.toHaveBeenCalled()
   })
+})
+
+it('starts no debate for a brief behind another one, and does not offer the wrong run to attach to', async () => {
+  let checks = 0
+  fake = createFakeDb(table => table === 'agent_runs' && checks++ > 0 ? [{ id: 'other', symbol: 'US.AAPL', userId: 'user-1' }] : [])
+  vi.stubGlobal('fetch', vi.fn())
+  await expect(startAgentRun({ symbol: 'US.NVDA' }, vi.fn())).rejects.toMatchObject({ statusCode: 409, data: { run_id: null } })
+  expect(fetch).not.toHaveBeenCalled()
+})
+
+it('links the run inside its insert transaction before opening the stream', async () => {
+  const reserve = vi.fn(async () => { throw new Error('lost reservation') })
+  vi.stubGlobal('fetch', vi.fn())
+  await expect(startAgentRun({ symbol: 'US.NVDA' }, reserve)).rejects.toThrow('lost reservation')
+  expect(reserve).toHaveBeenCalledWith(expect.anything(), 'run-new')
+  expect(fake.inserts[0]?.values.origin).toBe('brief')
+  expect(fetch).not.toHaveBeenCalled()
 })
