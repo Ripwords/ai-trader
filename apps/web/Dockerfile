@@ -9,7 +9,8 @@ WORKDIR /app
 RUN corepack enable && corepack prepare pnpm@9 --activate
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
-RUN pnpm build
+# The build needs slightly more than Node's default 2 GB heap.
+RUN NODE_OPTIONS=--max-old-space-size=3072 pnpm build
 
 FROM node:22.23.4-alpine AS migrate
 WORKDIR /app
