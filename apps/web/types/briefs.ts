@@ -79,7 +79,7 @@ export const briefContentSchema = z.object({
     sourceIds: z.array(z.string()),
     /** The observable fact that would make the call wrong. */
     invalidation: z.string().min(1).max(300),
-  })).max(10),
+  })).max(60),
   watch: z.array(z.string().max(240)).max(6),
   /** What could not be read, so silence is never mistaken for "nothing happened". */
   gaps: z.array(z.string().max(240)),
