@@ -120,6 +120,7 @@ def test_get_snapshot_returns_typed_snapshot(code, raw, expected):
                     "change_rate": 0.0372,
                     "volume": 12_345_678,
                     "turnover": 1_500_000_000.0,
+                    "lot_size": 200,
                     **({"update_time": raw} if raw is not None else {}),
                 }
             ]
@@ -129,6 +130,8 @@ def test_get_snapshot_returns_typed_snapshot(code, raw, expected):
     snap = a.get_snapshot(code)
     assert isinstance(snap, Snapshot)
     assert snap.last_price == 125.5
+    assert snap.lot_size == 200
+    assert (snap.quote_time.isoformat() if snap.quote_time else None) == expected
     assert (snap.update_time.isoformat() if snap.update_time else None) == expected
 
 
@@ -143,3 +146,23 @@ def test_get_order_book_subscribes_and_normalizes_levels():
     assert book.bids[0].price == 125.40
     assert book.bids[0].order_count == 2
     assert book.asks[0].details == {"broker": "ask"}
+
+
+def test_order_limits_are_cash_only_and_exclude_short_sales():
+    class TradeContext:
+        def acctradinginfo_query(self, **kwargs):
+            assert kwargs == dict(order_type="NORMAL", code="US.X", price=10, acc_id=42, trd_env="REAL")
+            return 0, _df_from_rows([{
+                "max_cash_buy": 17, "max_cash_and_margin_buy": 100,
+                "max_position_sell": 0, "max_sell_short": 25,
+            }])
+
+        def close(self):
+            self.closed = True
+
+    ctx = TradeContext()
+    adapter = OpendAdapter(host="ignored", port=0, _trade_ctx_factory=lambda: ctx)
+    limits = adapter.order_limits(code="US.X", price=10, acc_id="42", trd_env="REAL")
+    assert limits.max_cash_buy == 17
+    assert limits.max_position_sell == 0
+    assert ctx.closed

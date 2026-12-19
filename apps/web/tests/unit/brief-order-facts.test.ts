@@ -1,0 +1,69 @@
+import { expect, it, vi } from 'vitest'
+import { createFakeDb } from './support/fake-db'
+import { decideOrders, loadOrderFacts } from '../../server/lib/briefs/orders'
+
+const api = vi.hoisted(() => ({ getSnapshot: vi.fn(), get: vi.fn(), getPortfolio: vi.fn() }))
+const pending = { symbol: 'US.P', side: 'SELL', accId: '42', trdEnv: 'REAL', qty: 1, price: '10' }
+const working = { code: 'US.W', side: 'SELL', acc_id: '42', trd_env: 'REAL', qty: 6, dealt_qty: 2, price: 5 }
+vi.mock('../../db/client', () => ({
+  getDb: () => createFakeDb(table => table === 'order_proposals'
+    ? [pending, { ...pending, symbol: 'US.A', side: 'BUY' }]
+    : []).db,
+}))
+vi.mock('../../server/llm/http', () => ({ getApiClient: () => api }))
+vi.mock('../../server/db/repo', () => ({ getOwnerId: async () => 'owner' }))
+vi.mock('../../server/lib/trading-settings', () => ({ getTradingSettings: async () => ({ accId: '42', trdEnv: 'REAL' }) }))
+vi.mock('../../server/lib/open-orders', () => ({
+  loadOpenOrders: async () => ({
+    accounts: [{ acc_id: '42', trd_env: 'REAL' }], failures: [],
+    orders: [working, { ...working, code: 'US.B', side: 'BUY' }],
+  }),
+}))
+vi.mock('../../server/lib/planning-settings', () => ({
+  getPlanningSettings: async () => ({
+    monthly_contribution: 500, locked_symbols: [], target_model: [{ key: 'bond', target_pct: 0 }],
+  }),
+}))
+vi.mock('../../server/lib/portfolio-cache', () => ({
+  getFullPortfolioCached: async () => ({
+    positions: [{ symbol: 'X', market_price: 9999, asset_class: 'EQUITY', market_value: 100 }],
+    moomoo_live_cash: { MYR: 20000 }, net_worth_total: 20000, net_worth_currency: 'USD',
+  }),
+}))
+vi.mock('../../server/lib/yahoo', () => ({
+  toYahooSymbol: (symbol: string) => symbol.slice(3), getFxRate: async () => 1,
+}))
+
+it('checks both sides, prices the plan from the broker and subtracts pending and unfilled buys', async () => {
+  const now = new Date('2026-03-09T16:30Z')
+  api.getSnapshot.mockImplementation(async ({ code }: { code: string }) => {
+    if (code === 'US.BAD') throw { status: 503 }
+    return { code, lastPrice: 10, quoteTime: now.toISOString(), lotSize: 1 }
+  })
+  api.get.mockResolvedValue({ max_cash_buy: 10, max_position_sell: 3 })
+  api.getPortfolio.mockResolvedValue({ positions: [{ code: 'US.S', qty: 9 }] })
+  const calls = ['P', 'W', 'BAD', 'X', 'S'].map(id => ({
+    id, symbol: 'US.' + id, action: id === 'S' ? 'sell' as const : 'buy' as const, reason: 'change', confidence: 80,
+  }))
+  const facts = await loadOrderFacts(calls, now)
+  expect(api.getSnapshot).toHaveBeenCalledTimes(3)
+  expect(api.get).toHaveBeenCalledWith('/quote/order-limits', { code: 'US.X', price: 10, acc_id: '42', trd_env: 'REAL' })
+  expect(facts).toMatchObject([
+    { pending: true }, { working: true }, { retry: true },
+    { price: 10, planned: 50, cash: 100, reserved: 30 }, { held: 9, sellable: 3 },
+  ])
+  expect(decideOrders(facts, now)).toMatchObject({
+    debate: { symbol: 'US.X' }, proposals: [{ input: { symbol: 'US.S', qty: 3 } }],
+  })
+})
+
+it('uses only native cash for missing broker limits and respects an explicit zero', async () => {
+  const now = new Date('2026-03-09T16:30Z')
+  api.getSnapshot.mockImplementation(async ({ code }: { code: string }) => ({ code, lastPrice: 10, quoteTime: now.toISOString() }))
+  api.get.mockResolvedValueOnce({ max_cash_buy: null }).mockResolvedValueOnce({ max_cash_buy: 0 })
+  api.getPortfolio.mockResolvedValue({ positions: [], cash_by_currency: { MYR: 20000, USD: 55 } })
+  const facts = await loadOrderFacts(['X', 'Y'].map(id => ({
+    id, symbol: 'US.' + id, action: 'buy' as const, reason: 'change', confidence: 80,
+  })), now)
+  expect(facts).toMatchObject([{ cash: 55 }, { cash: 0 }])
+})
