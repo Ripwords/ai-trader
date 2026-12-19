@@ -150,15 +150,22 @@ export async function runBrief(brief: ClaimedBrief, deps: RunBriefDeps, given?: 
 
 interface Tally { total: number; right: number; wrong: number; flat: number; ratePct: number | null }
 
-/** The scorecard as the analyst reads it. Null before any call has a final verdict. */
-export function scorecardText(card: Tally & { byAction: Partial<Record<CallAction, Tally>> }): string | null {
-  if (card.total === 0) return null
+/**
+ * The scorecard as the analyst reads it. The totals cover calls that took a
+ * side; a hold is right much of the time by doing nothing, so it is apart.
+ * Null only when no call has reached its verdict date.
+ */
+export function scorecardText(card: Tally & { byAction: Partial<Record<CallAction, Tally>>; ungraded?: number }): string | null {
   const line = (label: string, t: Tally) => `${label}: ${t.right} right, ${t.wrong} wrong, ${t.flat} flat${t.ratePct === null ? '' : ` (${t.ratePct.toFixed(0)}% right)`}`
-  return [
-    line(`${card.total} finished calls`, card),
-    ...(card.ratePct === null ? ['Too few to judge a hit rate.'] : []),
-    ...Object.entries(card.byAction).map(([action, t]) => line(action, t)),
-  ].join('. ')
+  const { hold, ...sides } = card.byAction
+  const lines = [
+    ...(card.total > 0 ? [line(`${card.total} finished directional calls (buy, add, trim, sell)`, card)] : []),
+    ...(card.total > 0 && card.ratePct === null ? ['Too few to judge a hit rate'] : []),
+    ...Object.entries(sides).filter(([, t]) => t.total > 0).map(([action, t]) => line(action, t)),
+    ...(hold && hold.total > 0 ? [line(`${hold.total} finished hold calls, counted apart`, hold)] : []),
+    ...(card.ungraded ? [`${card.ungraded} call${card.ungraded === 1 ? '' : 's'} overdue for a verdict and not graded`] : []),
+  ]
+  return lines.length ? `${lines.join('.\n')}.` : null
 }
 
 const RECENT_BRIEFS_READ = 20
@@ -188,7 +195,7 @@ async function livePorts(): Promise<RunPorts> {
   }
 }
 
-async function liveEvidenceStore(): Promise<EvidenceStore> {
+export async function liveEvidenceStore(): Promise<EvidenceStore> {
   const [{ getDb }, { evidence }] = await Promise.all([import('../../../db/client'), import('../../../db/schema')])
   return {
     async touch(items, seenAt) {

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { NewsResult } from '../../server/lib/search'
 import { gather, type BriefRequest, type GatherSources } from '../../server/lib/briefs/gather'
 import type { BriefHistory } from '../../server/lib/briefs/gather'
-import { MORNING, NOW, content, earnings, emptyHistory, investments, memoryEvidenceStore, netWorth, position, quietSources } from '../fixtures/briefs'
+import { MORNING, NOW, content, earnings, emptyHistory, investments, memoryEvidenceStore, netWorth, position, quietSources, tracked } from '../fixtures/briefs'
 
 const run = (sources: Partial<GatherSources> = {}, brief: BriefRequest = MORNING, history: Partial<BriefHistory> = {}) =>
   gather(brief, { sources: quietSources(sources), evidence: memoryEvidenceStore(), history: emptyHistory(history), now: NOW })
@@ -148,6 +148,7 @@ describe('gather', () => {
     const filings = d.book.items().filter(i => i.kind === 'filing')
     expect(filings.find(f => f.form === '8-K')!.excerpt).toContain('Text of 8-K')
     expect(filings.find(f => f.form === '10-Q')!.excerpt).toMatch(/read_filing/)
+    expect(filings.map(f => [f.form, f.read])).toEqual([['8-K', true], ['10-Q', false]])
   })
 
   it('says so when the text of a filing could not be read', async () => {
@@ -188,7 +189,48 @@ describe('gather', () => {
   })
 
   it('ranks movers by what they did to the investments, not by percent alone', async () => {
-    const d = await run({ investments: async () => investments([position('US.TINY', { weight_pct: 1, day_change_pct: 10 }), position('US.BIG', { weight_pct: 60, day_change_pct: -2 })]) })
+    const d = await run({ investments: async () => investments([
+      position('US.TINY', { weight_pct: 1, market_value: 110, day_change_value: 10, day_change_pct: 10 }),
+      position('US.BIG', { weight_pct: 99, market_value: 10_890, day_change_value: -222, day_change_pct: -2 }),
+    ]) })
     expect(d.movers.map(m => m.symbol)).toEqual(['US.BIG', 'US.TINY'])
+  })
+
+  it('measures a contribution against the value at the previous close', async () => {
+    const d = await run({ investments: async () => investments([
+      position('US.UP', { weight_pct: 200 / 3, market_value: 2000, day_change_value: 1000, day_change_pct: 100 }),
+      position('HK.00005', { currency: 'HKD', weight_pct: 100 / 3, market_value: 7800, day_change_value: 0, day_change_pct: 0 }),
+    ]) })
+    expect(d.movers).toEqual([{ symbol: 'US.UP', changePct: 100, contributionPct: expect.closeTo(50) }])
+  })
+
+  it('leaves a contribution unknown when there is no exchange rate', async () => {
+    const d = await run({ investments: async () => investments([position('US.UP', { weight_pct: null, day_change_value: 100, day_change_pct: 10 })], { total_market_value_reporting: null }) })
+    expect(d.movers).toEqual([{ symbol: 'US.UP', changePct: 10, contributionPct: null }])
+  })
+
+  it('withholds the allocation when the tracker answered without its holdings', async () => {
+    const d = await run({ netWorth: async () => netWorth([], { positions_unavailable: true }) })
+    expect(d.book.get('data-networth')).toBeDefined()
+    expect(d.plan).toBeNull()
+    expect(d.book.get('data-plan')).toBeUndefined()
+    expect(d.gaps).toEqual([expect.stringMatching(/allocation/i)])
+  })
+
+  it('treats the lock list as unknown, not as the default one, when settings cannot be read', async () => {
+    const d = await run({ planSettings: async () => { throw new Error('down') } })
+    expect(d.lockedSymbols).toBeNull()
+    expect(d.gaps.join()).toMatch(/locked.*no holding/i)
+  })
+
+  it('uses one spelling for a listing, however each source writes it', async () => {
+    const d = await run({
+      investments: async () => investments([position('HK.0700', { currency: 'HKD' })]),
+      netWorth: async () => netWorth([tracked('0700.HK', { name: 'Tencent Holdings Ltd' })]),
+    }, MORNING, { openCalls: async () => [{ symbol: '0700.HK', action: 'hold', confidence: 50, reason: 'r', invalidation: 'i', priceAtCall: 1, currency: 'HKD', createdAt: '2026-12-01T00:00:00Z' }] })
+    expect(d.investments!.positions[0]!.symbol).toBe('HK.00700')
+    expect([...d.quotes.keys()]).toEqual(['HK.00700'])
+    expect(d.openCalls[0]!.symbol).toBe('HK.00700')
+    expect(d.names.get('HK.00700')).toBe('Tencent Holdings Ltd')
   })
 })

@@ -2,60 +2,77 @@ import { tool, type ToolSet } from 'ai'
 import { z } from 'zod'
 import type { Dossier } from '../lib/briefs/gather'
 import type { EvidenceItem, RawEvidence } from '../lib/briefs/evidence'
+import type { ContextualNews, GetContextualNewsArgs } from '../lib/contextual-news'
+import { parseListing, type Listing } from '../lib/briefs/listing'
+import { ownerAmounts, refuseToSend } from '../lib/briefs/privacy'
 import { untilAborted, within } from '../lib/within'
 
 /**
  * The chat tools the brief analyst may call. An allowlist, so that a tool added
  * later is closed to it until someone decides otherwise. Every one only reads,
  * and runs in this process: a tool that fetches the app over HTTP needs the
- * owner's session cookie, which a scheduled brief does not have.
+ * owner's session cookie, which a scheduled brief does not have. None returns
+ * the owner's amounts, because this step also writes searches that leave the app.
  */
 export const ANALYST_TOOLS: ReadonlySet<string> = new Set([
   'market_snapshot', 'market_kline', 'technical_analysis',
-  'search_news', 'search_web', 'news_pulse',
+  'search_web', 'news_pulse',
   'earnings_release', 'earnings_call_transcript', 'estimate_revisions', 'earnings_surprise',
-  'research_get', 'investment_performance', 'convert_fx',
+  'research_get', 'convert_fx',
 ])
 
 const MAX_LOOKUPS = 16
 const LOOKUP_MS = 40_000
-/** What the analyst sees of one result, and what the writer sees of it again. */
-const RESULT_CHARS = 20_000
-const EXCERPT_CHARS = 2_500
+const MAX_HITS = 8
+/** What the analyst sees of one result. The evidence keeps less. */
+const RESULT_CHARS = 12_000
 const FILING_CHARS = 16_000
-const FILING_EXCERPT_CHARS = 6_000
 
 const CURRENCY_OF_PREFIX: Record<string, string> = { US: 'USD', HK: 'HKD', SG: 'SGD', MY: 'MYR', SH: 'CNY', SZ: 'CNY', JP: 'JPY' }
 
 const searchHit = z.object({ title: z.string(), url: z.string(), content: z.string().catch(''), published_date: z.string().nullish() })
 const searchOutput = z.object({ results: z.array(searchHit) })
-const pulseOutput = z.object({ ticker: z.array(searchHit), macro: z.array(searchHit), contextual: z.array(searchHit) })
+const pulseOutput = z.object({ ticker: z.array(searchHit), macro: z.array(searchHit), contextual: z.array(searchHit), failed: z.array(z.string()).optional() })
 const releaseOutput = z.object({ status: z.literal('ok'), ticker: z.string(), form: z.string(), filing_date: z.string(), exhibit_url: z.string(), text: z.string() })
-const quoteOutput = z.object({ lastPrice: z.number().positive(), prevClosePrice: z.number().nullish(), changeRate: z.number().nullish(), currency: z.string().nullish() })
-const emptyOutput = z.union([z.object({ error: z.string() }), z.object({ status: z.enum(['unavailable', 'not_found', 'no_release']) })])
+const quoteOutput = z.object({ code: z.string().nullish(), lastPrice: z.number().positive(), prevClosePrice: z.number().nullish(), changeRate: z.number().nullish(), currency: z.string().nullish() })
 
 type Hit = z.infer<typeof searchHit>
+type Outcome = 'success' | 'empty' | 'partial' | 'failed'
 
-function symbolIn(input: unknown): string | null {
-  const { symbol, code } = z.object({ symbol: z.string().optional(), code: z.string().optional() }).catch({}).parse(input)
-  const raw = (symbol ?? code ?? '').trim().toUpperCase()
-  return /^[A-Z0-9.^-]{1,32}$/.test(raw) ? raw : null
-}
-
-function asNews(hit: Hit, symbols: string[]): RawEvidence {
-  return { kind: 'news', title: hit.title, url: hit.url, excerpt: hit.content, symbols, publishedAt: hit.published_date }
+/** Each tool says "failed" and "nothing there" in its own words. Anything not recognised as either is a result. */
+function outcomeOf(name: string, output: unknown): Outcome {
+  if (output === null || typeof output !== 'object') return 'failed'
+  const pulse = pulseOutput.safeParse(output)
+  if (pulse.success) {
+    const found = pulse.data.ticker.length + pulse.data.macro.length + pulse.data.contextual.length > 0
+    if (pulse.data.failed?.length) return found ? 'partial' : 'failed'
+    return found ? 'success' : 'empty'
+  }
+  const o = output as Record<string, unknown>
+  if (typeof o.error === 'string') return /^(no research run|run not found|could not resolve)/i.test(o.error) ? 'empty' : 'failed'
+  if (o.status === 'unavailable') return o.reason === 'empty' ? 'empty' : 'failed'
+  if (o.status === 'not_found' || o.status === 'no_release') return 'empty'
+  if (o.ok === false) return 'failed'
+  if (name === 'market_snapshot' && !quoteOutput.safeParse(o).success) return 'failed'
+  for (const list of ['results', 'bars', 'history', 'quarters']) {
+    if (Array.isArray(o[list]) && o[list].length === 0 && !o.next_earnings_date && !o.next_quarter) return 'empty'
+  }
+  return 'success'
 }
 
 /**
  * Puts what a lookup returned into the evidence, and hands it back with the
  * ids to cite it by. Something never registered cannot be cited.
  */
-async function register(name: string, input: unknown, output: unknown, d: Dossier): Promise<unknown> {
-  if (emptyOutput.safeParse(output).success) return output
-  const symbol = symbolIn(input)
-  const cite = async (hits: Hit[], symbols: string[]) => {
-    const items = await d.book.add(hits.map(h => asNews(h, symbols)))
-    return hits.flatMap((h, i) => items[i] ? [{ source_id: items[i].id, already_reported: items[i].reported, ...h }] : [])
+async function register(name: string, listing: Listing | null, output: unknown, d: Dossier): Promise<unknown> {
+  const about = listing ? [listing.symbol] : []
+  if (listing) d.mentions.add(listing.symbol)
+  const cite = async (hits: Hit[], symbols: string[], macro = false) => {
+    const kept = hits.slice(0, MAX_HITS)
+    const items = await d.book.add(kept.map((h): RawEvidence => ({
+      kind: 'news', title: h.title, url: h.url, excerpt: h.content, symbols, publishedAt: h.published_date, macro, lookedUp: true,
+    })))
+    return items.flatMap(i => i ? [{ source_id: i.id, already_reported: i.reported, title: i.title, publisher: i.publisher, published: i.publishedAt, content: i.excerpt }] : [])
   }
 
   const search = searchOutput.safeParse(output)
@@ -63,35 +80,57 @@ async function register(name: string, input: unknown, output: unknown, d: Dossie
   const pulse = pulseOutput.safeParse(output)
   if (pulse.success) {
     const { ticker, macro, contextual } = pulse.data
-    return { ticker: await cite(ticker, []), macro: await cite(macro, []), contextual: await cite(contextual, []) }
+    return { ticker: await cite(ticker, about), macro: await cite(macro, [], true), contextual: await cite(contextual, []) }
   }
   const release = releaseOutput.safeParse(output)
   if (release.success) {
-    const r = release.data
-    const [item] = await d.book.add([{ kind: 'filing', title: `${r.ticker} earnings release, filed ${r.filing_date}`, url: r.exhibit_url, excerpt: r.text.slice(0, FILING_EXCERPT_CHARS), symbols: [], publisher: 'SEC', publishedAt: r.filing_date, form: r.form }])
-    return item ? { source_id: item.id, ...r } : r
+    const { text, ...r } = release.data
+    const [item] = await d.book.add([{
+      kind: 'filing', title: `${r.ticker} earnings release, filed ${r.filing_date}`, url: r.exhibit_url, excerpt: text, read: true,
+      symbols: about, publisher: 'SEC', publishedAt: r.filing_date, form: r.form, lookedUp: true,
+    }])
+    return item ? { source_id: item.id, ...r, text: text.slice(0, RESULT_CHARS) } : { error: 'The release has no usable address.' }
   }
 
   const quote = name === 'market_snapshot' ? quoteOutput.safeParse(output) : null
-  const prefix = symbol?.match(/^([A-Z]{2})\../)?.[1]
-  if (quote?.success && symbol && prefix) {
+  // Only a listing asked for with its market, and answered as that listing, has a price a call can rest on.
+  if (quote?.success && listing?.kind === 'listed' && !listing.bare && (!quote.data.code || parseListing(quote.data.code).symbol === listing.symbol)) {
     const { lastPrice, prevClosePrice, changeRate, currency } = quote.data
-    d.quotes.set(symbol, {
+    d.quotes.set(listing.symbol, {
       price: lastPrice,
       previousClose: prevClosePrice ?? null,
-      currency: currency ?? d.quotes.get(symbol)?.currency ?? CURRENCY_OF_PREFIX[prefix] ?? null,
+      currency: currency ?? d.quotes.get(listing.symbol)?.currency ?? CURRENCY_OF_PREFIX[listing.symbol.slice(0, 2)] ?? null,
       changePct: changeRate == null ? null : changeRate * 100,
     })
   }
-  const json = JSON.stringify(output) ?? ''
+  const json = JSON.stringify(output)
   const item = d.book.addData({
-    id: `data-${name}${symbol ? `-${symbol}` : ''}`,
-    title: `${name.replaceAll('_', ' ')}${symbol ? `: ${symbol}` : ''}`,
-    url: symbol ? `/research/${symbol}` : '/portfolio',
-    excerpt: json.slice(0, EXCERPT_CHARS),
-    symbols: symbol && d.quotes.has(symbol) ? [symbol] : [],
+    id: `data-${name}${listing ? `-${listing.symbol}` : ''}`,
+    title: `${name.replaceAll('_', ' ')}${listing ? `: ${listing.symbol}` : ''}`,
+    url: listing ? `/research/${listing.symbol}` : '/portfolio',
+    excerpt: json,
+    withoutAmounts: json,
+    symbols: about,
+    lookedUp: true,
   })
   return { source_id: item.id, data: json.length > RESULT_CHARS ? `${json.slice(0, RESULT_CHARS)}… [shortened]` : output }
+}
+
+/** The symbol argument of a tool, in its one spelling. Null when the tool was not given one. */
+function listingIn(input: Record<string, unknown>): { field: 'symbol' | 'code'; listing: Listing } | null {
+  for (const field of ['symbol', 'code'] as const) {
+    const raw = input[field]
+    if (typeof raw === 'string' && raw.trim()) return { field, listing: parseListing(raw) }
+  }
+  return null
+}
+
+const SYMBOL = /^[A-Z0-9.^=_-]{1,32}$/
+
+export interface AnalystToolOptions {
+  readFiling?: (item: EvidenceItem) => Promise<string>
+  news?: (args: GetContextualNewsArgs) => Promise<ContextualNews>
+  signal?: AbortSignal
 }
 
 async function liveReadFiling(item: EvidenceItem): Promise<string> {
@@ -99,37 +138,79 @@ async function liveReadFiling(item: EvidenceItem): Promise<string> {
   return getFilingText({ form: item.form ?? '', url: item.url }, FILING_CHARS)
 }
 
+async function liveNews(args: GetContextualNewsArgs): Promise<ContextualNews> {
+  const { getContextualNews } = await import('../lib/contextual-news')
+  return getContextualNews(args)
+}
+
 /** The allowed chat tools, each registering what it finds in the dossier's evidence, plus one that opens a gathered filing. */
-export function analystTools(
-  chatTools: ToolSet,
-  d: Dossier,
-  opts: { readFiling?: (item: EvidenceItem) => Promise<string>; signal?: AbortSignal } = {},
-): ToolSet {
-  const readFiling = opts.readFiling ?? liveReadFiling
+export function analystTools(chatTools: ToolSet, d: Dossier, { readFiling = liveReadFiling, news = liveNews, signal }: AnalystToolOptions = {}): ToolSet {
+  const owned = ownerAmounts(d)
   let used = 0
 
-  /** Runs one lookup within the budget. A failure is told to the analyst and to the owner. */
-  const lookUp = async (label: string, run: () => Promise<unknown>): Promise<unknown> => {
+  const gap = (text: string) => { if (!d.gaps.includes(text)) d.gaps.push(text) }
+  /**
+   * Runs one lookup within the budget. Only the read is raced against the
+   * clock, and `keep` runs only for an answer that made it, so a late one
+   * cannot change evidence the writer already has.
+   */
+  const lookUp = async (name: string, label: string, read: () => Promise<unknown>, keep: (output: unknown) => Promise<unknown>): Promise<unknown> => {
     used += 1
     if (used > MAX_LOOKUPS) return { error: 'No lookups left. Work with the evidence you have.' }
     const answer = await untilAborted(within<{ value: unknown } | null>(
-      Promise.resolve().then(run).then(value => ({ value })), LOOKUP_MS, null,
-    ), opts.signal)
-    if (answer) return answer.value
-    const gap = `A follow-up lookup (${label}) could not be read.`
-    if (!d.gaps.includes(gap)) d.gaps.push(gap)
-    return { error: 'This lookup failed. That says nothing about whether there was anything to find.' }
+      Promise.resolve().then(read).then(value => ({ value })), LOOKUP_MS, null,
+    ), signal)
+    signal?.throwIfAborted()
+    if (d.book.frozen) return { error: 'The investigation is over.' }
+    const outcome = answer ? outcomeOf(name, answer.value) : 'failed'
+    if (outcome === 'failed') {
+      gap(`A follow-up lookup (${label}) could not be read.`)
+      return { error: 'This lookup failed. That says nothing about whether there was anything to find.' }
+    }
+    if (outcome === 'empty') return { nothing_found: true, note: 'The lookup worked and had nothing to return.' }
+    if (outcome === 'partial') gap(`A follow-up lookup (${label}) was only partly read.`)
+    return keep(answer!.value)
+  }
+
+  // Stored research holds prose written with the owner's position in view. Its history is dates and ratings.
+  const narrowed: Record<string, { inputSchema: z.ZodTypeAny; description: string; run: (input: Record<string, unknown>, original: (input: unknown) => unknown) => unknown }> = {
+    research_get: {
+      description: 'The dated ratings and confidence of past research runs on a symbol.',
+      inputSchema: z.object({ symbol: z.string() }),
+      run: ({ symbol }, original) => original({ view: 'history', symbol }),
+    },
+    news_pulse: {
+      description: 'Recent news about one company, and the market news beside it.',
+      inputSchema: z.object({ symbol: z.string(), companyName: z.string().optional() }),
+      run: ({ symbol, companyName }) => news({ symbol: String(symbol), ...(companyName ? { companyName: String(companyName) } : {}), maxResults: MAX_HITS, angles: false }),
+    },
   }
 
   const out: ToolSet = {}
   for (const [name, def] of Object.entries(chatTools)) {
     const execute = def.execute
     if (!ANALYST_TOOLS.has(name) || !execute) continue
+    const own = narrowed[name]
     out[name] = tool({
-      description: def.description,
-      inputSchema: def.inputSchema,
-      execute: (input: unknown, ctx) =>
-        lookUp(name.replaceAll('_', ' '), async () => register(name, input, await execute(input, ctx), d)),
+      description: own?.description ?? def.description,
+      inputSchema: own?.inputSchema ?? def.inputSchema,
+      execute: async (given: Record<string, unknown>, ctx) => {
+        for (const text of Object.values(given)) {
+          const refusal = typeof text === 'string' ? refuseToSend(text, owned) : null
+          if (refusal) return { error: refusal }
+        }
+        const named = listingIn(given)
+        if (named && (named.listing.kind === 'invalid' || !SYMBOL.test(named.listing.symbol))) {
+          return { error: `${named.listing.symbol} is not a symbol. Write the market and its code, such as US.NVDA or HK.00700.` }
+        }
+        const input = named?.listing.kind === 'listed' && !named.listing.bare ? { ...given, [named.field]: named.listing.symbol } : given
+        return lookUp(
+          name,
+          `${name.replaceAll('_', ' ')}${named ? ` for ${named.listing.symbol}` : ''}`,
+          async () => own ? own.run(input, i => execute(i, ctx)) : execute(input, ctx),
+          output => register(name, named?.listing ?? null, output, d),
+        )
+      },
     })
   }
   out.read_filing = tool({
@@ -138,9 +219,9 @@ export function analystTools(
     execute: async ({ source_id }) => {
       const item = d.book.get(source_id)
       if (!item?.form) return { error: `${source_id} is not a company filing in the evidence.` }
-      return lookUp(`the text of ${item.title}`, async () => {
-        const text = await readFiling(item)
-        item.excerpt = text.slice(0, FILING_EXCERPT_CHARS)
+      return lookUp('read_filing', `the text of ${item.title}`, async () => ({ text: await readFiling(item) }), async (output) => {
+        const { text } = output as { text: string }
+        await d.book.add([{ ...item, publishedAt: item.publishedAt, form: item.form!, excerpt: text, read: true, lookedUp: true }])
         return { source_id, title: item.title, text }
       })
     },

@@ -4,12 +4,13 @@ import type { EarningsSurprise } from '../earnings-surprise'
 import type { FedRelease } from '../fed-releases'
 import type { FullPortfolio } from '../holdings'
 import type { InvestmentPortfolio, InvestmentPosition } from '../investment-portfolio'
-import { buildPlanningSummary, DEFAULT_LOCKED_SYMBOLS, type PlanningSettings, type PlanningSummary } from '../planning'
+import { buildPlanningSummary, type PlanningSettings, type PlanningSummary } from '../planning'
 import type { NewsResult } from '../search'
 import type { RecentFiling } from '../sec-edgar'
 import { untilAborted, within } from '../within'
 import { toYahooSymbol } from '../yahoo'
 import { EvidenceBook, parseWhen, type EvidenceStore, type RawEvidence } from './evidence'
+import { symbolKey } from './listing'
 
 /** What the analyst is asked for: the part of a claimed brief it needs. */
 export interface BriefRequest {
@@ -83,8 +84,8 @@ export interface Quote {
 export interface Mover {
   symbol: string
   changePct: number
-  /** Percentage points this holding added to the investments' move. */
-  contributionPct: number
+  /** Percentage points this holding added to the investments' move. Null without an exchange rate. */
+  contributionPct: number | null
 }
 
 export interface Dossier {
@@ -96,15 +97,20 @@ export interface Dossier {
   netWorth: FullPortfolio | null
   plan: PlanningSummary | null
   monthlyContribution: number | null
-  lockedSymbols: readonly string[]
+  /** Null when the settings could not be read: then nothing may be traded. */
+  lockedSymbols: readonly string[] | null
   movers: Mover[]
   upcoming: Array<{ symbol: string; date: string }>
   memories: string[]
   previous: PreviousBrief[]
   openCalls: OpenCall[]
   scorecard: string | null
-  /** By moomoo symbol. Quotes the analyst looks up later are added here. */
+  /** By moomoo symbol, each read during this brief. Quotes the analyst looks up are added here. */
   quotes: Map<string, Quote>
+  /** Symbols looked up or raised by a trigger. A brief may name them, not make a call on them. */
+  mentions: Set<string>
+  /** Company names by symbol, as the tracker has them. */
+  names: ReadonlyMap<string, string>
   book: EvidenceBook
   gaps: string[]
 }
@@ -161,10 +167,10 @@ async function eachLimited<T>(items: readonly T[], limit: number, run: (item: T)
   }))
 }
 
-function newsEvidence(results: readonly NewsResult[], symbols: string[], now: Date): RawEvidence[] {
+function newsEvidence(results: readonly NewsResult[], symbols: string[], now: Date, macro = false): RawEvidence[] {
   const oldest = now.getTime() - NEWS_DAYS * DAY_MS
   return results
-    .map(r => ({ kind: 'news' as const, title: r.title, url: r.url, excerpt: r.content ?? '', symbols, publishedAt: parseWhen(r.published_date, now) }))
+    .map(r => ({ kind: 'news' as const, title: r.title, url: r.url, excerpt: r.content ?? '', symbols, macro, publishedAt: parseWhen(r.published_date, now) }))
     .filter(r => r.publishedAt === null || Date.parse(r.publishedAt) >= oldest)
 }
 
@@ -174,6 +180,14 @@ function describePosition(p: InvestmentPosition): string {
     p.weight_pct === null ? 'share of investments unknown' : `${p.weight_pct.toFixed(1)}% of investments`,
     p.day_change_pct === null ? 'move since the previous close unknown' : `${percent(p.day_change_pct)} since the previous close`,
     `${percent(p.unrealized_pl_pct)} against cost`,
+  ].join('; ')
+}
+
+/** The same holding for the step whose searches leave the app: how much of the total, never how much money. */
+function describeWeight(p: InvestmentPosition): string {
+  return [
+    p.weight_pct === null ? 'share of investments unknown' : `${p.weight_pct.toFixed(1)}% of investments`,
+    p.day_change_pct === null ? 'move since the previous close unknown' : `${percent(p.day_change_pct)} since the previous close`,
   ].join('; ')
 }
 
@@ -223,11 +237,21 @@ function inScope(brief: BriefRequest, positions: readonly InvestmentPosition[]):
     .map(p => p.symbol)
 }
 
+/**
+ * Each holding's part of the total move: its change over the value the
+ * covered holdings had at the previous close. Weights are already in one
+ * currency, so they convert the change too.
+ */
 function moversOf(inv: InvestmentPortfolio | null): Mover[] {
-  return (inv?.positions ?? [])
-    .filter(p => p.day_change_pct)
-    .map(p => ({ symbol: p.symbol, changePct: p.day_change_pct!, contributionPct: (p.weight_pct ?? 0) * p.day_change_pct! / 100 }))
-    .sort((a, b) => Math.abs(b.contributionPct) - Math.abs(a.contributionPct))
+  const moves = (inv?.positions ?? []).map((p) => {
+    const known = p.weight_pct !== null && p.day_change_value !== null && p.market_value > 0
+    const change = known ? p.weight_pct! * p.day_change_value! / p.market_value : null
+    return { symbol: p.symbol, changePct: p.day_change_pct, change, before: change === null ? 0 : p.weight_pct! - change }
+  })
+  const totalBefore = moves.reduce((sum, m) => sum + m.before, 0)
+  return moves
+    .flatMap(({ symbol, changePct, change }) => changePct ? [{ symbol, changePct, contributionPct: change === null || totalBefore <= 0 ? null : change / totalBefore * 100 }] : [])
+    .sort((a, b) => Math.abs(b.contributionPct ?? 0) - Math.abs(a.contributionPct ?? 0) || Math.abs(b.changePct) - Math.abs(a.changePct))
     .slice(0, 5)
 }
 
@@ -240,7 +264,8 @@ function citedBefore(previous: readonly PreviousBrief[]) {
 }
 
 /** Reads everything a brief rests on. Throws only when aborted: what could not be read is named in `gaps`. */
-export async function gather(brief: BriefRequest, deps: GatherDeps): Promise<Dossier> {
+export async function gather(request: BriefRequest, deps: GatherDeps): Promise<Dossier> {
+  const brief: BriefRequest = request.trigger?.symbol ? { ...request, trigger: { ...request.trigger, symbol: symbolKey(request.trigger.symbol) } } : request
   const { sources, history, now, signal } = deps
   /** The answer in a box, so that a read answering null differs from one that failed. Null: failed or too late. */
   const attempt = async <T>(work: () => Promise<T>, ms: number): Promise<{ value: T } | null> => {
@@ -257,14 +282,16 @@ export async function gather(brief: BriefRequest, deps: GatherDeps): Promise<Dos
   const [investmentsRead, netWorthRead, settings, memories, previous, openCalls, scorecard] = await Promise.all([
     read(sources.investments, ACCOUNTS_MS, 'The moomoo account could not be read, so holdings, prices and today\'s move are missing.'),
     read(sources.netWorth, ACCOUNTS_MS, 'Net worth could not be read.'),
-    read(sources.planSettings, DATABASE_MS, 'The financial plan could not be read.'),
+    read(sources.planSettings, DATABASE_MS, 'The financial plan and the list of locked holdings could not be read, so no holding is treated as tradable in this brief.'),
     read(sources.memories, DATABASE_MS, 'Your saved facts could not be read, so this brief may raise something you have already settled.'),
     read(() => history.previousBriefs(PREVIOUS_BRIEFS), DATABASE_MS, 'Earlier briefs could not be read, so some items may repeat.'),
     read(history.openCalls, DATABASE_MS, 'Earlier open calls could not be read.'),
     read(history.scorecard, DATABASE_MS, 'The track record could not be read.'),
   ])
 
-  const investments = investmentsRead?.status === 'unavailable' ? null : investmentsRead
+  const investments = !investmentsRead || investmentsRead.status === 'unavailable' ? null : {
+    ...investmentsRead, positions: investmentsRead.positions.map(p => ({ ...p, symbol: symbolKey(p.symbol) })),
+  }
   if (investmentsRead && !investments) gaps.push('The moomoo account could not be read, so holdings, prices and today\'s move are missing.')
   const netWorth = netWorthRead?.ghostfolio_status === 'ok' ? netWorthRead : null
   if (netWorthRead && !netWorth) {
@@ -278,24 +305,25 @@ export async function gather(brief: BriefRequest, deps: GatherDeps): Promise<Dos
   }
 
   const book = new EvidenceBook({ store: deps.evidence, now, cited: citedBefore(previous ?? []) })
-  const plan = netWorth && settings ? buildPlanningSummary(netWorth, settings) : null
+  if (netWorth?.positions_unavailable) gaps.push('Ghostfolio\'s holdings could not be read, so your allocation against its targets is missing.')
+  const plan = netWorth && settings && !netWorth.positions_unavailable ? buildPlanningSummary(netWorth, settings) : null
   const quotes = new Map<string, Quote>()
   if (investments) {
-    book.addData({ id: 'data-investments', title: 'Your investments (moomoo)', url: '/portfolio', excerpt: describeInvestments(investments), symbols: [] })
+    book.addData({ id: 'data-investments', title: 'Your investments (moomoo)', url: '/portfolio', excerpt: describeInvestments(investments), withoutAmounts: null, symbols: [] })
     for (const p of investments.positions) {
       if (p.last_price > 0) quotes.set(p.symbol, { price: p.last_price, previousClose: p.prev_close, currency: p.currency, changePct: p.day_change_pct })
-      book.addData({ id: `data-position-${p.symbol}`, title: `${ticker(p.symbol)} position and price`, url: `/research/${p.symbol}`, excerpt: describePosition(p), symbols: [p.symbol] })
+      book.addData({ id: `data-position-${p.symbol}`, title: `${ticker(p.symbol)} position and price`, url: `/research/${p.symbol}`, excerpt: describePosition(p), withoutAmounts: describeWeight(p), symbols: [p.symbol] })
     }
   }
   if (netWorth) {
     const total = netWorth.net_worth_total
     book.addData({
-      id: 'data-networth', title: 'Your net worth (Ghostfolio)', url: '/portfolio', symbols: [],
+      id: 'data-networth', title: 'Your net worth (Ghostfolio)', url: '/portfolio', symbols: [], withoutAmounts: null,
       excerpt: `Total ${total === null ? 'unknown' : amount(total, netWorth.net_worth_currency)}, cash ${netWorth.cash_total === null ? 'unknown' : amount(netWorth.cash_total, netWorth.net_worth_currency)}. This already includes the moomoo investments.`,
     })
   }
   if (plan && settings) {
-    book.addData({ id: 'data-plan', title: 'Your financial plan', url: '/portfolio', excerpt: describePlan(plan, settings.monthly_contribution), symbols: [] })
+    book.addData({ id: 'data-plan', title: 'Your financial plan', url: '/portfolio', excerpt: describePlan(plan, settings.monthly_contribution), withoutAmounts: null, symbols: [] })
   }
 
   const upcoming: Dossier['upcoming'] = []
@@ -306,7 +334,7 @@ export async function gather(brief: BriefRequest, deps: GatherDeps): Promise<Dos
     .filter(s => Math.abs(quotes.get(s)?.changePct ?? 0) >= FOCUS_MOVE_PCT)
     .slice(0, MAX_FOCUS)
   const focus = new Set(brief.trigger?.symbol ? [brief.trigger.symbol] : movedMost)
-  const names = new Map((netWorth?.positions ?? []).map(p => [p.symbol, p.name]))
+  const names = new Map((netWorth?.positions ?? []).map(p => [symbolKey(p.symbol), p.name]))
   const markets = [...new Set(brief.market ? [brief.market] : searched.map(marketOf).filter(m => m !== null))]
   if (markets.length === 0) markets.push('US')
 
@@ -315,7 +343,7 @@ export async function gather(brief: BriefRequest, deps: GatherDeps): Promise<Dos
   const stopStartingAt = Date.now() + HOLDINGS_BUDGET_MS
 
   const readNews = async (symbol: string) => {
-    const companyName = names.get(ticker(symbol))
+    const companyName = names.get(symbol)
     const got = await attempt(() => sources.news({ symbol, ...(companyName ? { companyName } : {}), angles: focus.has(symbol) }), NEWS_MS)
     if (!got || got.value.failed?.includes('ticker')) failed.news.push(symbol)
     if (!got) return
@@ -329,15 +357,19 @@ export async function gather(brief: BriefRequest, deps: GatherDeps): Promise<Dos
     if (!got) failed.filings.push(symbol)
     for (const f of got?.value ?? []) {
       let excerpt = 'Not read yet. Open it with read_filing before relying on it.'
+      let wasRead = false
       if (/^[86]-K/.test(f.form) && textsLeft > 0) {
         textsLeft -= 1
         const text = await attempt(() => sources.filingText(f), FILINGS_MS)
-        if (text) excerpt = text.value
+        if (text) {
+          excerpt = text.value
+          wasRead = true
+        }
         else failed.texts.push(symbol)
       }
       await book.add([{
         kind: 'filing', title: `${ticker(symbol)} ${f.form}${f.items.length ? ` (items ${f.items.join(', ')})` : ''}, filed ${f.filingDate}`,
-        url: f.url, excerpt, symbols: [symbol], publisher: 'SEC', publishedAt: f.filingDate, form: f.form,
+        url: f.url, excerpt, read: wasRead, symbols: [symbol], publisher: 'SEC', publishedAt: f.filingDate, form: f.form,
       }])
     }
   }
@@ -351,7 +383,8 @@ export async function gather(brief: BriefRequest, deps: GatherDeps): Promise<Dos
     const recent = e.latest?.days_since_report != null && e.latest.days_since_report <= EARNINGS_RECENT_DAYS
     if (soon) upcoming.push({ symbol, date: e.next_earnings_date! })
     if (soon || recent) {
-      book.addData({ id: `data-earnings-${symbol}`, title: `${ticker(symbol)} earnings against expectations (Yahoo)`, url: `/research/${symbol}`, excerpt: describeEarnings(e, soon, recent), symbols: [symbol] })
+      const excerpt = describeEarnings(e, soon, recent)
+      book.addData({ id: `data-earnings-${symbol}`, title: `${ticker(symbol)} earnings against expectations (Yahoo)`, url: `/research/${symbol}`, excerpt, withoutAmounts: excerpt, symbols: [symbol] })
     }
   }
 
@@ -359,11 +392,11 @@ export async function gather(brief: BriefRequest, deps: GatherDeps): Promise<Dos
     eachLimited(markets, PARALLEL_READS, async (market) => {
       const got = await attempt(() => sources.macroNews(market), NEWS_MS)
       if (!got || got.value.failed) gaps.push(`Market news for ${market} could not be read.`)
-      if (got) await book.add(newsEvidence(got.value.results, [], now), NEWS_PER_FOCUS)
+      if (got) await book.add(newsEvidence(got.value.results, [], now, true), NEWS_PER_FOCUS)
     }),
     read(() => sources.fedReleases(new Date(now.getTime() - FED_DAYS * DAY_MS)), FILINGS_MS, 'Federal Reserve releases could not be read.').then(async (releases) => {
       if (releases?.some(r => r.text === null)) gaps.push('The text of a Federal Reserve release could not be read; only its title is known.')
-      await book.add((releases ?? []).map(r => ({ kind: 'filing', title: r.title, url: r.url, excerpt: r.text ?? 'Only the title could be read.', symbols: [], publisher: 'Federal Reserve', publishedAt: r.publishedAt })))
+      await book.add((releases ?? []).map(r => ({ kind: 'filing', title: r.title, url: r.url, excerpt: r.text ?? 'Only the title could be read.', read: r.text !== null, macro: true, symbols: [], publisher: 'Federal Reserve', publishedAt: r.publishedAt })))
     }),
     eachLimited(
       ([[readNews, failed.news], [readFilings, failed.filings], [readEarnings, failed.earnings]] as const)
@@ -387,14 +420,15 @@ export async function gather(brief: BriefRequest, deps: GatherDeps): Promise<Dos
   return {
     brief, now, investments, netWorth, plan,
     monthlyContribution: settings && settings.monthly_contribution > 0 ? settings.monthly_contribution : null,
-    lockedSymbols: settings?.locked_symbols ?? DEFAULT_LOCKED_SYMBOLS,
+    lockedSymbols: settings ? settings.locked_symbols.map(symbolKey) : null,
     movers: moversOf(investments),
     upcoming: upcoming.sort((a, b) => a.date.localeCompare(b.date)),
     memories: memories ?? [],
     previous: previous ?? [],
-    openCalls: openCalls ?? [],
+    openCalls: (openCalls ?? []).map(c => ({ ...c, symbol: symbolKey(c.symbol) })),
     scorecard,
-    quotes, book, gaps,
+    quotes, names, book, gaps,
+    mentions: new Set(brief.trigger?.symbol ? [brief.trigger.symbol] : []),
   }
 }
 

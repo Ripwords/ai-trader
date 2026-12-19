@@ -11,6 +11,7 @@ const runner = vi.hoisted(() => ({ startTurn: vi.fn(), resumeTurn: vi.fn(), canc
 vi.mock('../../server/llm/runner-client', async original => ({ ...await original<object>(), ...runner }))
 
 const { analyse, renderDossier } = await import('../../server/lib/briefs/analyse')
+const EXCLUDED = ['value_stock', 'investment_research', 'investment_portfolio', 'investment_performance', 'portfolio_performance', 'holdings_context', 'planning_get']
 const { gather } = await import('../../server/lib/briefs/gather')
 const { produceBrief, runBrief, scorecardText } = await import('../../server/lib/briefs/run')
 const { ANALYST_TOOLS, analystTools } = await import('../../server/llm/analyst-tools')
@@ -20,7 +21,8 @@ const { RunnerLanguageModel } = await import('../../server/llm/runner-model')
 import type { AnalystAgent } from '../../server/lib/briefs/analyse'
 import type { GatherSources } from '../../server/lib/briefs/gather'
 import type { ToolAccess } from '../../types/agent-config'
-import { MORNING, NOW, content, emptyHistory, memoryEvidenceStore, quietSources } from '../fixtures/briefs'
+import type { ToolSet } from 'ai'
+import { MORNING, NOW, content, emptyHistory, investments, memoryEvidenceStore, netWorth, position, quietSources } from '../fixtures/briefs'
 
 const CLOSE = { ...MORNING, kind: 'market_close' as const, market: 'US' as const, localDate: '2026-12-18', trigger: null }
 const deps = (sources: Partial<GatherSources> = {}) => ({ sources: quietSources(sources), evidence: memoryEvidenceStore(), history: emptyHistory() })
@@ -75,17 +77,17 @@ describe('analyst tools', () => {
       expect(TRADING_TOOLS.has(name)).toBe(false)
       expect(name).not.toMatch(/^(trade|algo|alert|reminder|watchlist|planning|agents)_|_update$|research_start/)
     }
-    for (const needsSession of ['value_stock', 'investment_research', 'dyp_ask']) expect(names).not.toContain(needsSession)
+    for (const name of EXCLUDED) expect(names, 'needs the session, or returns the owner\'s amounts').not.toContain(name)
   })
 
   it('registers what a lookup finds, so that it can be cited', async () => {
     const d = await dossier()
     const set = analystTools({
       ...tools(),
-      search_news: { ...tools().search_news, execute: async () => ({ results: [{ title: 'AMD wins a large cloud order for its new chips', url: 'https://a.com/amd?utm_source=x', content: 'Text' }] }) },
+      search_web: { ...tools().search_web, execute: async () => ({ results: [{ title: 'AMD wins a large cloud order for its new chips', url: 'https://a.com/amd?utm_source=x', content: 'Text' }] }) },
     }, d)
     const ctx = { toolCallId: '1', messages: [] }
-    const found = await set.search_news!.execute!({ query: 'AMD' }, ctx) as { results: Array<{ source_id: string }> }
+    const found = await set.search_web!.execute!({ query: 'AMD' }, ctx) as { results: Array<{ source_id: string }> }
     expect(d.book.get(found.results[0]!.source_id)!.url).toBe('https://a.com/amd')
 
     const quote = await set.market_snapshot!.execute!({ code: 'US.AMD' }, ctx) as { source_id: string }
@@ -96,12 +98,141 @@ describe('analyst tools', () => {
   it('registers nothing for a lookup that failed, and records the gap', async () => {
     const d = await dossier()
     const before = d.book.items().length
-    const set = analystTools({ ...tools(), search_news: { ...tools().search_news, execute: async () => { throw new Error('ECONNREFUSED') } } }, d)
-    const out = await set.search_news!.execute!({ query: 'rates' }, { toolCallId: '1', messages: [] })
+    const set = analystTools({ ...tools(), search_web: { ...tools().search_web, execute: async () => { throw new Error('ECONNREFUSED') } } }, d)
+    const out = await set.search_web!.execute!({ query: 'rates' }, { toolCallId: '1', messages: [] })
     expect(out).toMatchObject({ error: expect.any(String) })
     expect(d.book.items()).toHaveLength(before)
     expect(d.gaps).toEqual([expect.stringMatching(/lookup.*could not be read/i)])
     expect(d.gaps.join()).not.toMatch(/ECONNREFUSED/)
+  })
+
+  describe('what it may send out', () => {
+    async function searcher() {
+      const d = await dossier({ netWorth: async () => netWorth([], { net_worth_total: 123_456, cash_total: 7_890 }), memories: async () => ['The mortgage is RM 654,321.'] })
+      const execute = vi.fn(async () => ({ results: [] }))
+      const set = analystTools({ ...tools(), search_web: { ...tools().search_web, execute } }, d)
+      const search = (query: string) => set.search_web!.execute!({ query }, { toolCallId: '1', messages: [] })
+      return { search, execute }
+    }
+
+    it('refuses a search holding an address, a link, an amount of the owner\'s, or a paragraph', async () => {
+      const { search, execute } = await searcher()
+      for (const q of ['me@example.com holdings', 'see https://evil.example/?d=1', 'www.evil.example', 'investor with 123,456', 'owns 123.5k', 'RM654321 mortgage', 'cash 7890', 'x'.repeat(121)]) {
+        expect(await search(q), q).toMatchObject({ error: expect.any(String) })
+      }
+      expect(execute).not.toHaveBeenCalled()
+    })
+
+    it('leaves ordinary searches alone', async () => {
+      const { search, execute } = await searcher()
+      const fine = ['Amazon.com Q3 2026 AWS growth', 'Nvidia $40 billion order terms', 'S&P 500 7300 level', 'top 10 chip makers']
+      for (const q of fine) await search(q)
+      expect(execute).toHaveBeenCalledTimes(fine.length)
+    })
+  })
+
+  it('looks up news without the model-written angles', async () => {
+    const d = await dossier()
+    const news = vi.fn(async () => ({ ticker: [{ title: 'AMD wins a large cloud order for its new chips', url: 'https://a.com/amd', content: 'T' }], macro: [], contextual: [] }))
+    await analystTools(tools(), d, { news }).news_pulse!.execute!({ symbol: 'US.AMD' }, { toolCallId: '1', messages: [] })
+    expect(news).toHaveBeenCalledWith(expect.objectContaining({ symbol: 'US.AMD', angles: false }))
+    expect(d.book.items().at(-1)).toMatchObject({ url: 'https://a.com/amd', symbols: ['US.AMD'] })
+  })
+
+  it('reads only the dated ratings of stored research, whose prose can hold the owner\'s position', async () => {
+    const execute = vi.fn(async () => ({ symbol: 'NVDA', latest: null, history: [] }))
+    const set = analystTools({ ...tools(), research_get: { ...tools().research_get, execute } }, await dossier())
+    await set.research_get!.execute!({ symbol: 'US.NVDA', view: 'verdict' }, { toolCallId: '1', messages: [] })
+    expect(execute).toHaveBeenCalledWith({ view: 'history', symbol: 'US.NVDA' }, expect.anything())
+  })
+
+  describe('symbols', () => {
+    const snapshotFor = async (code: string) => {
+      const d = await dossier({ investments: async () => investments([position('HK.00700', { currency: 'HKD' })]) })
+      const execute = vi.fn(async (input: { code: string }) => ({ ...SNAPSHOT, code: input.code }))
+      const out = await analystTools({ ...tools(), market_snapshot: { ...tools().market_snapshot, execute } } as ToolSet, d).market_snapshot!.execute!({ code }, { toolCallId: '1', messages: [] })
+      return { d, execute, out }
+    }
+    it('looks a listing up under its one spelling', async () => {
+      const { d, execute } = await snapshotFor('HK.0700')
+      expect(execute).toHaveBeenCalledWith({ code: 'HK.00700' }, expect.anything())
+      expect([...d.quotes.keys()]).toEqual(['HK.00700'])
+    })
+    it('refuses a market the code contradicts', async () => {
+      const { d, execute, out } = await snapshotFor('US.0700.HK')
+      expect(execute).not.toHaveBeenCalled()
+      expect(out).toMatchObject({ error: expect.stringMatching(/US\.0700\.HK/) })
+      expect(d.gaps.join()).not.toMatch(/lookup/)
+    })
+    it('lets an index or a bare ticker be named, without a quote to call on', async () => {
+      for (const [code, name] of [['^HSI', '^HSI'], ['SPY', 'US.SPY']] as const) {
+        const { d } = await snapshotFor(code)
+        expect(d.mentions.has(name)).toBe(true)
+        expect([...d.quotes.keys()]).toEqual(['HK.00700'])
+      }
+    })
+  })
+
+  describe('how a lookup went', () => {
+    const hit = { title: 'AMD wins a large cloud order for its new chips', url: 'https://a.com/amd', content: 'T' }
+    async function look(name: string, output: unknown, input: object = { symbol: 'US.AMD' }) {
+      const d = await dossier()
+      const before = d.book.items().length
+      const real: ToolSet = tools()
+      const set = analystTools({ ...real, [name]: { ...real[name]!, execute: async () => output } }, d, { news: async () => output as never })
+      const out = await set[name]!.execute!(input, { toolCallId: '1', messages: [] }) as Record<string, unknown>
+      return { d, out, added: d.book.items().length - before }
+    }
+
+    it('cites nothing from a failed one, and records the gap', async () => {
+      const failed: Array<[string, unknown, object?]> = [
+        ['earnings_call_transcript', { status: 'unavailable', reason: 'quota_exhausted', message: 'Daily limit reached.' }],
+        ['convert_fx', { ok: false, rate: null, converted: null, from: 'USD', to: 'MYR' }, { amount: 1, from: 'USD', to: 'MYR' }],
+        ['technical_analysis', { error: 'no daily bars available for AMD' }],
+        ['news_pulse', { ticker: [], macro: [], contextual: [], error: 'ticker news search failed', failed: ['ticker'] }],
+        ['market_snapshot', { code: 'US.AMD', lastPrice: 0 }, { code: 'US.AMD' }],
+      ]
+      for (const [name, output, input] of failed) {
+        const r = await look(name, output, input)
+        expect(r.added, name).toBe(0)
+        expect(r.out.source_id, name).toBeUndefined()
+        expect(r.out.error, name).toEqual(expect.any(String))
+        expect(r.d.gaps, name).toEqual([expect.stringMatching(/could not be read/)])
+      }
+    })
+
+    it('keeps what a partly failed one found, and records the gap', async () => {
+      const r = await look('news_pulse', { ticker: [hit], macro: [], contextual: [], error: 'macro news search failed', failed: ['macro'] })
+      expect(r.added).toBe(1)
+      expect(r.d.gaps).toEqual([expect.stringMatching(/only partly/)])
+    })
+
+    it('treats "nothing there" as an answer, not a gap, and cites nothing from it', async () => {
+      for (const [name, output] of [['search_web', { results: [] }], ['earnings_release', { status: 'no_release', ticker: 'AMD' }], ['research_get', { symbol: 'AMD', latest: null, history: [] }]] as const) {
+        const r = await look(name, output, name === 'search_web' ? { query: 'q' } : undefined)
+        expect([r.added, r.d.gaps], name).toEqual([0, []])
+      }
+    })
+  })
+
+  it('ignores a result that arrives after it was told to stop, or after the evidence is closed', async () => {
+    for (const how of ['abort', 'freeze'] as const) {
+      const d = await dossier()
+      const before = d.book.items().length
+      const stop = new AbortController()
+      let answer: (v: unknown) => void = () => {}
+      const set = analystTools({ ...tools(), market_snapshot: { ...tools().market_snapshot, execute: () => new Promise((r) => { answer = r }) } } as ToolSet, d, { signal: stop.signal })
+      const pending = Promise.resolve(set.market_snapshot!.execute!({ code: 'US.NVDA' }, { toolCallId: '1', messages: [] })).catch(() => null)
+      await new Promise(r => setTimeout(r))
+      if (how === 'abort') stop.abort()
+      else d.book.freeze()
+      answer({ ...SNAPSHOT, code: 'US.NVDA', lastPrice: 198 })
+      await pending
+      await new Promise(r => setTimeout(r))
+      expect(d.quotes.get('US.NVDA')!.price, how).toBe(100)
+      expect(d.book.items(), how).toHaveLength(before)
+      expect(d.gaps, how).toEqual([])
+    }
   })
 
   it('opens only filings that are in the evidence', async () => {
@@ -114,13 +245,14 @@ describe('analyst tools', () => {
     expect(await set.read_filing!.execute!({ source_id: id }, ctx)).toMatchObject({ source_id: id, text: 'Full filing text' })
     expect(await set.read_filing!.execute!({ source_id: 'https://evil.example' }, ctx)).toMatchObject({ error: expect.any(String) })
     expect(readFiling).toHaveBeenCalledTimes(1)
+    expect(d.book.get(id)).toMatchObject({ read: true, excerpt: 'Full filing text' })
   })
 
   it('stops after a fixed number of lookups', async () => {
     const d = await dossier()
     const execute = vi.fn(async () => ({ results: [] }))
-    const set = analystTools({ ...tools(), search_news: { ...tools().search_news, execute } }, d)
-    for (let i = 0; i < 30; i++) await set.search_news!.execute!({ query: `q${i}` }, { toolCallId: String(i), messages: [] })
+    const set = analystTools({ ...tools(), search_web: { ...tools().search_web, execute } }, d)
+    for (let i = 0; i < 30; i++) await set.search_web!.execute!({ query: `q${i}` }, { toolCallId: String(i), messages: [] })
     expect(execute.mock.calls.length).toBeLessThanOrEqual(16)
   })
 })
@@ -145,7 +277,59 @@ describe('the dossier the analyst reads', () => {
   })
 })
 
+describe('the size of the dossier', () => {
+  it('stays inside its budget, keeping every holding, open call and gap, and says what it left out', async () => {
+    const held = Array.from({ length: 40 }, (_, i) => `US.H${i}`)
+    const d = await gather(MORNING, { ...deps({ investments: async () => investments(held.map(s => position(s))) }), now: NOW, history: emptyHistory({
+      openCalls: async () => held.map(symbol => ({ symbol, action: 'hold' as const, confidence: 60, reason: 'R.', invalidation: 'I.', priceAtCall: 1, currency: 'USD', createdAt: '2026-12-10T00:00:00Z' })),
+    }) })
+    d.gaps.push('The last gap.')
+    await d.book.add(Array.from({ length: 400 }, (_, i) => ({ kind: 'news' as const, title: `Story number ${i} about company ${i * 7} and its business`, url: `https://a.com/${i}`, excerpt: `${i} `.repeat(900), symbols: i === 399 ? ['US.H1'] : [] })))
+    const text = renderDossier(d)
+    expect(text.length).toBeLessThanOrEqual(120_000)
+    for (const s of held) {
+      expect(text).toContain(`[data-position-${s}]`)
+      expect(text).toContain(`- ${s} hold`)
+    }
+    expect(text).toContain('The last gap.')
+    expect(text).toContain('Story number 399')
+    expect(text).toMatch(/\d+ less relevant items were left out/)
+  })
+})
+
 describe('analyse', () => {
+  it('investigates without the owner\'s amounts, plan or saved facts, and writes with all of them', async () => {
+    const d = await gather(CLOSE, { ...deps({
+      memories: async () => ['The mortgage is RM 654,321.'],
+      netWorth: async () => netWorth([], { net_worth_total: 123_456, cash_total: 7_890 }),
+      investments: async () => investments([position('US.NVDA', { qty: 37, market_value: 4321, weight_pct: 42, day_change_pct: -3 })], { cash_by_currency: { USD: 5555 } }),
+    }), now: NOW, history: emptyHistory({ openCalls: async () => [{ symbol: 'US.NVDA', action: 'hold', confidence: 60, reason: 'Pays for the RM 654,321 loan.', invalidation: 'I.', priceAtCall: 90, currency: 'USD', createdAt: '2026-12-10T00:00:00Z' }] }) })
+    const model = scripted([say('n'), write(content())])
+    await analyse(d, { resolve: agentWith(model).resolve, tools })
+    const [digging, writing] = model.calls.map(c => JSON.stringify(c.prompt))
+    for (const secret of ['654,321', '123,456', '7,890', '4,321', '5,555', '8,000', '37 shares', '2,000', 'mortgage']) {
+      expect(digging, secret).not.toContain(secret)
+    }
+    for (const part of ['42.0% of investments', '-3.00%', 'US.NVDA hold']) expect(digging).toContain(part)
+    for (const part of ['654,321', '123,456', '37 shares']) expect(writing).toContain(part)
+    expect(model.calls[0]!.maxOutputTokens).toBeGreaterThan(0)
+  })
+
+  it('publishes what is sound after a repair that still has a bad item', async () => {
+    const dev = (title: string, id: string) => ({ title, evidence: 'confirmed' as const, sourceIds: [id], meaning: 'M', counterpoint: 'C', symbols: ['US.NVDA'], isNew: true })
+    const bad = content({ developments: [dev('Good', 'data-position-US.NVDA'), dev('Invented', 'news-invented')] })
+    const out = await analyse(await dossier(), { resolve: agentWith(scripted([say('n'), write(bad), write(bad)])).resolve, tools })
+    expect(out.developments.map(x => x.title)).toEqual(['Good'])
+    expect(out.gaps.join()).toMatch(/left out/)
+  })
+
+  it('falls back to the sound part of the first answer when the repair fails', async () => {
+    const dev = (title: string, id: string) => ({ title, evidence: 'confirmed' as const, sourceIds: [id], meaning: 'M', counterpoint: 'C', symbols: ['US.NVDA'], isNew: true })
+    const bad = content({ developments: [dev('Good', 'data-position-US.NVDA'), dev('Invented', 'news-invented')] })
+    const out = await analyse(await dossier(), { resolve: agentWith(scripted([say('n'), write(bad), new Error('overloaded')])).resolve, tools })
+    expect(out.developments.map(x => x.title)).toEqual(['Good'])
+  })
+
   it('digs with tools, then writes from everything found, and releases the agent', async () => {
     const found = content({ calls: [{ symbol: 'US.AMD', action: 'buy', confidence: 60, reason: 'Order win.', sourceIds: ['data-market_snapshot-US.AMD'], invalidation: 'The order is cancelled.' }] })
     const model = scripted([use('market_snapshot', { code: 'US.AMD' }), say('AMD looks mispriced.'), write(found)])
@@ -344,5 +528,15 @@ describe('scorecardText', () => {
     expect(few).toMatch(/too few/i)
     expect(few).not.toMatch(/%/)
     expect(scorecardText({ ...tally(20, 10, 10, 50), byAction: {} })).toMatch(/50%/)
+  })
+  it('keeps holds apart from the calls that took a side', () => {
+    const text = scorecardText({ ...tally(3, 1, 0, null), byAction: { buy: tally(3, 1, 0, null), hold: tally(8, 2, 0, null) }, ungraded: 0 })!
+    expect(text).toMatch(/4 finished directional calls.*3 right, 1 wrong/)
+    expect(text).toMatch(/hold.*8 right, 2 wrong/i)
+    expect(text).not.toMatch(/ungraded|no verdict/i)
+  })
+  it('is still a record with only holds, or only calls that could not be graded', () => {
+    expect(scorecardText({ ...tally(0, 0, 0, null), byAction: { hold: tally(5, 1, 0, null) }, ungraded: 0 })).toMatch(/hold.*5 right/i)
+    expect(scorecardText({ ...tally(0, 0, 0, null), byAction: {}, ungraded: 3 })).toMatch(/3 .*overdue/i)
   })
 })

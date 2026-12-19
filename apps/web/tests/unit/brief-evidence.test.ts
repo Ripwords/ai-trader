@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { EvidenceBook, canonicalUrl, parseWhen, type EvidenceStore, type RawEvidence } from '../../server/lib/briefs/evidence'
+import { EvidenceBook, canonicalUrl, parseWhen, toBriefSource, type EvidenceStore, type RawEvidence } from '../../server/lib/briefs/evidence'
 import { NOW, memoryEvidenceStore } from '../fixtures/briefs'
 
 const LEAD = 'Nvidia said on Thursday that export licences for its H20 chips were approved, easing a block that had cost it billions in China sales this year.'
@@ -59,6 +59,54 @@ describe('EvidenceBook', () => {
     expect(b.items()).toHaveLength(5)
   })
 
+  it('strips only a publisher from a headline, never a clause that changes its meaning', async () => {
+    const b = book()
+    await b.add([
+      story({ title: 'Company updates full year forecast — raises by 5%', url: 'https://a.com/1', excerpt: 'The company raised its forecast.' }),
+      story({ title: 'Company updates full year forecast — cuts by 25%', url: 'https://b.com/2', excerpt: 'The company cut its forecast by far more than anybody had expected it to.' }),
+      story({ title: 'Company updates full year forecast — raises by 5% | The Wall Street Journal', url: 'https://wsj.com/3', excerpt: 'Short.' }),
+    ])
+    expect(b.items().map(i => [i.title, i.copies])).toEqual([['Company updates full year forecast — raises by 5%', 2], ['Company updates full year forecast — cuts by 25%', 1]])
+  })
+
+  it('never puts the words of one article under the link of another', async () => {
+    const b = book()
+    await b.add([story({ excerpt: 'Short lead.' }), story({ url: 'https://other.com/2', excerpt: 'A much longer text from somebody else, who adds a claim of their own.' })])
+    expect(b.items()).toHaveLength(1)
+    expect(b.items()[0]).toMatchObject({ url: 'https://www.reuters.com/tech/nvidia-h20', excerpt: 'Short lead.', copies: 2 })
+  })
+
+  it('recognises the copies of a reported story in a later brief', async () => {
+    const rewrite = story({ title: 'Nvidia gets approval to resume selling H20 chips to China', url: 'https://example.com/3' })
+    const first = book()
+    await first.add([story(), rewrite])
+    const cited = first.items().map(toBriefSource)
+    const [again] = await book(memoryEvidenceStore(), { cited }).add([rewrite])
+    expect(again!.reported).toBe(true)
+    const [moved] = await book(memoryEvidenceStore(), { cited }).add([{ ...rewrite, url: 'https://mirror.com/9' }])
+    expect(moved!.reported).toBe(true)
+  })
+
+  it('caps what one item may hold', async () => {
+    const b = book()
+    await b.add([story({ excerpt: 'x'.repeat(50_000) }), story({ kind: 'filing', url: 'https://www.sec.gov/a', excerpt: 'x'.repeat(50_000) })])
+    const [news, filing] = b.items()
+    expect(news!.excerpt.length).toBeLessThanOrEqual(1_000)
+    expect(filing!.excerpt.length).toBeLessThanOrEqual(6_000)
+  })
+
+  it('takes nothing more once it is frozen, even from a lookup already under way', async () => {
+    let answer: (seen: Map<string, Date>) => void = () => {}
+    const b = book({ touch: items => new Promise((resolve) => { answer = () => resolve(new Map(items.map(i => [i.fingerprint, new Date(0)]))) }) })
+    const pending = b.add([story()])
+    b.freeze()
+    answer(new Map())
+    await pending
+    expect(b.items()[0]!.firstSeenAt).toBe(NOW.toISOString())
+    expect(await b.add([story({ title: 'Amazon raises its 2027 capital spending plan again', url: 'https://a.com/9' })])).toEqual([null])
+    expect(b.items()).toHaveLength(1)
+  })
+
   it('never folds a filing into the news about it', async () => {
     const b = book()
     await b.add([story(), story({ kind: 'filing', url: 'https://www.sec.gov/Archives/edgar/data/1/000000000126000001/a.htm' })])
@@ -94,7 +142,7 @@ describe('EvidenceBook', () => {
   it('registers app data under a readable id without storing it', async () => {
     const store = memoryEvidenceStore()
     const b = book(store)
-    b.addData({ id: 'data-position-US.NVDA', title: 'NVDA position', url: '/research/US.NVDA', excerpt: 'x', symbols: ['US.NVDA'] })
+    b.addData({ id: 'data-position-US.NVDA', title: 'NVDA position', url: '/research/US.NVDA', excerpt: 'x', symbols: ['US.NVDA'], withoutAmounts: null })
     expect(b.get('data-position-US.NVDA')).toMatchObject({ kind: 'data', publisher: null })
     expect(store.rows.size).toBe(0)
   })

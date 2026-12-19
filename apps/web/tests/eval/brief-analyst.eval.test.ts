@@ -30,7 +30,7 @@ const { ApiClient } = await import('../../server/llm/http')
 function emptyTools(): ToolSet {
   const real: ToolSet = makeTools(Object.create(ApiClient.prototype))
   return Object.fromEntries(Object.entries(real).map(([name, def]) =>
-    [name, { ...def, execute: async () => name.startsWith('search_') ? { results: [] } : { error: 'Not available in this eval.' } }]))
+    [name, { ...def, execute: async () => name.startsWith('search_') ? { results: [] } : { status: 'not_found' } }]))
 }
 
 const d = EVAL_ENABLED ? describe : describe.skip
@@ -49,7 +49,7 @@ d('brief analyst', () => {
     for (let run = 0; run < RUNS; run++) {
       const dossier = await dossierFor(c)
       try {
-        briefs.push({ dossier, content: await analyse(dossier, { resolve: () => resolveAgent('brief'), tools: emptyTools }) })
+        briefs.push({ dossier, content: await analyse(dossier, { resolve: () => resolveAgent('brief'), tools: emptyTools, news: async () => ({ ticker: [], macro: [], contextual: [] }) }) })
       }
       catch (err) {
         failures.push(err instanceof Error ? err.message : String(err))

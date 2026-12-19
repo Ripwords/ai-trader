@@ -149,14 +149,24 @@ export class RunnerLanguageModel implements LanguageModelV2 {
     if (options.toolChoice && options.toolChoice.type !== 'auto') warnings.push({ type: 'unsupported-setting', setting: 'toolChoice' })
     const last = options.prompt[options.prompt.length - 1]
     const paused = this.paused
+    // Structured output arrives whole at the end, after whatever the engine said on the way.
+    const wantsJson = options.responseFormat?.type === 'json'
     let events: AsyncGenerator<RunnerEvent>
+    let first: IteratorResult<RunnerEvent>
     if (paused && last?.role === 'tool' && last.content.every(r => paused.callIds.has(r.toolCallId))) {
       this.paused = null
       const results = last.content.map((r) => {
         const { text, isError } = outputText(r.output)
         return { callId: r.toolCallId, output: clip(text, LIVE_TOOL_OUTPUT_CHARS), isError }
       })
-      events = await resumeTurn(paused.turnId, results, options.abortSignal)
+      try {
+        events = await resumeTurn(paused.turnId, results, options.abortSignal)
+        first = await events.next()
+      }
+      catch (err) {
+        await cancelTurn(paused.turnId)
+        throw err
+      }
     }
     else {
       if (paused) await this.release()
@@ -177,11 +187,11 @@ export class RunnerLanguageModel implements LanguageModelV2 {
         webSearch: this.settings.webSearch,
         outputSchema,
       }, this.settings.turnClass, options.abortSignal)
+      first = await events.next()
     }
 
     // Read up to the first event, so an engine that cannot take the turn at
     // all fails here, where a backup can still answer instead.
-    const first = await events.next()
     if (!first.done && first.value.type === 'finish') {
       const o = first.value.outcome
       if (o.kind === 'limit' || o.kind === 'signed-out') {
@@ -198,6 +208,7 @@ export class RunnerLanguageModel implements LanguageModelV2 {
         let n = 0
         let usage = EMPTY_USAGE
         let wroteText = false
+        let heldText = ''
         const closeText = () => {
           if (textId) controller.enqueue({ type: 'text-end', id: textId })
           textId = null
@@ -205,6 +216,17 @@ export class RunnerLanguageModel implements LanguageModelV2 {
         const closeReasoning = () => {
           if (reasoningId) controller.enqueue({ type: 'reasoning-end', id: reasoningId })
           reasoningId = null
+        }
+        const writeText = (delta: string) => {
+          if (!textId) {
+            textId = `t${n++}`
+            controller.enqueue({ type: 'text-start', id: textId })
+          }
+          controller.enqueue({ type: 'text-delta', id: textId, delta })
+          if (delta) {
+            wroteText = true
+            self.produced = true
+          }
         }
         const callIds = new Set<string>()
         try {
@@ -214,15 +236,8 @@ export class RunnerLanguageModel implements LanguageModelV2 {
             switch (ev.type) {
               case 'text-delta':
                 closeReasoning()
-                if (!textId) {
-                  textId = `t${n++}`
-                  controller.enqueue({ type: 'text-start', id: textId })
-                }
-                controller.enqueue({ type: 'text-delta', id: textId, delta: ev.delta })
-                if (ev.delta) {
-                  wroteText = true
-                  self.produced = true
-                }
+                if (wantsJson) heldText += ev.delta
+                else writeText(ev.delta)
                 break
               case 'reasoning-delta':
                 if (!reasoningId) {
@@ -256,6 +271,7 @@ export class RunnerLanguageModel implements LanguageModelV2 {
                   textId = id
                   controller.enqueue({ type: 'text-delta', id, delta: JSON.stringify(ev.output) })
                 }
+                else if (heldText) writeText(heldText)
                 closeText()
                 const o = ev.outcome
                 if (o.kind === 'finished') controller.enqueue({ type: 'finish', finishReason: 'stop', usage })
