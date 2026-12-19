@@ -427,9 +427,14 @@ async function copyMessage(message: UIMessage) {
 }
 const isMessageStreaming = (message: UIMessage) =>
   chat.status !== 'ready' && chat.status !== 'error' && message.id === chat.messages.at(-1)?.id
-/** Retry replaces the newest reply only; an older one would take every later turn with it. */
-const canRetry = (message: UIMessage) =>
+const isLatestFinishedReply = (message: UIMessage) =>
   message.role === 'assistant' && message.id === chat.messages.at(-1)?.id && (chat.status === 'ready' || chat.status === 'error')
+
+function confirmSearch(message: UIMessage, text: string) {
+  if (!isLatestFinishedReply(message)) return
+  chat.clearError()
+  void chat.sendMessage({ text })
+}
 
 function retryReply() {
   chat.clearError()
@@ -787,6 +792,12 @@ const liveStatusText = computed(() => {
                 :ktype="toolOutputOf(part, 'market_kline')!.ktype"
                 :bars="toolOutputOf(part, 'market_kline')!.bars"
               />
+              <SearchConfirmationCard
+                v-else-if="searchConfirmationOf(part)"
+                :query="searchConfirmationOf(part)!"
+                :current="isLatestFinishedReply(message)"
+                @confirm="confirmSearch(message, $event)"
+              />
               <NewsCard
                 v-else-if="searchResultsOf(part)"
                 :results="searchResultsOf(part)!"
@@ -840,7 +851,7 @@ const liveStatusText = computed(() => {
               />
               <p
                 v-else-if="message.role === 'user'"
-                class="whitespace-pre-wrap text-base leading-[1.6] text-[var(--paper-0)]"
+                class="whitespace-pre-wrap [overflow-wrap:anywhere] text-base leading-[1.6] text-[var(--paper-0)]"
               >{{ part.text }}</p>
             </template>
           </template>
@@ -878,7 +889,7 @@ const liveStatusText = computed(() => {
                 @click="startEdit(message)"
               />
             </UTooltip>
-            <UTooltip v-if="canRetry(message)" text="Retry">
+            <UTooltip v-if="isLatestFinishedReply(message)" text="Retry">
               <UButton
                 color="neutral"
                 variant="ghost"

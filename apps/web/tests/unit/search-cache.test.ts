@@ -47,3 +47,17 @@ describe('searchWithFallback caching', () => {
     expect(ofetch).toHaveBeenCalledTimes(3)
   })
 })
+
+describe('search provider order', () => {
+  it.each([
+    ['', 'api.tavily.com', 'api.search.brave.com'],
+    ['brave', 'api.search.brave.com', 'api.tavily.com'],
+    ['tavily', 'api.tavily.com', 'api.search.brave.com'],
+  ])('tries the primary then the backup for SEARCH_PROVIDER="%s"', async (setting, first, second) => {
+    vi.stubEnv('SEARCH_PROVIDER', setting)
+    vi.stubEnv('TAVILY_API_KEY', 't')
+    ofetch.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(braveNews('backup'))
+    expect(await searchWithFallback('news', 'rates', 5)).toMatchObject([{ title: 'backup' }])
+    expect(ofetch.mock.calls.map(([url]) => new URL(url).hostname)).toEqual([first, second])
+  })
+})

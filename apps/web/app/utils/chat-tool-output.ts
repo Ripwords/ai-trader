@@ -23,6 +23,11 @@ export function toolOutputOf<N extends ChatToolName>(part: unknown, name: N): Ch
   return p.output as ChatToolOutput<N>
 }
 
+export function searchConfirmationOf(part: unknown): string | undefined {
+  const output = toolOutputOf(part, 'search_web')
+  return output?.status === 'needs_confirmation' && typeof output.query === 'string' ? output.query : undefined
+}
+
 export function searchResultsOf(part: unknown): ChatToolOutput<'search_web'>['results'] | undefined {
   if (!part || typeof part !== 'object') return undefined
   const p = part as Record<string, unknown>

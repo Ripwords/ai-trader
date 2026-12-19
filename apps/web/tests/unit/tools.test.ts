@@ -397,7 +397,7 @@ describe('tool catalogue', () => {
     delete process.env.BRAVE_API_KEY
     const tools = makeTools(fakeClient() as unknown as ApiClient)
     await expect(
-      (tools['search_web'] as { execute: (args: { query: string; maxResults: number }) => Promise<unknown> }).execute({ query: 'x', maxResults: 3 }),
+      tools.search_web.execute!({ query: 'x', topic: 'finance', kind: 'web', maxResults: 3 }, { toolCallId: 'c', messages: [] }),
     ).rejects.toThrow(/BRAVE_API_KEY|TAVILY_API_KEY|search provider/)
   })
 

@@ -1,5 +1,5 @@
 import { describe, expect, expectTypeOf, it } from 'vitest'
-import { searchResultsOf, toolGuideOf, toolOutputOf, type ChatToolOutput } from '../../app/utils/chat-tool-output'
+import { searchConfirmationOf, searchResultsOf, toolGuideOf, toolOutputOf, type ChatToolOutput } from '../../app/utils/chat-tool-output'
 import type { KLineResponse } from '../../server/llm/http'
 
 const kline = { code: 'US.NVDA', ktype: '1d', bars: [] }
@@ -62,4 +62,15 @@ describe('toolGuideOf', () => {
     expect(toolGuideOf({ type: 'data-tool-guide' })).toBeUndefined()
     expect(toolGuideOf(null)).toBeUndefined()
   })
+})
+
+it('distinguishes a request to confirm a search from saved results and unfinished calls', () => {
+  const query = 'cup final'
+  for (const part of [{ type: 'tool-search_web' }, { type: 'dynamic-tool', toolName: 'search_web' }]) {
+    const done = { ...part, state: 'output-available', output: { status: 'needs_confirmation', query } }
+    expect(searchConfirmationOf(done)).toBe(query)
+    expect(searchResultsOf(done)).toBeUndefined()
+    expect(searchConfirmationOf({ ...done, state: 'input-available' })).toBeUndefined()
+    expect(searchConfirmationOf({ ...done, output: { results: [] } })).toBeUndefined()
+  }
 })

@@ -86,7 +86,7 @@ describe('GET /api/settings/prompts', () => {
     store.overrides = { 'chat.system': override }
     const { prompts } = await list(event()) as { prompts: ListedPrompt[] }
     expect(prompts.find(p => p.id === 'chat.system')).toMatchObject({
-      override, retiredToolWarnings: ['search_news was retired. Use search_web(kind="news").'],
+      override, retiredToolWarnings: ['search_news was retired. Use search_web(kind="news", topic=...).'],
     })
     expect(prompts.find(p => p.id === 'chat.title')).toMatchObject({ retiredToolWarnings: [] })
     expect(store.writes).toEqual([])

@@ -25,10 +25,55 @@ const run = (name: string, input: Record<string, unknown>) =>
 beforeEach(() => vi.clearAllMocks())
 
 describe('search_web', () => {
+  const query = 'cup final score'
+  const phrase = `Yes, search the web for: ${query}`
+  const pending = { status: 'needs_confirmation', query }
+  function search(latestUserText?: string, latestUserMessageId?: string) {
+    const set: ToolSet = makeTools({} as ApiClient, { latestUserText, latestUserMessageId })
+    return (topic: string, q = query) =>
+      set.search_web!.execute!({ query: q, topic }, { toolCallId: 'c', messages: [] })
+  }
+
+  it.each([{}, { topic: 'sports' }, { topic: 'other', query: '  ' }])('rejects invalid input %j', async (input) => {
+    const schema = asSchema(tools.search_web!.inputSchema)
+    expect(await schema.validate!({ query, ...input })).toMatchObject({ success: false })
+  })
+
+  it.each(['finance', 'economy', 'investing', 'money_tools'])('searches immediately for %s', async (topic) => {
+    await search('look it up', topic)(topic, 'broker fees')
+    expect(searchWithFallback).toHaveBeenCalledWith('web', 'broker fees', 5)
+  })
+
+  it.each([undefined, 'yes', query, 'Yes, search the web for: cup final', `${phrase} today`, `${phrase}s`, `no${phrase}`])(
+    'requires confirmation for the whole query in the newest message (%s)', async (text) => {
+      expect(await search(text)('other')).toEqual(pending)
+      expect(searchWithFallback).not.toHaveBeenCalled()
+    },
+  )
+
+  it('spends one confirmation across parallel calls and retries, allowing a new message', async () => {
+    const text = 'OK, YES,  search the web for:  Cup  final\nSCORE  '
+    const run = search(text, 'confirm')
+    expect(await Promise.all([run('other', `  ${query} `), run('other')])).toEqual([{ results: [] }, pending])
+    expect(await search(phrase, 'confirm')('other')).toEqual(pending)
+    expect(await search(phrase, 'again')('other')).toEqual({ results: [] })
+    expect(searchWithFallback).toHaveBeenCalledTimes(2)
+  })
+
+  it('shares three slots across parallel searches and retries, without charging blocked calls', async () => {
+    const run = search(phrase, 'parallel')
+    await run('other', 'recipe')
+    const results = await Promise.allSettled([run('other'), run('finance'), run('investing'), run('economy')])
+    expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(3)
+    await expect(search(phrase, 'parallel')('money_tools')).rejects.toThrow(/3 web searches/)
+    expect(searchWithFallback).toHaveBeenCalledTimes(3)
+    expect(await search(phrase, 'next')('finance')).toEqual({ results: [] })
+  })
+
   it('keeps web defaults and passes the news mode and result limit to the provider', async () => {
-    expect(await run('search_web', { query: 'EPS' })).toEqual({ results: [] })
+    expect(await run('search_web', { topic: 'finance', query: 'EPS' })).toEqual({ results: [] })
     expect(searchWithFallback).toHaveBeenCalledWith('web', 'EPS', 5)
-    await run('search_web', { query: 'rates', kind: 'news', maxResults: 12 })
+    await run('search_web', { topic: 'economy', query: 'rates', kind: 'news', maxResults: 12 })
     expect(searchWithFallback).toHaveBeenCalledWith('news', 'rates', 12)
   })
 })

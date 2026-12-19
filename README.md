@@ -10,7 +10,7 @@ Self-hosted trading copilot. Chat with an AI that has tools for moomoo market da
 - Ask `show NVDA daily` → real candlestick chart inline.
 - Ask `what's on my watchlist?` → list pulled from your real moomoo account.
 - Ask `add US.AAPL to my watchlist` / `remove US.NVDA` → mutates moomoo's watchlist, and the sidebar reloads when the reply finishes. A rejected add (for example a code without its market prefix) shows the reason above the list and leaves the list in place.
-- Ask `any news on NVDA?` → Tavily-powered news cards.
+- Ask `any news on NVDA?` → stock, market and peer news from Yahoo Finance.
 - Ask `show me my portfolio` → real positions + cash from your paper or live moomoo account; Ghostfolio MCP can add tracker/reconciliation context when configured.
 - Ask for a full ticker analysis → TradingAgents runs analysts, bull/bear debate, risk review, and a portfolio-manager verdict.
 - Ask `should I buy NVDA?` or `which of these should I add to?` → before the assistant recommends buying or adding to a stock, it gets a debate verdict for that ticker without being asked (see [Debate before a buy](#debate-before-a-buy)).
@@ -28,7 +28,7 @@ Self-hosted trading copilot. Chat with an AI that has tools for moomoo market da
   - a Claude plan (for Claude Code) or a ChatGPT plan (for Codex).
 
   You set these up in the app under Settings, not in `.env`.
-- (Optional but recommended) Tavily API key for news/web search — without it, search tools surface a clean error message and the rest still works
+- Optional Tavily or Brave key for chat web searches and the management section of a requested deep dive. Stock news works without a search key.
 
 ## First run
 
@@ -43,7 +43,9 @@ cp .env.example .env
 #                        generate with `openssl rand -base64 32`. Leave it empty to use API keys only.
 #   The web service refuses to start while INTERNAL_BEARER or ENCRYPTION_KEY is
 #   the `change-me…` example value or shorter than 32 characters.
-#   TAVILY_API_KEY     — tvly-… key for news/web search (optional)
+#   TAVILY_API_KEY     — primary web search key (optional)
+#   BRAVE_API_KEY      — backup web search key (optional)
+#   SEARCH_PROVIDER    — tavily by default, set to brave to try Brave first
 #   SEC_USER_AGENT     — "<app> <email>" sent to SEC EDGAR for earnings releases (has a default)
 #   POSTGRES_PORT      — host port for postgres (default 5432; override if 5432 is taken)
 #   RESEND_*, VAPID_*  — email and push for alerts/reminders (optional; see Notifications & reminders)
@@ -561,7 +563,7 @@ Type `/tools` to see the tools and shortcuts available to the selected agent, gr
 | **Market data** | a price now, a chart, or the order book for one symbol. |
 | **Research** | to dig into one company: what its last earnings really said (`earnings_release`, `earnings_surprise`, `earnings_call_transcript`, `estimate_revisions`), DCF valuation, cheapest names on your watchlist, technicals, a full research memo or a sharp first-principles question. |
 | **Agent research runs** | a rated verdict from the multi-agent pipeline. Watch it here ("run the agents on NVDA") or start it in the background and get notified ("research AMD in the background"). Ask "is it done?", "what did the agents conclude?" or "how has my thesis changed?" afterwards. The assistant also runs one on its own before it recommends a buy. |
-| **News & web** | why a stock moved (ticker plus macro and peer news), news on a theme or sector, or a general web search. |
+| **News & web** | why a stock moved (ticker plus macro and peer news), news on a theme or sector, or up to three web searches per message. Finance, the economy, investing and money tools search immediately. For other topics, review the query and select **search the web** to approve it once. |
 | **Watchlist** | to see, add or remove watchlist symbols. |
 | **Alerts & reminders** | a price alert (above, below, or a big daily move) or a timed reminder, delivered by email and push. |
 | **Algo trading** | to list or backtest your strategies, see recent signals, or flip the kill switch. |
@@ -608,7 +610,7 @@ The assistant chooses automatically from up to 51 tools using their descriptions
 |---|---|
 | market | `market_kline`, `market_snapshot`, `market_order_book` |
 | watchlist | `watchlist_list`, `watchlist_add`, `watchlist_remove` |
-| news / web | `news_pulse` (stock news + the macro/sector context behind a move), `search_web` (general search by default, `search_web(kind="news")` for topical news) |
+| news / web | `news_pulse` (stock news + the macro/sector context behind a move), `search_web` (requires a topic, with optional `kind="news"` for recent coverage) |
 | broker (moomoo) | `trade_accounts`, `trade_account_overview`, `trade_portfolio`, `trade_orders`, `trade_fills` (today by default, pass `start`/`end` for history), `trade_place_order`, `trade_propose_order` (queues an order for approval; places nothing), `trade_modify_order`, `trade_cancel_order` |
 | portfolio | `investment_portfolio`, `investment_performance`, `holdings_context`, `portfolio_performance`, `portfolio_mpt_analysis`, `convert_fx`, `planning_get` (the plan tab), `planning_update` (changes the plan), `portfolio_rebalance_plan` (trades to reach the target; places nothing) |
 | research | `agents_debate`, `research_start`, `research_get` (verdict and status by default, `view="history"` for thesis history), `investment_research` (memo presets or `preset="question"`), `value_stock`, `value_screen`, `technical_analysis`, `earnings_release` (latest SEC 8-K press release), `earnings_surprise` (actual vs consensus), `earnings_call_transcript` (prepared remarks + analyst Q&A), `estimate_revisions` (how consensus moved; revenue consensus per print) |
