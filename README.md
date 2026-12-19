@@ -201,6 +201,8 @@ The rating is the one after the valuation check. A sell whose debate supports on
 - A debate that finished in the last 7 days is reused. Only the newest finished one for the stock counts, even if an older one agrees. A run already in progress for the stock is used too, whoever started it.
 - New debates per brief: 3 for a morning brief, with one kept for a new idea when there is one, 1 for an event brief and 0 for open, midday and close briefs, which only reuse.
 - At most 5 new debates a day across all briefs, counted in your timezone. The highest confidence goes first.
+- A debate that hits a plan limit uses no place in the brief or the day. The brief uses recent decisions and skips the remaining checks while the limit holds. If no reset time is given, it assumes one hour.
+- If you switch the debate agents or the limit resets before publication, the brief can try the affected stock once more if there is time. A debate lost in a restart is never retried for that brief.
 - One debate runs at a time across the whole app, and a brief waits for one you started. One you start while a brief's debate is running waits its turn.
 
 A debate started for a brief sends no push of its own and queues no order by itself. Briefs written before this rule show no **Agents agree** line.

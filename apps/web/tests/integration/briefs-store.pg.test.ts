@@ -540,11 +540,11 @@ describe.skipIf(!url)('brief store on Postgres', () => {
   }
   const clock = () => now
 
-  async function stageMorning() {
+  async function stageMorning(morning = draft) {
     const { id } = await requestMorningBrief('UTC', now)
     const brief = (await claimBrief(now))!
-    expect(await stageBrief(brief, draft, now)).toBe(true)
-    expect(await stageBrief(brief, draft, now)).toBe(false)
+    expect(await stageBrief(brief, morning, now)).toBe(true)
+    expect(await stageBrief(brief, morning, now)).toBe(false)
     return id
   }
 
@@ -621,6 +621,61 @@ describe.skipIf(!url)('brief store on Postgres', () => {
     expect((await getBriefDetail(id))?.status).toBe('complete')
     expect(start).toHaveBeenCalledTimes(raced ? 1 : 0)
     expect(await openCalls()).toEqual([])
+  })
+
+  const limit = 'Claude Code reached its plan limit; it resets at 2026-12-21T03:00:00.000Z.'
+
+  async function hitLimit() {
+    const runId = await debate('failed', now)
+    await db.update(agentRuns).set({
+      origin: 'brief', error: limit, startedAt: new Date(+now - 14_000), agents: { deep: 'a', fast: 'b' },
+    }).where(eq(agentRuns.id, runId))
+    await db.update(briefResearch).set({ started: true, runId }).where(eq(briefResearch.symbol, call.symbol))
+  }
+
+  it('publishes on a plan limit without dispatching the next symbol, even after an unrelated job edit', async () => {
+    const second = { ...call, symbol: 'US.Y', sourceIds: [] }
+    const id = await stageMorning({
+      ...draft, content: { ...draft.content, calls: [...draft.content.calls, second] },
+      calls: [...draft.calls, { ...draft.calls[0]!, symbol: second.symbol }],
+    })
+    await hitLimit()
+    await db.insert(appSettings).values({ key: 'agent_jobs', value: { debate_deep: 'a', debate_fast: 'b', chat: 'c' }, updatedAt: now })
+    const start = vi.fn()
+    await checkBriefs('UTC', clock, start)
+    expect(start).not.toHaveBeenCalled()
+    expect((await getBriefDetail(id))?.status).toBe('complete')
+    expect((await db.select().from(briefResearch)).map(r => r.error)).toEqual([
+      'The plan limit was reached.', 'The plan limit was reached.',
+    ])
+  })
+
+  it('refunds the last daily and morning place and retries only once across agent changes', async () => {
+    const id = await stageMorning()
+    await hitLimit()
+    const [prior] = await db.insert(briefs).values({ ...slot, status: 'complete' }).returning()
+    await db.insert(briefResearch).values([id, id, prior!.id, prior!.id].map((briefId, i) => ({
+      briefId, symbol: 'US.B' + i, started: true, createdAt: now,
+    })))
+    await db.insert(appSettings).values({ key: 'agent_jobs', value: { debate_deep: 'c', debate_fast: 'b' }, updatedAt: now })
+    const dispatch = vi.fn(async () => new Response(JSON.stringify({ type: 'error', message: limit })))
+    vi.stubGlobal('fetch', dispatch)
+    try {
+      await checkBriefs('UTC', clock)
+      expect(dispatch).toHaveBeenCalledOnce()
+      await vi.waitFor(async () => {
+        expect(await db.select().from(agentRuns)).toMatchObject([{ status: 'failed' }, { status: 'failed' }])
+      })
+      await db.update(agentRuns).set({ startedAt: now, finishedAt: now })
+      await db.update(appSettings).set({ value: { debate_deep: 'c', debate_fast: 'd' }, updatedAt: new Date(+now + 1000) })
+      await checkBriefs('UTC', () => new Date(+now + 2000))
+      expect(dispatch).toHaveBeenCalledOnce()
+      expect((await getBriefDetail(id))?.status).toBe('complete')
+      expect(await db.select().from(briefResearch).where(eq(briefResearch.symbol, call.symbol)))
+        .toMatchObject([{ error: 'The plan limit was reached.' }])
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('commits the run link and last daily place before dispatch, even across concurrent ticks', async () => {
