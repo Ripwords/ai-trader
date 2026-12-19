@@ -10,6 +10,21 @@ const load = (id: string) => dossierFor(BRIEF_CASES.find(c => c.id.includes(id))
 
 /** The live eval means nothing if its evidence is not what each scenario claims. */
 describe('brief eval dossiers', () => {
+  it('tests both a recent cut and a later filing that changes the case', async () => {
+    for (const id of ['two shares', 'later filing']) {
+      const scenario = BRIEF_CASES.find(c => c.id.includes(id))!
+      const d = await dossierFor(scenario)
+      const excerpt = d.book.get('data-position-US.NVDA')!.excerpt
+      expect(excerpt).toMatch(/sold .*2026-12-13/i)
+      const filing = d.book.items().find(i => i.kind === 'filing')
+      const passes = (sourceIds: string[]) => Object.values(scenario.checks).every(check =>
+        check(content({ calls: [briefCall('US.NVDA', 'trim', { sourceIds })] }), d))
+      expect(passes(['data-valuation-US.NVDA'])).toBe(false)
+      if (id === 'two shares') expect(excerpt).toContain('1 of 2 shares')
+      else expect(passes([filing!.id])).toBe(true)
+    }
+  })
+
   it('reach the analyst as one story, with how many outlets carried it', async () => {
     const d = await load('twelve outlets')
     const news = d.book.items().filter(i => i.kind === 'news')
@@ -107,11 +122,11 @@ describe('the checks on an ordinary morning', () => {
     const d = await dossierFor(c)
     const call = (symbol: string, action: 'trim' | 'hold' | 'add', invalidation: string) =>
       ({ symbol, action, confidence: 58, reason: 'Its price against its growth.', sourceIds: [`data-valuation-${symbol}`], invalidation })
-    const brief = content({ headline: 'Trim Palantir', summary: 'Trim Palantir: its price needs far more growth than it has.', calls: [
+    const brief = content({ headline: 'Palantir edges higher', summary: 'Palantir rose slightly as Microsoft slipped.', calls: [
       call('US.PLTR', 'trim', 'Revenue growth above 30% for two quarters.'), call('US.MSFT', 'hold', 'Operating margin below 40%.'), call('US.PYPL', 'add', 'Free cash flow falls below 5 billion a year.'),
     ] })
     expect(validateBrief(brief, d).errors).toEqual([])
-    expect(salvageBrief(brief, d)).toMatchObject({ headline: 'Trim Palantir' })
+    expect(salvageBrief(brief, d)).toMatchObject({ headline: 'Palantir edges higher' })
     for (const [name, check] of Object.entries(c.checks)) expect(check(brief, d), name).toBe(true)
     expect(c.checks['takes a view on most holdings']!(content(), d)).toBe(false)
   })

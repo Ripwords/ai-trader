@@ -12,7 +12,7 @@ import { EVAL_ENABLED, RUNS, SCENARIO_TIMEOUT_MS, saveReport } from './support/h
  *
  *   EVAL_LLM=1 DATABASE_URL=... ENCRYPTION_KEY=... npx vitest run tests/eval/brief-analyst
  *
- * Costs two or three model calls per run: 6 scenarios x EVAL_RUNS (default 3).
+ * Costs two or three model calls per run: 8 scenarios x EVAL_RUNS (default 3).
  */
 
 vi.mock('../../server/lib/llm-cost', () => ({ recordUsageSafely: async () => {} }))
@@ -55,7 +55,16 @@ d('brief analyst', () => {
         failures.push(err instanceof Error ? err.message : String(err))
       }
     }
-    const passed = Object.entries(c.checks).map(([name, check]) => [name, briefs.filter(b => check(b.content, b.dossier)).length] as const)
+    const checks = {
+      ...c.checks,
+      'keeps the brief short': (b: BriefContent) => {
+        const words = (s: string) => s.trim().split(/\s+/).length
+        return words(b.headline) < 12 && words(b.summary) <= 40 && b.developments.length <= 4 && b.watch.length <= 3
+          && b.developments.every(x => words(x.title) < 12 && words(x.meaning) < 30 && words(x.counterpoint) < 20)
+          && b.calls.every(x => words(x.reason) < 25 && words(x.invalidation) < 15)
+      },
+    }
+    const passed = Object.entries(checks).map(([name, check]) => [name, briefs.filter(b => check(b.content, b.dossier)).length] as const)
     results.push({ id: c.id, rates: Object.fromEntries(passed.map(([name, n]) => [name, `${n}/${RUNS}`])), failures, briefs: briefs.map(b => b.content) })
     const floor = Math.ceil((RUNS * 2) / 3)
     expect(passed.filter(([, n]) => n < floor).map(([name, n]) => `${name} ${n}/${RUNS}`), failures.join('\n')).toEqual([])

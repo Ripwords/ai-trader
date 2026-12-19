@@ -84,6 +84,8 @@ export function fundamentals(symbol: string, over: Partial<FinancialMetrics> = {
 export function quietSources(over: Partial<GatherSources> = {}): GatherSources {
   return {
     investments: async () => investments([position('US.NVDA'), position('US.AMZN')]),
+    fills: async () => [],
+    lotSize: async () => 100,
     netWorth: async () => netWorth([tracked('NVDA', { name: 'NVIDIA Corporation' }), tracked('AMZN', { name: 'Amazon.com, Inc.' }), tracked('GF_KWSP', { name: 'KWSP pension', currency: 'MYR', market_value: 91_000, investment: 80_000 })]),
     planSettings: async () => ({ ...DEFAULT_PLANNING_SETTINGS, monthly_contribution: 2000 }),
     memories: async () => [],

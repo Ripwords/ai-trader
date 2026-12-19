@@ -17,6 +17,7 @@ import { getTradingSettings } from '../trading-settings'
 import { getFxRate, toYahooSymbol } from '../yahoo'
 import { isInSession, isWeekday, marketForSymbol, SESSIONS } from './calendar'
 import { freshQuote } from './events'
+import { boardLot, saleShares } from './positions'
 import { getBriefSettings } from './settings'
 
 const DAY = 86_400_000
@@ -60,9 +61,7 @@ function confirmed(debate: Debate | null, now: Date): debate is Debate {
 
 const currencies = { US: 'USD', HK: 'HKD', CN: 'CNY', MY: 'MYR', SG: 'SGD', JP: 'JPY' }
 
-export function boardLot(symbol: string, lot?: number | null) {
-  return lot ?? (symbol.startsWith('US.') ? 1 : symbol.startsWith('MY.') ? 100 : null)
-}
+export { boardLot }
 
 export function brokerPrice(symbol: string, snap: Pick<BrokerSnapshot, 'quoteTime' | 'lastPrice' | 'prevClosePrice'>, now: Date) {
   const market = marketForSymbol(symbol)
@@ -144,8 +143,7 @@ export function decideOrders(facts: OrderFacts[], now: Date) {
       const available = cash - (f.reserved ?? 0) - used
       qty = Math.floor(Math.min(planned, available / price) / lot) * lot
     } else {
-      const shares = Math.min(f.sellable ?? 0, f.held / (call.action === 'trim' ? 3 : 1))
-      qty = Math.floor(shares / lot) * lot
+      qty = saleShares(f.held, lot, call.action === 'trim', f.sellable ?? 0)
     }
     if (!Number.isSafeInteger(qty) || qty < 1) { skip('less than one board lot'); continue }
     if (needsDebate(f)) {

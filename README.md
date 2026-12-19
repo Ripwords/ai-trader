@@ -172,20 +172,21 @@ Settings → **prompts** lists the instructions each model gets, grouped as Chat
 
 A brief says what changed for your holdings, what it means, and which calls need a decision. `/briefs` shows the newest finished one first, with the earlier ones beside it. On a phone they are below it, and **all briefs** near the top jumps to them. Once there is more than one kind of brief, a menu filters the list.
 
-A brief reads in this order:
+The headline leads with the biggest news. Up to two sentences explain what moved your money and why. An event brief also says what triggered it.
 
-1. The headline and a short summary. An event brief also says why it was raised.
-2. **Calls for you to decide**: buy, add, trim or sell. Each has its reason, what would prove it wrong ("Wrong if"), the price at the call, and a **review order** link when an order for it is waiting under Orders → Approvals.
-3. **What happened and what it means**: each development with how well it is sourced (confirmed, reported or speculative), whether it is new or already reported in an earlier brief, the strongest argument against the reading, and its sources with publisher and time.
-4. **Holds** with their reason (what would change each one, its price and sources are folded), then **what to watch**.
-5. **What not to rely on** lists missing data and warns when sources disagree.
-6. Holdings with **no view**, folded. No view means the evidence is too thin to judge.
+**What happened** covers up to four developments. Each explains the effect on your holdings, the strongest counterpoint and how well the sources support it.
+
+**Calls** gives the reason for each decision and what would prove it wrong. When a proposed order is waiting under Orders → Approvals, **review order** takes you there. The rest is folded, including holds, holdings with no view, what to watch and gaps in the evidence. **No view** means there was too little evidence to judge.
 
 With **Queue orders for approval** on, an order can arrive a few minutes after the brief, especially if a research debate is still running. While the page is visible, it checks each minute for an order on an unanswered buy, add, trim or sell. These checks stop 24 hours after the first call. The **review order** link appears without a reload. The page keeps following an order while it waits for approval or is being submitted.
 
 ### What the analyst checks
 
 The analyst checks up to 20 holdings per brief, prioritising larger positions and bigger moves. If that leaves some out, the brief says how many it checked.
+
+The app reads the last 90 days of trades across live moomoo accounts. If you sold shares in the last 30 days, another trim or sale requires a filing or news about that holding published after your sale. Valuation alone is insufficient. If trade history is unavailable, the brief flags the gap and cannot apply this check.
+
+A trim sells a third of the holding rounded down to whole board lots. With four US shares that means selling one. With two, a third is below the minimum sale, so the analyst cannot suggest a trim. A sell means closing the position.
 
 For each company, the analyst weighs the price against trailing and expected earnings, revenue and earnings growth against the same quarter last year, and measures of business quality such as operating margin, net margin and debt relative to equity. For a fund, the valuation evidence is limited to the earnings multiple of its holdings and where its price sits in the past year's range.
 

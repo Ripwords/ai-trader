@@ -14,6 +14,45 @@ const item = (title: string, url: string, published_date = '2026-12-18T10:00:00Z
 afterEach(() => { vi.useRealTimers() })
 
 describe('gather', () => {
+  it('reads fills once per live account and keeps the share counts out of searches', async () => {
+    const fills = vi.fn<GatherSources['fills']>(async ({ acc_id }) => acc_id === '1' ? [
+      { code: 'AAPL', side: 'SELL', qty: 2, fill_at: '2026-12-14T09:30:00' },
+      { code: 'US.AAPL', side: 'BUY', qty: 5, fill_at: '2026-11-27T10:00:00' },
+      { code: 'US.AAPL', side: 'SELL', qty: 50, fill_at: '2026-09-01T10:00:00' },
+    ] : [{ code: 'US.AAPL', side: 'SELL', qty: 1, fill_at: '2026-12-14T14:10:00' }])
+    const d = await run({ fills, investments: async () => investments([
+      position('US.AAPL', { qty: 4.01 }), position('US.PLTR', { qty: 2 }), position('HK.00700', { qty: 100 }),
+    ], { accounts: ['1', '2'] }) })
+    expect(fills.mock.calls).toEqual(['1', '2'].map(acc_id => [{ acc_id, trd_env: 'REAL', start: '2026-09-19', end: '2026-12-18' }]))
+    const apple = d.book.get('data-position-US.AAPL')!
+    expect(apple.excerpt).toMatch(/bought 5 shares on 2026-11-27/i)
+    expect(apple.excerpt).toMatch(/sold 3 shares on 2026-12-14/i)
+    expect(apple.excerpt).not.toContain('2026-09-01')
+    expect(apple.excerpt).toContain('a trim would sell 1 of 4.01 shares')
+    expect(apple.withoutAmounts).not.toMatch(/shares|sold|bought|trim/)
+    expect(d.book.get('data-position-US.PLTR')!.excerpt).toContain('too small to trim: the smallest sale is 1 of 2 shares')
+    expect(d.book.get('data-position-HK.00700')!.excerpt).toContain('a sale closes the position')
+  })
+
+  it('does not turn an unreadable quantity into a claim that the owner never sold', async () => {
+    const d = await run({ fills: async () => [{ code: 'US.AMZN', side: 'SELL', qty: 0, fill_at: '2026-12-14T09:30:00' }] })
+    expect(d.positions.get('US.AMZN')?.facts.salesRead).toBe(false)
+    expect(d.positions.get('US.NVDA')?.facts.salesRead).toBe(true)
+    expect(d.gaps.join()).toMatch(/trade history.*AMZN/i)
+    expect(d.book.get('data-position-US.AMZN')!.excerpt).not.toMatch(/no trades|no sales/i)
+  })
+
+  it('keeps a failed history or lot read visible', async () => {
+    const d = await run({
+      investments: async () => investments([position('HK.00700')], { unread_accounts: ['2'] }),
+      fills: async ({ acc_id }) => { if (acc_id === '2') throw new Error('limit'); return [] },
+      lotSize: async () => null,
+    })
+    expect(d.gaps.join()).toMatch(/trade history/i)
+    expect(d.gaps.join()).toMatch(/lot size/i)
+    expect(d.book.get('data-position-HK.00700')!.excerpt).not.toMatch(/no sales|no trades/i)
+  })
+
   it('keeps investments and net worth as separate pieces of evidence', async () => {
     const d = await run()
     expect(d.gaps).toEqual([])
