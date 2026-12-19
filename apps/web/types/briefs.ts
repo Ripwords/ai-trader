@@ -55,36 +55,58 @@ export type CallAction = typeof CALL_ACTIONS[number]
 export const EVIDENCE_LEVELS = ['confirmed', 'reported', 'speculative'] as const
 
 export const briefContentSchema = z.object({
-  headline: z.string().min(1).max(160),
-  summary: z.string().min(1).max(1200),
+  headline: z.string().min(1).max(100),
+  summary: z.string().min(1).max(320),
   developments: z.array(z.object({
-    title: z.string().min(1).max(160),
+    title: z.string().min(1).max(100),
     evidence: z.enum(EVIDENCE_LEVELS),
     /** Ids of gathered evidence, never free-form URLs. */
     sourceIds: z.array(z.string()).min(1),
     /** What it means beyond the headline: who gains or loses, and through what mechanism. */
-    meaning: z.string().min(1).max(800),
+    meaning: z.string().min(1).max(260),
     /** The strongest reason that reading could be wrong or already priced in. */
-    counterpoint: z.string().min(1).max(400),
+    counterpoint: z.string().min(1).max(200),
     symbols: z.array(z.string()),
     /** False when an earlier brief already reported it and nothing has changed. */
     isNew: z.boolean(),
-  })).max(8),
+  })).max(5),
   calls: z.array(z.object({
     symbol: z.string().min(1).max(32),
     action: z.enum(CALL_ACTIONS),
     /** Chance the call proves right at its final horizon by the grading rule, in percent. */
     confidence: z.number().int().min(0).max(100),
-    reason: z.string().min(1).max(600),
+    reason: z.string().min(1).max(220),
     sourceIds: z.array(z.string()),
     /** The observable fact that would make the call wrong. */
-    invalidation: z.string().min(1).max(300),
+    invalidation: z.string().min(1).max(160),
   })).max(60),
-  watch: z.array(z.string().max(240)).max(6),
+  watch: z.array(z.string().max(160)).max(3),
   /** What could not be read, so silence is never mistaken for "nothing happened". */
-  gaps: z.array(z.string().max(240)),
+  gaps: z.array(z.string().max(160)),
 })
-export type BriefContent = z.infer<typeof briefContentSchema>
+
+/** What one holding looks like before a sale, so a trim that would empty it is never a surprise. */
+export interface PositionFacts {
+  held: number
+  /** Shares a trim would sell: a third, in whole lots. Null when that is less than one lot. */
+  trimShares: number | null
+  /** The owner's newest sale in the last 90 days. Null when there is none, or when salesRead is false. */
+  lastSale: { date: string, shares: number } | null
+  /** False when the trade history could not be read. */
+  salesRead: boolean
+}
+
+/** Set by code from what was gathered, never by the model. */
+export interface BriefFigures {
+  /** The investments total since the previous close. Null parts are unknown. */
+  day: { changePct: number | null, change: number | null, currency: string } | null
+  /** The largest moves by effect on the investments total, at most four. */
+  movers: Array<{ symbol: string, changePct: number }>
+  positions: Record<string, PositionFacts>
+}
+
+/** Briefs written before 2026-12-20 have no figures and longer texts. */
+export type BriefContent = z.infer<typeof briefContentSchema> & { figures?: BriefFigures }
 
 export interface BriefSource {
   id: string
