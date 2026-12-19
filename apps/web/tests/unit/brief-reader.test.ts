@@ -6,7 +6,7 @@ import BriefReader from '../../app/components/briefs/BriefReader.vue'
 import BriefScorecard from '../../app/components/briefs/BriefScorecard.vue'
 import { DATA_ONLY_GAP } from '../../server/lib/briefs/present'
 import type { BriefCallView, BriefDetail, BriefListItem, ScorecardView } from '../../server/lib/briefs/read'
-import { briefCall, briefContent, briefSource } from './support/brief-fixtures'
+import { briefCall, briefContent, briefFigures, briefSource } from './support/brief-fixtures'
 
 const ID = '3f2a9c10-aaaa-4bbb-8ccc-1234567890ab'
 const stubs = {
@@ -28,31 +28,90 @@ function read(over: Partial<BriefDetail> = {}) {
 }
 
 describe('BriefReader', () => {
-  it('labels warnings about conflicting figures', () => {
-    const warning = 'Palantir’s P/E differs by source.'
-    const section = read({ content: briefContent({ gaps: [warning] }) }).findAll('section').find(s => s.text().includes(warning))!
-    expect(section.get('h2').text()).toBe('What not to rely on')
-  })
+  const fold = (w: ReturnType<typeof read>, label: string) => w.findAll('details').find(d => d.get('summary').text() === label)!
+  /** What is read without opening anything. */
+  const atAGlance = (w: ReturnType<typeof read>) => {
+    const root = w.element.cloneNode(true) as Element
+    root.querySelectorAll('details:not([open])').forEach(d => d.replaceChildren(...d.querySelectorAll(':scope > summary')))
+    return root.textContent!
+  }
 
-  it('reads headline, decisions, developments, holds, watch, gaps, then no view', () => {
-    const text = read({ content: briefContent({ gaps: ['Filings were unavailable.'] }) }).text()
-    const order = ['Chip export rules tighten', 'Two holdings are exposed.', 'US.AAA', 'New export licence rule', 'US.BBB', 'reports on Tuesday', 'Filings were unavailable.', '1 holding with no view']
+  it('reads headline, summary, figures, what happened, to decide, holds, no view, watch, then gaps', () => {
+    const text = atAGlance(read({ content: briefContent({ figures: briefFigures(), gaps: ['Filings were unavailable.'] }) }))
+    const order = [
+      'Chip export rules tighten', 'Two holdings are exposed.', 'Investments', 'New export licence rule', 'Trim', 'reason for US.AAA',
+      '1 hold, no change', '1 holding with no view', '1 thing to watch', '1 thing not to rely on',
+    ]
     const at = order.map(t => text.indexOf(t))
     expect(at).not.toContain(-1)
     expect(at).toEqual([...at].sort((a, b) => a - b))
   })
 
-  it('gives a decision its reason, invalidation, price and order link', () => {
-    const w = read()
-    for (const t of ['Trim', 'confidence 60%', 'reason for US.AAA', 'Wrong if: limit for US.AAA', 'USD 100.00 at the call', 'order to sell 10 is waiting']) expect(w.text()).toContain(t)
-    expect(w.find('a[href="/orders?tab=approvals"]').exists()).toBe(true)
+  it('keeps everything else one tap away', () => {
+    const w = read({ content: briefContent({ gaps: ['Filings were unavailable.'] }) })
+    const glance = atAGlance(w)
+    for (const t of ['The rule was expected.', 'story s1', 'Wrong if', '60%', 'reason for US.BBB', 'reason for US.CCC', 'reports on Tuesday', 'Filings were unavailable.', 'Confirmed', 'USD 100.00']) {
+      expect(glance).not.toContain(t)
+    }
+    expect(fold(w, 'why, and sources').text()).toContain('The rule was expected.')
+    expect(fold(w, 'why, and sources').text()).toContain('Example News · Sat, 19 Dec 2026, 05:30')
+    for (const t of ['confidence 60%', 'Wrong if: limit for US.AAA', 'USD 100.00 at the call']) expect(fold(w, 'details').text()).toContain(t)
+    expect(fold(w, '1 hold, no change').text()).toContain('reason for US.BBB')
+    expect(fold(w, '1 hold, no change').text()).toContain('limit for US.BBB')
+    expect(fold(w, '1 holding with no view').text()).toContain('reason for US.CCC')
+    expect(fold(w, '1 thing to watch').text()).toContain('reports on Tuesday')
+    expect(fold(w, '1 thing not to rely on').text()).toContain('Filings were unavailable.')
+    expect(w.text()).not.toContain(ID.slice(0, 8))
+    expect(w.find('a[href="https://news.example.com/s1"]').attributes('rel')).toContain('noopener')
   })
 
-  it('names the evidence level and shows sources with publisher and time in the owner\'s zone', () => {
-    const w = read()
-    expect(w.text()).toContain('Confirmed · new')
-    expect(w.text()).toContain('Example News · Sat, 19 Dec 2026, 05:30')
-    expect(w.find('a[href="https://news.example.com/s1"]').attributes('rel')).toContain('noopener')
+  it('shows the figures in one row, and none when they are unknown', () => {
+    const row = read({ content: briefContent({ figures: briefFigures() }) }).get('[aria-label="figures"]').text()
+    for (const t of ['Investments -0.84% (-USD 1,234)', 'US.AAA -5.20%', 'US.BBB +1.05%']) expect(row).toContain(t)
+    for (const figures of [undefined, briefFigures({ day: null, movers: [] })]) {
+      expect(read({ content: briefContent({ figures }) }).find('[aria-label="figures"]').exists()).toBe(false)
+    }
+  })
+
+  it('gives a decision its size, a recent sale, its reason and a way to the order', () => {
+    const w = read({ content: briefContent({ figures: briefFigures() }) })
+    for (const t of ['sell 1 of 4 shares', 'you sold 1 on 14 Dec', 'reason for US.AAA']) expect(atAGlance(w)).toContain(t)
+    expect(w.get('a[href="/orders?tab=approvals"]').text()).toBe('review order to sell 10')
+  })
+
+  it('says so when recent sales could not be read', () => {
+    const positions = { 'US.AAA': { held: 4, trimShares: 1, lastSale: null, salesRead: false } }
+    expect(fold(read({ content: briefContent({ figures: briefFigures({ positions }) }) }), 'details').text()).toContain('Your recent sales could not be read.')
+  })
+
+  it('keeps an order that may have been placed in plain sight', () => {
+    const w = read({ calls: [call('US.AAA', 'trim', { proposal: { status: 'failed', side: 'SELL', qty: 10, reason: null, error: null } })] })
+    expect(atAGlance(w)).toContain('may or may not have been placed')
+    expect(w.find('a[href="/orders?tab=approvals"]').exists()).toBe(false)
+  })
+
+  it('names the evidence only when it is thin, and puts what was already reported last', () => {
+    const [first] = briefContent().developments
+    const text = atAGlance(read({ content: briefContent({ developments: [
+      { ...first!, title: 'Old story', isNew: false }, { ...first!, title: 'Rumoured deal', evidence: 'speculative' },
+    ] }) }))
+    expect(text).toContain('Speculative')
+    expect(text).toContain('already reported')
+    expect(text).not.toContain('Confirmed')
+    expect(text.indexOf('Rumoured deal')).toBeLessThan(text.indexOf('Old story'))
+  })
+
+  it('clamps the long texts of an old brief and reads them in full on request', async () => {
+    const long = `${'A long reason. '.repeat(40)}The end.`
+    const w = read({ calls: [call('US.AAA', 'trim', { reason: long })] })
+    const text = w.findAll('p').find(p => p.text().includes('The end.'))!
+    expect(text.classes().join(' ')).toContain('line-clamp')
+    const button = w.get('button')
+    expect(button.attributes('aria-expanded')).toBe('false')
+    await button.trigger('click')
+    expect(button.attributes('aria-expanded')).toBe('true')
+    expect(text.classes().join(' ')).not.toContain('line-clamp')
+    expect(read().find('button').exists()).toBe(false)
   })
 
   it('does not link a source that is not a web address', () => {
@@ -61,24 +120,16 @@ describe('BriefReader', () => {
     expect(w.text()).toContain('story s1')
   })
 
-  it('folds no view and the detail of a hold, and keeps ids out of sight', () => {
-    const w = read()
-    const folded = w.findAll('details')
-    expect(folded).toHaveLength(2)
-    for (const d of folded) expect(d.attributes('open')).toBeUndefined()
-    expect(folded[0]!.text()).toContain('limit for US.BBB')
-    expect(folded[0]!.text()).not.toContain('reason for US.BBB')
-    expect(w.text()).not.toContain(ID.slice(0, 8))
-  })
-
-  it('says a brief is data only once, lists what arrived, and never claims a quiet day', () => {
+  it('says a brief is data only at the top, shows its gaps open, and never claims a quiet day', () => {
     const w = read({
       calls: [call('US.AAA', 'no_view')],
       content: briefContent({ headline: 'Analysis not available', developments: [], watch: [], gaps: ['Filings were unavailable.', DATA_ONLY_GAP] }),
     })
-    for (const kept of ['Analysis not available', 'Two holdings are exposed.', 'story s1', 'Filings were unavailable.']) expect(w.text()).toContain(kept)
-    for (const repeat of ['No call needs a decision', 'could not be completed', 'with no view', 'US.AAA']) expect(w.text()).not.toContain(repeat)
-    expect(w.find('.brief-notice').exists()).toBe(false)
+    const glance = atAGlance(w)
+    for (const kept of ['Data only.', 'Analysis not available', 'Two holdings are exposed.', 'Filings were unavailable.', '1 source not judged']) expect(glance).toContain(kept)
+    expect(glance.indexOf('Data only.')).toBeLessThan(glance.indexOf('Two holdings are exposed.'))
+    expect(fold(w, '1 source not judged').text()).toContain('story s1')
+    for (const absent of ['No call needs a decision', 'with no view', 'US.AAA']) expect(w.text()).not.toContain(absent)
   })
 
   it('says no decision is needed on a quiet day', () => {

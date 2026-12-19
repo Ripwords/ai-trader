@@ -1,42 +1,49 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import BriefSources from './BriefSources.vue'
-import { ACTION_LABELS } from '../../../server/lib/briefs/present'
+import BriefText from './BriefText.vue'
+import { ACTION_LABELS, positionNotes, positionOf } from '../../../server/lib/briefs/present'
 import type { BriefCallView } from '../../../server/lib/briefs/read'
-import type { BriefSource } from '../../../types/briefs'
-import { callPriceLine, gradeLine, proposalLine } from '~/utils/briefs-view'
+import type { BriefFigures, BriefSource } from '../../../types/briefs'
+import { callPriceLine, gradeLine, proposalLine, reviewLabel, TEXT_LIMITS } from '~/utils/briefs-view'
 
-const props = defineProps<{ call: BriefCallView; sources: BriefSource[]; timezone: string }>()
+const props = defineProps<{ call: BriefCallView; figures?: BriefFigures; sources: BriefSource[]; timezone: string }>()
 
 const tone = computed(() => {
   if (props.call.action === 'buy' || props.call.action === 'add') return 'text-[var(--tape-up)]'
-  if (props.call.action === 'trim' || props.call.action === 'sell') return 'text-[var(--tape-down)]'
-  return 'text-[var(--paper-1)]'
+  return 'text-[var(--tape-down)]'
 })
+const isHold = computed(() => props.call.action === 'hold')
+const notes = computed(() => isHold.value ? [] : positionNotes(props.call, props.figures))
+const salesUnread = computed(() => !isHold.value && positionOf(props.call.symbol, props.figures)?.salesRead === false)
 </script>
 
 <template>
-  <li class="p-4 space-y-2">
-    <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-      <h3 class="font-mono text-base flex flex-wrap gap-x-2 min-w-0">
-        <span class="uppercase" :class="tone">{{ ACTION_LABELS[call.action] }}</span>
-        <span class="text-[var(--paper-0)] break-all">{{ call.symbol }}</span>
-      </h3>
-      <span class="text-sm text-[var(--paper-2)]">confidence <span class="font-mono">{{ call.confidence }}%</span></span>
+  <li class="px-4 pt-4 pb-1">
+    <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+      <div class="min-w-0 flex-1 basis-60 space-y-1">
+        <div class="flex flex-wrap items-baseline gap-x-3">
+          <h3 class="font-mono text-base flex flex-wrap gap-x-2 min-w-0">
+            <span v-if="!isHold" class="uppercase" :class="tone">{{ ACTION_LABELS[call.action] }}</span>
+            <span class="text-[var(--paper-0)] break-all">{{ call.symbol }}</span>
+          </h3>
+          <p v-if="notes.length > 0" class="min-w-0 text-sm text-[var(--paper-1)] break-words">{{ notes.join(' · ') }}</p>
+        </div>
+        <BriefText :text="call.reason" :limit="TEXT_LIMITS.reason" class="text-sm text-[var(--paper-1)]" />
+      </div>
+      <UButton v-if="call.proposal?.status === 'pending'" to="/orders?tab=approvals" :label="reviewLabel(call.proposal)" size="md" class="tap" />
     </div>
-    <p class="text-sm leading-relaxed text-[var(--paper-1)] break-words">{{ call.reason }}</p>
-    <component :is="call.action === 'hold' ? 'details' : 'div'">
-      <summary v-if="call.action === 'hold'" class="cursor-pointer text-sm text-[var(--paper-2)]">what would change this, price and sources</summary>
-      <div class="space-y-2" :class="call.action === 'hold' ? 'pt-2' : undefined">
-        <p class="text-sm leading-relaxed text-[var(--paper-2)] break-words"><span class="text-[var(--paper-0)]">Wrong if:</span> {{ call.invalidation }}</p>
-        <p class="text-sm text-[var(--paper-2)]">{{ callPriceLine(call, timezone) }}</p>
-        <p v-for="g in call.grades" :key="g.horizon" class="text-sm text-[var(--paper-2)]">{{ gradeLine(g) }}</p>
+    <p v-if="call.proposal && call.proposal.status !== 'pending'" class="mt-1 text-sm leading-relaxed text-[var(--paper-1)] break-words">{{ proposalLine(call.proposal) }}</p>
+    <details>
+      <summary class="py-3 cursor-pointer text-sm text-[var(--paper-2)]">details</summary>
+      <div class="pb-3 space-y-2 text-sm leading-relaxed text-[var(--paper-2)]">
+        <p>confidence <span class="font-mono">{{ call.confidence }}%</span></p>
+        <p class="break-words"><span class="text-[var(--paper-0)]">Wrong if:</span> {{ call.invalidation }}</p>
+        <p>{{ callPriceLine(call, timezone) }}</p>
+        <p v-if="salesUnread">Your recent sales could not be read.</p>
+        <p v-for="g in call.grades" :key="g.horizon">{{ gradeLine(g) }}</p>
         <BriefSources :ids="call.sourceIds" :sources="sources" :timezone="timezone" />
       </div>
-    </component>
-    <div v-if="call.proposal" class="flex flex-wrap items-center gap-x-3 gap-y-2">
-      <p class="min-w-0 text-sm text-[var(--paper-1)] break-words">{{ proposalLine(call.proposal) }}</p>
-      <UButton v-if="call.proposal.status === 'pending'" to="/orders?tab=approvals" label="review order" size="md" class="tap" />
-    </div>
+    </details>
   </li>
 </template>
