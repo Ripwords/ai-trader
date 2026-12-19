@@ -238,6 +238,7 @@ A call is buy, add, hold, trim or sell on one symbol. Its confidence is the anal
 ### What a brief never does
 
 - It never places an order. With **Queue orders for approval** on, it may add one to Orders → Approvals, and nothing is sent until you approve it there. See [Orders](#orders).
+- It never queues a buy or add if **invest / month** in your portfolio plan is unset or zero. That amount sets the budget for purchases, even if you list savings in your cashflow.
 - It never proposes selling a [locked holding](#locked-holdings).
 - The analyst has no tools that trade, set alerts or change your plan, and news and filings are treated as untrusted text.
 
@@ -468,7 +469,8 @@ Proposals come from five places:
 - **Briefs**, when **Settings → briefs → Queue orders for approval** is on. All are limit orders at the last price, in whole board lots, on the account chosen under Settings → **trading** (by default, the paper account for the stock's market). Locked holdings are skipped.
   - The approval card shows the reason from the most recent finished brief that made the same call on that stock. If another brief repeats the call while the order is waiting, only the reason changes. Your edits, the account and the expiry stay as they were. Once submission starts or the order is decided or expired, a repeat leaves it alone.
   - A trim queues a third of the shares that account holds and a sell queues all of them, up to what moomoo says can be sold.
-  - A buy or add is queued only when the latest research debate on that stock finished in the last 7 days, rates it buy or strong buy, and has no owner verdict other than add. Without one, at most one debate a day is started, for the call with the highest confidence that could otherwise be queued. The size comes from your contribution plan; with no plan amount for the stock, nothing is queued.
+  - A buy or add is queued only when the latest research debate on that stock finished in the last 7 days, rates it buy or strong buy, and has no owner verdict other than add. Without one, at most one debate a day is started, for the call with the highest confidence that could otherwise be queued.
+  - The size of a buy or add comes from **invest / month** in your portfolio plan. If that amount is unset or zero, or the plan allocates nothing to the stock, the brief queues no purchase.
   - A buy is capped by moomoo's cash buying limit (the account's cash in that currency when moomoo gives none), less what buy orders and proposals waiting in the same market already reserve. If one of those has no price, nothing is queued.
   - A call is skipped while any order or proposal for the same stock is waiting, whichever side it is on.
   - The quote must be at most 20 minutes old during trading. Outside trading hours it must be from near the latest close, or near the end of the morning session during a lunch break. Calls waiting for a price or a debate are tried again every 5 minutes, for up to a day after the call.

@@ -1,6 +1,8 @@
 import { expect, it, vi } from 'vitest'
 import { createFakeDb } from './support/fake-db'
 import { decideOrders, loadOrderFacts } from '../../server/lib/briefs/orders'
+import { normalizePlanningSettings } from '../../server/lib/planning'
+import { getPlanningSettings } from '../../server/lib/planning-settings'
 
 const api = vi.hoisted(() => ({ getSnapshot: vi.fn(), get: vi.fn(), getPortfolio: vi.fn() }))
 const pending = { symbol: 'US.P', side: 'SELL', accId: '42', trdEnv: 'REAL', qty: 1, price: '10' }
@@ -20,9 +22,9 @@ vi.mock('../../server/lib/open-orders', () => ({
   }),
 }))
 vi.mock('../../server/lib/planning-settings', () => ({
-  getPlanningSettings: async () => ({
+  getPlanningSettings: vi.fn(async () => ({
     monthly_contribution: 500, locked_symbols: [], target_model: [{ key: 'bond', target_pct: 0 }],
-  }),
+  })),
 }))
 vi.mock('../../server/lib/portfolio-cache', () => ({
   getFullPortfolioCached: async () => ({
@@ -66,4 +68,25 @@ it('uses only native cash for missing broker limits and respects an explicit zer
     id, symbol: 'US.' + id, action: 'buy' as const, reason: 'change', confidence: 80,
   })), now)
   expect(facts).toMatchObject([{ cash: 55 }, { cash: 0 }])
+})
+
+it.each([
+  { contribution: 500, bankSavings: 0, planned: 50 },
+  { contribution: 500, bankSavings: 200, planned: 50 },
+  { contribution: 0, bankSavings: 200, planned: null },
+])('sizes buys from $contribution to invest with $bankSavings in bank savings', async ({ contribution, bankSavings, planned }) => {
+  const now = new Date('2026-03-09T16:30Z')
+  vi.mocked(getPlanningSettings).mockResolvedValueOnce(normalizePlanningSettings({
+    monthly_contribution: contribution,
+    target_model: [{ key: 'bond', target_pct: 0 }],
+    cashflow_items: [
+      { id: 'salary', name: 'Salary', kind: 'income', amount: 3000 },
+      { id: 'rent', name: 'Rent', kind: 'expense', amount: 1000 },
+      ...(bankSavings ? [{ id: 'bank', name: 'Bank savings', kind: 'saving', amount: bankSavings }] : []),
+    ],
+  }))
+  api.getSnapshot.mockResolvedValueOnce({ code: 'US.X', lastPrice: 10, quoteTime: now.toISOString() })
+  api.get.mockResolvedValueOnce({ max_cash_buy: 100 })
+  const facts = await loadOrderFacts([{ id: 'X', symbol: 'US.X', action: 'buy', reason: 'change', confidence: 80 }], now)
+  expect(facts).toMatchObject([{ planned }])
 })

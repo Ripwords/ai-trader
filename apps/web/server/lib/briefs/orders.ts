@@ -274,10 +274,10 @@ export async function loadOrderFacts(calls: Call[], now: Date): Promise<OrderFac
     return f
   }))
 
-  return allocateContribution(facts, portfolio, summary)
+  return allocateContribution(facts, portfolio, summary, plan.monthly_contribution)
 }
 
-function allocateContribution(facts: OrderFacts[], portfolio: FullPortfolio, summary: PlanningSummary) {
+function allocateContribution(facts: OrderFacts[], portfolio: FullPortfolio, summary: PlanningSummary, monthlyContribution: number) {
   const instruments: Instrument[] = []
   for (const f of facts) {
     const { symbol } = f.call
@@ -295,7 +295,7 @@ function allocateContribution(facts: OrderFacts[], portfolio: FullPortfolio, sum
   const contribution = buildRebalancePlan(summary, {
     instruments, skipped: [], broker_cash: portfolio.moomoo_live_cash,
     broker_status: portfolio.moomoo_status, fetched_at: portfolio.fetched_at,
-  }, { mode: 'contribute_only', contribution: summary.cashflow.monthly_savings })
+  }, { mode: 'contribute_only', contribution: monthlyContribution })
   return facts.map(f => ({
     ...f, planned: contribution.trades.find(t => t.symbol === f.call.symbol)?.shares ?? null,
   }))
