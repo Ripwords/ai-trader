@@ -176,9 +176,13 @@ A brief reads in this order.
 
 1. **Headline and summary.** The biggest news comes first. An event brief says **Why now**. The summary explains what moved your money and why. When figures are available, the next line shows the change in your investments since the previous close and up to four holdings that moved the total most.
 2. **What happened** covers up to four developments, new stories first. Each explains the effect on your holdings. Stories marked **Reported** or **Speculative** have weaker evidence. Open **why, and sources** for the counterpoint, affected holdings and sources.
-3. **To decide** lists each buy, add, trim or sell and its reason. **Agents agree** under the reason gives the rating and date of the research debate behind it, and opens that run. Where known, you see how many shares a trim or sale affects and when you last sold. **Review order** opens Orders → Approvals for a pending order. Open **details** for confidence, what would prove the call wrong, the price, grades and sources. If no call needs a decision, the brief says so.
+3. **To decide** lists each buy, add, trim or sell and its reason. **Agents agree** under the reason gives the rating and date of the research debate behind it, and opens that run. Where known, you see how many shares a trim or sale affects and when you last sold. **Review order** opens Orders → Approvals for a pending order. Open **details** for confidence, what would prove the call wrong, the price, grades and sources. When no buy, add, trim or sell survives, look here for a **General view**.
 4. **New idea**, in morning briefs only, is at most one buy of a stock you do not own, with the company's name and whether it is on your watchlist. See [New ideas](#new-ideas).
 5. **Holds**, **holdings with no view**, **things to watch** and **things not to rely on** are folded at the end. Open a section to see the reasons for holding, where evidence was too thin to judge, upcoming events or gaps in the evidence.
+
+**General view** gives one next step on the page and in email. It can name a holding, a target for a bucket or how to use **invest / month**. Open **sources** to see what supports it. This step can cover a holding below the confidence threshold or one the agents could not check in time. It cannot recommend a trade the agents rejected. It has no debate, grade or queued order.
+
+If the analyst cannot finish or none of its suggestions can be used, the app uses your plan. It prioritises the bucket furthest below target and includes your monthly contribution if set. Without usable targets, it leaves that step out.
 
 With **Queue orders for approval** on, an order can arrive a few minutes after the brief. While the page is visible, it checks each minute for an order on an unanswered buy, add, trim or sell. These checks stop 24 hours after the first call. The **review order** link appears without a reload. The page keeps following an order while it waits for approval or is being submitted.
 
@@ -194,7 +198,7 @@ Every buy, add, trim or sell in a brief rests on a finished research debate that
 
 The rating is the one after the valuation check. A sell whose debate supports only a trim becomes a trim when a trim is possible.
 
-**What is dropped.** A call at 50% confidence or less is dropped without a debate. So is one whose debate disagrees, fails, is cancelled, finishes too late or does not fit the limits below. A dropped call on a holding moves to **holdings with no view** with the reason. A dropped idea disappears. Nothing dropped is emailed, graded or turned into an order.
+**What is dropped.** A call at 50% confidence or less is dropped without a debate. So is one whose debate disagrees, fails, is cancelled, finishes too late or does not fit the limits below. A dropped call on a holding moves to **holdings with no view** with the reason. A dropped idea disappears. Dropped calls are never emailed, graded or turned into orders.
 
 **Limits**
 
@@ -287,7 +291,7 @@ A call is buy, add, hold, trim or sell on one symbol. Its confidence is the anal
 - **Markets** for the session briefs: follow your holdings, or choose.
 - **Queue orders for approval**: whether calls may add orders to Orders → Approvals. Turning this or **Write briefs** off expires the brief orders still waiting there at the next five-minute check.
 
-Finished briefs, data-only and event ones included, are sent by email and push. The email gives the headline and summary, the event trigger when relevant, the figures, **What happened** with up to one source per story, then **To decide** and **New idea** with the reasons and a link to each debate. It counts gaps and links to the full brief for details. The push shows the headline and the start of the summary and opens the brief. The push starts with **Data only.** or **Some data was missing.** when that is so. Failed and skipped briefs are not sent. Turn delivery off with the **Briefs** switch under Settings → **notifications**; the briefs themselves are still written.
+Finished briefs, data-only and event ones included, are sent by email and push. The email gives the headline and summary, the event trigger when relevant, the figures, **What happened** with up to one source per story, then **To decide** and **New idea** with the reasons and a link to each debate. When there is a **General view**, the email includes it and its sources. It counts gaps and links to the full brief for details. The push shows the headline and the start of the summary and opens the brief. The push starts with **Data only.** or **Some data was missing.** when that is so. Failed and skipped briefs are not sent. Turn delivery off with the **Briefs** switch under Settings → **notifications**; the briefs themselves are still written.
 
 ### What briefs cost
 

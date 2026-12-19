@@ -1,5 +1,5 @@
 import { z, type ZodString, type ZodType } from 'zod'
-import { briefContentSchema, type BriefContent } from '../../../types/briefs'
+import { briefContentSchema, briefOptionSchema, type BriefAnswer, type BriefContent, type BriefOption } from '../../../types/briefs'
 import type { EvidenceItem } from './evidence'
 import type { Dossier } from './gather'
 import { candidateFor } from './ideas'
@@ -10,7 +10,7 @@ import { mentionsSymbol } from './subjects'
 
 export interface ValidatedBrief {
   /** Null when the answer does not have the shape of a brief at all. */
-  content: BriefContent | null
+  content: BriefAnswer | null
   /** What is wrong, worded for the analyst to fix. Empty means publishable. */
   errors: string[]
 }
@@ -45,7 +45,7 @@ function knownSymbol(d: Dossier, raw: string): string | null {
   return known ? key : null
 }
 
-const ADVICE_ERROR = 'contains trade advice. Put recommendations only in calls.'
+const ADVICE_ERROR = 'contains trade advice. Keep trade advice in calls and options.'
 const LINK = /https?:\/\/|\bwww\.|\]\(/i
 const LINK_ERROR = 'contains a link. Never write one; cite the source id and the app adds the link.'
 
@@ -173,10 +173,21 @@ function checkCall(raw: Call, d: Dossier): Checked<Call> {
   return { value: call, problems }
 }
 
-/** What is wrong with the headline or the summary. */
-function introProblem(text: string, d: Dossier): string | null {
+function checkOption(raw: BriefOption, d: Dossier): Checked<BriefOption> {
+  const symbol = raw.symbol === null ? null : knownSymbol(d, raw.symbol)
+  const sourceIds = [...new Set(raw.sourceIds)]
+  const problems = sourceIds.filter(id => !d.book.get(id)).map(id => `option: ${id} is not a source id in the evidence.`)
+  if (raw.symbol !== null && (!symbol || parseListing(symbol).kind !== 'listed')) {
+    problems.push(`option: ${raw.symbol} is not a listing in the evidence.`)
+  }
+  const problem = proseProblem(raw.text, d, true)
+  if (problem) problems.push(`option ${problem}`)
+  return { value: { ...raw, symbol, sourceIds }, problems }
+}
+
+function proseProblem(text: string, d: Dossier, allowAdvice = false): string | null {
   if (LINK.test(text)) return LINK_ERROR
-  if (tradeAdvice(text, namesCompany(d))) return ADVICE_ERROR
+  if (!allowAdvice && tradeAdvice(text, namesCompany(d))) return ADVICE_ERROR
   for (const symbol of d.quotes.keys()) {
     const claim = wrongPrice(text, symbol, d)
     if (claim) return `: ${claim}`
@@ -218,6 +229,7 @@ function briefFields(lastTry: boolean) {
       reason: prose(call.shape.reason, 24),
       invalidation: prose(call.shape.invalidation, 14),
     }).array().max(MAX_CALLS),
+    options: briefOptionSchema.array().min(2).max(3).refine(items => items.at(-1)?.symbol === null, 'The last option must have symbol null.'),
     watch: prose(shape.watch.element).array().max(MAX_WATCH),
     gaps: prose(shape.gaps.element).array(),
   }
@@ -227,6 +239,7 @@ const firstAnswer = z.object(briefFields(false))
 const shape = briefFields(true)
 
 interface Salvaged {
+  options: BriefOption[]
   developments: Development[]
   calls: Call[]
   watch: string[]
@@ -257,6 +270,7 @@ function salvage(input: unknown): Salvaged | null {
   return {
     developments: each(given.developments, shape.developments.element),
     calls: each(given.calls, shape.calls.element),
+    options: Array.isArray(given.options) ? given.options.flatMap(item => briefOptionSchema.safeParse(item).data ?? []) : [],
     watch: each(given.watch, shape.watch.element),
     gaps: each(given.gaps, shape.gaps.element),
     headline: shape.headline.safeParse(given.headline).data ?? null,
@@ -268,9 +282,10 @@ function salvage(input: unknown): Salvaged | null {
 const count = (n: number, what: string): string[] => n > 0 ? [`${n} ${what}${n === 1 ? '' : 's'}`] : []
 
 /** Small things with one right fix are fixed in each `value`; the rest is listed as its `problems`. */
-function check(d: Dossier, answer: Pick<BriefContent, 'developments' | 'calls'>) {
+function check(d: Dossier, answer: Pick<BriefAnswer, 'developments' | 'calls' | 'options'>) {
   const developments = answer.developments.map(x => checkDevelopment(x, d))
   const calls = answer.calls.map(x => checkCall(x, d))
+  const options = answer.options.map(x => checkOption(x, d))
   const buys = calls.filter(c => c.value.action === 'buy')
   if (buys.length > 1) for (const c of buys) c.problems.push('Give at most one buy, and only in a morning brief.')
   const uses = new Map<string, number>()
@@ -279,7 +294,7 @@ function check(d: Dossier, answer: Pick<BriefContent, 'developments' | 'calls'>)
 
   const held = (d.investments?.positions ?? []).filter(p => p.qty > 0).sort((a, b) => (b.weight_pct ?? 0) - (a.weight_pct ?? 0)).map(p => p.symbol)
   const missing = d.brief.kind === 'morning' ? held.filter(s => !uses.has(s)).slice(0, Math.max(0, MAX_CALLS - uses.size)) : []
-  return { developments, calls, held, missing, gathered: d.gaps.map(clipGap) }
+  return { developments, calls, options, held, missing, gathered: d.gaps.map(clipGap) }
 }
 
 /** Checks an answer against what was gathered. Anything that needs judgement is returned as an error. */
@@ -289,10 +304,10 @@ export function validateBrief(input: unknown, d: Dossier): ValidatedBrief {
   const answer = parsed.success ? parsed.data : salvage(input)
   const issues = parsed.success ? [] : parsed.error.issues.map(i => `${i.path.join('.') || 'answer'}: ${i.message}`)
   if (!answer) return { content: null, errors: issues }
-  const { developments, calls, missing, gathered } = check(d, answer)
-  const errors = [...issues, ...new Set([...developments, ...calls].flatMap(x => x.problems))]
+  const { developments, calls, options, missing, gathered } = check(d, answer)
+  const errors = [...issues, ...new Set([...developments, ...calls, ...options].flatMap(x => x.problems))]
   for (const part of ['headline', 'summary'] as const) {
-    const problem = introProblem(answer[part] ?? '', d)
+    const problem = proseProblem(answer[part] ?? '', d)
     if (problem) errors.push(`The ${part} ${problem}`)
   }
   if ([...answer.watch, ...answer.gaps].some(t => LINK.test(t))) errors.push(`A watch item or gap ${LINK_ERROR}`)
@@ -301,7 +316,10 @@ export function validateBrief(input: unknown, d: Dossier): ValidatedBrief {
   if (!parsed.success) return { content: null, errors }
   return {
     errors,
-    content: { ...parsed.data, developments: developments.map(x => x.value), calls: calls.map(x => x.value), gaps: [...new Set([...gathered, ...answer.gaps])] },
+    content: {
+      ...parsed.data, developments: developments.map(x => x.value), calls: calls.map(x => x.value),
+      options: options.map(x => x.value), gaps: [...new Set([...gathered, ...answer.gaps])],
+    },
   }
 }
 
@@ -311,17 +329,21 @@ export function validateBrief(input: unknown, d: Dossier): ValidatedBrief {
  * summary, because the model's own may still rest on it. Null when no sound
  * item is left to introduce.
  */
-export function salvageBrief(input: unknown, d: Dossier): BriefContent | null {
+export function salvageBrief(input: unknown, d: Dossier): BriefAnswer | null {
   const answer = salvage(input)
   if (!answer) return null
-  const { developments, calls, held, missing, gathered } = check(d, answer)
+  const { developments, calls, options, held, missing, gathered } = check(d, answer)
   const sound = <T>(items: Array<Checked<T>>): T[] => items.filter(x => x.problems.length === 0).map(x => x.value)
-  const kept = { developments: sound(developments).slice(0, MAX_DEVELOPMENTS), calls: sound(calls).slice(0, MAX_CALLS) }
+  const kept = {
+    developments: sound(developments).slice(0, MAX_DEVELOPMENTS),
+    calls: sound(calls).slice(0, MAX_CALLS),
+    options: sound(options).slice(0, 3),
+  }
   const watch = answer.watch.filter(t => !LINK.test(t) && !tradeAdvice(t, namesCompany(d))).slice(0, MAX_WATCH)
   const gaps = answer.gaps.filter(t => !LINK.test(t) && !tradeAdvice(t, namesCompany(d)))
 
   const { headline, summary } = answer
-  const introIsSound = headline !== null && summary !== null && !introProblem(headline, d) && !introProblem(summary, d)
+  const introIsSound = headline !== null && summary !== null && !proseProblem(headline, d) && !proseProblem(summary, d)
   const rejected = [
     ...count(developments.length - kept.developments.length, 'development'),
     ...count(calls.length - kept.calls.length, 'call'),
@@ -332,11 +354,14 @@ export function salvageBrief(input: unknown, d: Dossier): BriefContent | null {
   ]
   const failed = new Set(calls.filter(x => x.problems.length > 0).map(x => x.value.symbol))
   const refused = held.filter(s => failed.has(s))
-  if (rejected.length > 0 && kept.developments.length + kept.calls.length + refused.length === 0) return null
+  const onlyCallsDropped = rejected.length === 1 && calls.length > kept.calls.length
+  if (rejected.length > 0 && kept.developments.length + kept.calls.length + refused.length === 0
+    && !(onlyCallsDropped && kept.options.length)) return null
 
   return {
     ...(rejected.length === 0 && headline !== null && summary !== null ? { headline, summary } : plainIntroduction(d, kept.developments)),
     developments: kept.developments,
+    options: kept.options,
     calls: [
       ...kept.calls,
       ...refused.map(s => noView(s, 'The call suggested here failed a check against the evidence.')),

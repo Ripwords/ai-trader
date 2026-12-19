@@ -1,22 +1,19 @@
-import type { BriefContent, BriefSource, CallAction, DraftCall, Market } from '../../../types/briefs'
+import type { BriefContent, BriefDraft, CallAction, DraftCall, Market } from '../../../types/briefs'
 import { analyse, type AnalyseDeps } from './analyse'
 import { toBriefSource, type EvidenceStore } from './evidence'
 import { figuresOf, gather, liveSources, type BriefHistory, type BriefRequest, type Dossier, type GatherDeps } from './gather'
 import { DATA_ONLY_GAP, firstSentence } from './present'
 import type { ClaimedBrief, RunBriefDeps } from './store'
 import { untilAborted, within } from '../within'
-import { clipGap, plainIntroduction, shorten } from './plain'
+import { clipGap, plainIntroduction, planStep, shorten } from './plain'
 import { noView } from './validate'
 import { whyNoAnalysis } from './why-no-analysis'
 
 export type ProduceDeps = GatherDeps & AnalyseDeps
 
-export interface ProducedBrief {
-  content: BriefContent
+export interface ProducedBrief extends Omit<BriefDraft, 'calls'> {
   intro: ReturnType<typeof plainIntroduction>
   names: Record<string, string>
-  /** The evidence the brief cites. */
-  sources: BriefSource[]
   /** What the app knows about each called symbol. The model never supplies these. */
   positions: Array<{ symbol: string; price: number | null; currency: string | null; heldQty: number }>
   /** Why the brief holds data only, for the log. Null when the analyst wrote it. */
@@ -48,20 +45,24 @@ function plainBrief(d: Dossier, why: string): { content: BriefContent; cited: st
 /** Gathers, analyses and validates. Falls back to data only; throws only when aborted. */
 export async function produceBrief(request: BriefRequest, deps: ProduceDeps): Promise<ProducedBrief> {
   const d = await gather(request, deps)
-  let content: BriefContent
+  let content: BriefDraft['content']
   let cited: string[]
   let analysisError: string | null = null
   try {
     const signal = AbortSignal.any([...(deps.signal ? [deps.signal] : []), AbortSignal.timeout(Math.max(0, Math.min(RUN_MS, (deps.deadline ?? Infinity) - Date.now())))])
-    content = await untilAborted(analyse(d, { ...deps, signal }), signal)
-    cited = [...content.developments, ...content.calls].flatMap(x => x.sourceIds)
+    const answer = await untilAborted(analyse(d, { ...deps, signal }), signal)
+    content = answer
+    cited = [...answer.developments, ...answer.calls, ...answer.options].flatMap(x => x.sourceIds)
   }
   catch (err) {
     deps.signal?.throwIfAborted()
     analysisError = err instanceof Error ? err.message : String(err)
     ;({ content, cited } = plainBrief(d, whyNoAnalysis(err, request.timezone)))
   }
+  const fallback = planStep(d)
+  if (fallback) cited.push(...fallback.sourceIds)
   return {
+    planStep: fallback,
     content: { ...content, figures: figuresOf(d), ideas: d.ideas?.summary(content.calls) },
     intro: plainIntroduction(d, []),
     names: Object.fromEntries(content.calls.map(c => [c.symbol, d.names.get(c.symbol) ?? ''])),
@@ -147,7 +148,7 @@ export async function runBrief(brief: ClaimedBrief, deps: RunBriefDeps, given?: 
 
   const calls = await callsToRecord(made, ports)
   signal.throwIfAborted()
-  const staged = await deps.finish({ content: made.content, sources: made.sources, calls, intro: made.intro, names: made.names })
+  const staged = await deps.finish({ content: made.content, sources: made.sources, calls, intro: made.intro, names: made.names, planStep: made.planStep })
   if (!staged) console.warn(`[briefs] ${brief.slotKey} lost its lease before checking`)
 }
 

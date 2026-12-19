@@ -2,6 +2,7 @@
 import type { BriefContent, BriefFigures, BriefIdeas, BriefKind, BriefSource, CallAction, EVIDENCE_LEVELS, Market } from '../../../types/briefs'
 
 export const BRIEFS_PER_PAGE = 20
+export const GENERAL_NOTE = 'Not checked by the agents, so no order is queued.'
 
 /** The gap the analyst leaves when it fell back to data alone. Nothing else in a brief says so. */
 export const DATA_ONLY_GAP = 'The analysis could not be completed.'

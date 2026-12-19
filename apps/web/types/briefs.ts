@@ -55,6 +55,13 @@ export type CallAction = typeof CALL_ACTIONS[number]
 /** How well sourced a development is. */
 export const EVIDENCE_LEVELS = ['confirmed', 'reported', 'speculative'] as const
 
+export const briefOptionSchema = z.object({
+  symbol: z.string().min(1).max(32).nullable(),
+  text: z.string().trim().min(1).max(260).refine(t => t.split(/\s+/).length <= 35, 'Use at most 35 words.'),
+  sourceIds: z.array(z.string()),
+})
+export type BriefOption = z.infer<typeof briefOptionSchema>
+
 export const briefContentSchema = z.object({
   headline: z.string().min(1).max(100),
   summary: z.string().min(1).max(320),
@@ -81,6 +88,7 @@ export const briefContentSchema = z.object({
     /** The observable fact that would make the call wrong. */
     invalidation: z.string().min(1).max(160),
   })).max(60),
+  general: briefOptionSchema.extend({ unchecked: z.literal(true).optional() }).optional(),
   watch: z.array(z.string().max(160)).max(3),
   /** What could not be read, so silence is never mistaken for "nothing happened". */
   gaps: z.array(z.string().max(160)),
@@ -131,9 +139,12 @@ export type BriefContent = z.infer<typeof briefContentSchema> & {
   ideas?: BriefIdeas
 }
 
+export type BriefAnswer = BriefContent & { options: BriefOption[] }
+
 /** A written brief while its recommendations are being debated. Private: never sent to the browser. */
 export interface BriefDraft {
-  content: BriefContent
+  content: BriefContent & { options?: BriefOption[] }
+  planStep?: BriefOption
   sources: BriefSource[]
   calls: DraftCall[]
 }

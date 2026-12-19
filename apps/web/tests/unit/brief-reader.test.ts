@@ -176,6 +176,19 @@ describe('BriefReader', () => {
     for (const absent of ['No call needs a decision', 'with no view', 'US.AAA']) expect(w.text()).not.toContain(absent)
   })
 
+  it('shows a general view beside the no-idea line and folds its sources', () => {
+    const general = { symbol: null, text: 'Keep MYR 2,000 for bonds.', sourceIds: ['s1'] }
+    const content = briefContent({ calls: [], developments: [], general, ideas: briefIdeas({ shown: [] }) })
+    const w = read({ content, calls: [] })
+    const glance = atAGlance(w)
+    for (const part of ['general view', general.text, 'Not checked by the agents, so no order is queued.', 'No new idea passed today.']) expect(glance).toContain(part)
+    expect(glance).not.toMatch(/No call needs a decision|story s1/)
+    expect(fold(w, 'sources').text()).toContain('story s1')
+    const plain = read({ content: { ...content, gaps: [DATA_ONLY_GAP] }, calls: [] })
+    expect(atAGlance(plain)).toContain(general.text)
+    expect(plain.text()).not.toMatch(/nothing here is a view|source not judged/)
+  })
+
   it('says no decision is needed on a quiet day', () => {
     expect(read({ calls: [call('US.BBB', 'hold')] }).text()).toContain('No call needs a decision.')
   })

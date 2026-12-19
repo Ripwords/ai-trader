@@ -47,14 +47,17 @@ export function nextChecks(content: BriefContent, waiting: string[], places: num
   return chosen
 }
 
-// The dossier is gone by publication time. Keep only its neutral introduction and names for checking prose.
+// The dossier is gone by publication time. Keep the neutral introduction and names for checking prose.
 export type WrittenBrief = BriefDraft & {
   intro?: Pick<BriefContent, 'headline' | 'summary'>
   names?: Record<string, string>
 }
 
 export function filterDraft(draft: WrittenBrief, decisions: ReadonlyMap<string, CallResearch>): BriefDraft {
-  const { content } = draft
+  const { options, ...content } = draft.content
+  delete content.general
+  const rejected: string[] = []
+  const unchecked = new Set<string>()
   const research: Record<string, CallResearch> = {}
   const changed: string[] = []
   const kept: Call[] = []
@@ -67,6 +70,8 @@ export function filterDraft(draft: WrittenBrief, decisions: ReadonlyMap<string, 
     const debate = needsCheck(call) && decisions.get(symbol)
     const backed = debate && backedAction(action, debate, content.figures?.positions[symbol]?.trimShares ?? null)
     if (backed !== action) changed.push(symbol)
+    if (debate && !backed) rejected.push(symbol)
+    if (!debate && needsCheck(call)) unchecked.add(symbol)
     if (debate && backed) {
       research[symbol] = debate
       kept.push(backed === action ? call : {
@@ -80,7 +85,7 @@ export function filterDraft(draft: WrittenBrief, decisions: ReadonlyMap<string, 
 
   const names = new Map(Object.entries(draft.names ?? {}))
   for (const idea of content.ideas?.shown ?? []) names.set(idea.symbol, idea.name)
-  const mentions = (text: string) => changed.some(s => mentionsSymbol(text, s, names)
+  const mentions = (text: string, symbols = changed) => symbols.some(s => mentionsSymbol(text, s, names)
     || text.split(/[^A-Za-z0-9]+/).includes(s.slice(s.indexOf('.') + 1)))
   // News about the company stays. Only advice on a dropped call goes.
   const advises = (text: string) => mentions(text) && tradeAdvice(text, mentions)
@@ -95,7 +100,15 @@ export function filterDraft(draft: WrittenBrief, decisions: ReadonlyMap<string, 
   const intro = advises(content.headline) || advises(content.summary)
     ? draft.intro ?? { headline: 'Portfolio update', summary: 'Only calls supported by a recent debate are included.' }
     : {}
+  if (!calls.some(needsCheck)) {
+    const tradesRejected = (text: string) => text.split(/(?:[.!?](?=\s)|[;–—])/).some(sentence =>
+      mentions(sentence, rejected) && /\b(buy(?:ing)?|bought|add(?:ing|ed)?|trim(?:ming|med)?|sell(?:ing)?|sold|exit|reduce|accumulate|unload|top up|purchase|invest|allocate|put .* into)\b/i.test(sentence))
+    const option = options?.find(o => (o.symbol === null || !rejected.includes(o.symbol)) && !tradesRejected(o.text))
+    if (option) content.general = option.symbol && unchecked.has(option.symbol) ? { ...option, unchecked: true } : option
+    else if (draft.planStep) content.general = draft.planStep
+  }
   const used = new Set([...developments, ...calls].flatMap(c => c.sourceIds))
+  for (const id of content.general?.sourceIds ?? []) used.add(id)
   const ideas = content.ideas
   const recorded = calls.flatMap(c => {
     const row = draft.calls.find(r => r.symbol === c.symbol)

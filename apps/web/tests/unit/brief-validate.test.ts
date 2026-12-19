@@ -478,3 +478,29 @@ it('keeps operating news and third-party trades while catching instructions abou
   for (const summary of advice) expect(validateBrief(content({ summary }), d).errors.join(), summary).toMatch(/trade advice/)
   for (const summary of news) expect(validateBrief(content({ summary }), d).errors, summary).toEqual([])
 })
+
+describe('general view options', () => {
+  const step = { symbol: 'NVDA', text: 'Add NVDA if earnings growth reaches 20%.', sourceIds: ['data-position-US.NVDA'] }
+  const last = { symbol: null, text: 'Set aside MYR 2,000 for bonds until they reach 5%.', sourceIds: ['data-plan'] }
+
+  it('requires two or three options ending in a portfolio step and allows advice only there and in calls', async () => {
+    const d = await dossier()
+    for (const options of [undefined, [last], [last, step], [step, step, step, last]]) {
+      expect(validateBrief({ ...content(), options }, d).errors.join()).toMatch(/options/)
+    }
+    const result = validateBrief({ ...content(), options: [step, last], general: last }, d)
+    expect(result.errors).toEqual([])
+    expect(result.content?.options).toEqual([{ ...step, symbol: 'US.NVDA' }, last])
+    expect(result.content).not.toHaveProperty('general')
+  })
+
+  it.each([
+    { symbol: 'US.FAKE' }, { sourceIds: ['unknown'] }, { text: 'Visit https://example.com' },
+    { symbol: null, text: 'NVDA closed at $999.' }, { text: 'word '.repeat(36) }, { text: 'x'.repeat(261) },
+  ])('rejects then drops just the bad option %o', async (bad) => {
+    const d = await dossier()
+    const input = { ...content(), options: [{ ...step, ...bad }, last] }
+    expect(validateBrief(input, d).errors.join()).toMatch(/option/)
+    expect(salvageBrief(input, d)?.options).toEqual([last])
+  })
+})

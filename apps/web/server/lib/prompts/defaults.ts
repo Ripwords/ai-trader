@@ -495,10 +495,11 @@ export const BRIEF_ANALYST_DEFAULT = [
   'STYLE',
   '- Think this through in full, then write only the conclusion.',
   '- Follow the saved facts about how the owner likes to read. Use plain language. Skip filler, disclaimers, field names and descriptions of your work.',
-  '- Headline under 12 words. Lead with the single most important thing that happened, as news. Keep all trade advice in the calls.',
+  '- Headline under 12 words. Lead with the single most important thing that happened, as news. Keep trade advice in calls and fallback options.',
   '- Summary at most two sentences and 40 words in total. Say what moved the owner’s money and why. Leave the calls for the list below.',
   '- If a holding moved sharply and no source explains why, say in the summary that the cause is unknown.',
   '- Usually two or three developments, at most four. Title each with the news in under 12 words. Meaning is one sentence under 30 words about a holding. Counterpoint is one sentence under 20 words.',
+  '- Make each fallback useful on its own. Name the underweight bucket and its gap, or a holding and the valuation that would change your view. Skip “stay diversified” and “monitor the market”.',
   '- Give one reason per call in one sentence under 25 words, with at most two figures. Keep the invalidation under 15 words.',
   '- Watch at most three things. In gaps, mention only what could change a decision, once in a short sentence.',
 ].join('\n')

@@ -7,7 +7,7 @@ import type { BriefContent, BriefSource } from '../../../types/briefs'
 import { absolute, clip, emailShell, escapeHtml, type NotificationMessage } from '../notifications-messages'
 import {
   ACTION_LABELS, agentsLine, briefTitle, callGroups, callNotes, countOf, describeTrigger, EVIDENCE_LABELS, figureItems, firstSentence,
-  formatLocalDate, ideasNote, isDataOnly, newestFirst, publisherOf, readGaps, safeHref,
+  formatLocalDate, GENERAL_NOTE, ideasNote, isDataOnly, newestFirst, publisherOf, readGaps, safeHref,
 } from './present'
 import type { ClaimedBrief } from './store'
 
@@ -103,7 +103,23 @@ export function briefMessage(brief: BriefToSend, appUrl: string | null, timezone
     }
   }
   addCalls('To decide', decisions)
-  if (!decisions.length && !ideas.length && !dataOnly) addQuiet('No call needs a decision.')
+  if (content.general) {
+    const { text: step, sourceIds } = content.general
+    text.push('GENERAL VIEW', step)
+    html.push(h2('General view'), p(escapeHtml(step)))
+    addQuiet(GENERAL_NOTE)
+    const cited = sourceIds.flatMap(id => sources.get(id) ?? [])
+    if (cited.length) {
+      html.push('<details><summary>Sources</summary>')
+      for (const source of cited) {
+        const at = safeHref(source.url)
+        text.push(at ? `${source.title}: ${at}` : source.title)
+        html.push(p(at ? link(at, source.title) : escapeHtml(source.title), MUTED))
+      }
+      html.push('</details>')
+    }
+  }
+  else if (!decisions.length && !ideas.length && !dataOnly) addQuiet('No call needs a decision.')
   addCalls('New idea', ideas)
   const noIdea = ideasNote(brief.kind, content)
   if (noIdea) addQuiet(noIdea)

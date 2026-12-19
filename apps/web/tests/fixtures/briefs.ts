@@ -1,5 +1,5 @@
 import { candidateFor } from '../../server/lib/briefs/ideas'
-import type { BriefContent } from '../../types/briefs'
+import type { BriefAnswer } from '../../types/briefs'
 import type { EvidenceRecord, EvidenceStore } from '../../server/lib/briefs/evidence'
 import type { BriefHistory, BriefRequest, GatherSources } from '../../server/lib/briefs/gather'
 import type { EarningsSurprise } from '../../server/lib/earnings-surprise'
@@ -126,8 +126,15 @@ export function memoryEvidenceStore(): EvidenceStore & { rows: Map<string, Evide
   }
 }
 
-export function content(over: Partial<BriefContent> = {}): BriefContent {
-  return { headline: 'A quiet session', summary: 'Nothing material changed.', developments: [], calls: [], watch: [], gaps: [], ...over }
+export function content(over: Partial<BriefAnswer> = {}): BriefAnswer {
+  return {
+    headline: 'A quiet session', summary: 'Nothing material changed.', developments: [], calls: [], watch: [], gaps: [],
+    options: [
+      { symbol: null, text: 'Keep cash near its 10% target.', sourceIds: [] },
+      { symbol: null, text: 'Direct new money to bonds until they reach 5%.', sourceIds: [] },
+    ],
+    ...over,
+  }
 }
 
 export const ideaQuote = (symbol: string) => ({

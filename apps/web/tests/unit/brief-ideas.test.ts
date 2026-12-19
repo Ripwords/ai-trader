@@ -71,6 +71,12 @@ describe('morning ideas', () => {
     expect(d.ideas?.summary([buy('ABC')])).toEqual({ screened: 2, shown: [{ symbol: 'US.ABC', name: 'ABC Inc.', watched: true }] })
   })
 
+  it('retains the next steps when the only call was a weak idea', async () => {
+    const d = await load()
+    const input = content({ calls: [{ ...buy('XYZ'), confidence: 50 }] })
+    expect(salvageBrief(input, d)).toMatchObject({ calls: [], options: input.options })
+  })
+
   it('distinguishes an empty list from stale data or a failed read', async () => {
     const screened = async (ideaScreen: GatherSources['ideaScreen']) => (await load({ ideaScreen })).ideas?.summary([]).screened
     expect(await screened(async () => ({ at: NOW, candidates: [] }))).toBe(0)
