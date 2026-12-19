@@ -788,12 +788,8 @@ const liveStatusText = computed(() => {
                 :bars="toolOutputOf(part, 'market_kline')!.bars"
               />
               <NewsCard
-                v-else-if="toolOutputOf(part, 'search_news')?.results"
-                :results="toolOutputOf(part, 'search_news')!.results"
-              />
-              <NewsCard
-                v-else-if="toolOutputOf(part, 'search_web')?.results"
-                :results="toolOutputOf(part, 'search_web')!.results"
+                v-else-if="searchResultsOf(part)"
+                :results="searchResultsOf(part)!"
               />
               <PortfolioCard
                 v-else-if="toolOutputOf(part, 'trade_portfolio')?.positions"

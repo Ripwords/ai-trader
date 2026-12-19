@@ -50,4 +50,4 @@ class Snapshot(BaseModel):
     change_rate: float
     volume: int
     turnover: float
-    update_time: datetime
+    update_time: datetime | None

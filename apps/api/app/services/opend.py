@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import re
 import threading
 import time
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from app.schemas.quote import Bar, KLineResponse, KLineType, OrderBook, OrderBookLevel, Snapshot
 from app.schemas.trade import Account, Fill, Order, PlaceOrderResult, Portfolio, Position
@@ -13,6 +15,33 @@ from app.schemas.watchlist import WatchlistItem
 
 # How long a watchlist read is reused. moomoo allows 10 reads per 30 s.
 WATCHLIST_TTL_S = 15.0
+
+
+_SNAPSHOT_ZONES = {
+    "US": "America/New_York",
+    "HK": "Asia/Hong_Kong",
+    "SH": "Asia/Shanghai",
+    "SZ": "Asia/Shanghai",
+    "SG": "Asia/Singapore",
+    "MY": "Asia/Kuala_Lumpur",
+    "JP": "Asia/Tokyo",
+}
+
+
+def _snapshot_time(code: str, raw: object) -> datetime | None:
+    # OpenD sends exchange wall time. A date alone would parse as invented midnight.
+    if not isinstance(raw, str) or not re.fullmatch(
+        r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?", raw
+    ):
+        return None
+    try:
+        stamp = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if stamp.tzinfo is not None:
+        return stamp
+    zone = _SNAPSHOT_ZONES.get(code.partition(".")[0])
+    return stamp.replace(tzinfo=ZoneInfo(zone)) if zone else None
 
 
 class OpendError(RuntimeError):
@@ -451,15 +480,6 @@ class OpendAdapter:
         # change_rate isn't a top-level field in regular hours — compute it.
         # Returned as a decimal (0.0123 = +1.23%).
         change_rate = (last - prev_close) / prev_close if prev_close else 0.0
-        update_time_raw = row.get("update_time")
-        try:
-            update_time = (
-                datetime.fromisoformat(str(update_time_raw))
-                if update_time_raw
-                else datetime.now()
-            )
-        except ValueError:
-            update_time = datetime.now()
         return Snapshot(
             code=row["code"],
             name=row.get("name") if isinstance(row.get("name"), str) else None,
@@ -471,7 +491,7 @@ class OpendAdapter:
             change_rate=change_rate,
             volume=int(row["volume"]),
             turnover=float(row["turnover"]),
-            update_time=update_time,
+            update_time=_snapshot_time(row["code"], row.get("update_time")),
         )
 
     def get_order_book(self, code: str, *, num: int = 10) -> OrderBook:

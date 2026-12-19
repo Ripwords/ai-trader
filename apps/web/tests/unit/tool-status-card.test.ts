@@ -4,6 +4,16 @@ import { mount } from '@vue/test-utils'
 import ToolStatusCard from '../../app/components/chat/ToolStatusCard.vue'
 
 describe('ToolStatusCard', () => {
+  it.each([
+    ['search_news', 'Searched news'],
+    ['thesis_tracker', 'Loaded thesis history'],
+    ['dyp_ask', 'Gathered context'],
+    ['ghostfolio_get_accounts', 'Ran ghostfolio_get_accounts'],
+  ])('keeps the saved label for %s', (toolName, label) => {
+    const w = mount(ToolStatusCard, { props: { toolName, state: 'output-available' } })
+    expect(w.text()).toContain(label)
+  })
+
   it('shows why a tool call failed, so a stopped order says it may have gone through', () => {
     const w = mount(ToolStatusCard, {
       props: { toolName: 'trade_place_order', state: 'output-error', errorText: 'Stopped while the request was in flight. It may still have gone through.' },

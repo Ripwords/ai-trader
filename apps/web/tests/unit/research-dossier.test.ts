@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
+vi.mock('../../server/db/repo', () => ({ getOwnerId: async () => 'u1' }))
 vi.mock('../../server/lib/yahoo', () => ({
   resolveSymbol: vi.fn(async (s: string) =>
     s === 'BAD' ? { status: 'not_found' } : { status: 'resolved', symbol: 'US.NVDA', name: 'NVIDIA' }),
@@ -56,6 +57,23 @@ describe('buildResearchDossier', () => {
     expect((d.technicals.data as { trend?: string })?.trend).toBe('up')
     expect(d.holdings.ok).toBe(true)
     expect((d.holdings.data as { owned_quantity?: number })?.owned_quantity).toBe(12)
+  })
+  it('reports insider data as unavailable in the research tool and keeps a valid empty list', async () => {
+    const { getInsiderTrades } = await import('../../server/lib/yahoo')
+    const { ApiClient } = await import('../../server/llm/http')
+    const { makeTools } = await import('../../server/llm/tools')
+    vi.mocked(getInsiderTrades).mockResolvedValueOnce(null).mockResolvedValueOnce([])
+    const tools = makeTools(new ApiClient({ baseUrl: baseOpts.baseUrl, bearer: 'test' }))
+    const result = await tools.investment_research.execute!(
+      { symbol: 'NVDA', preset: 'research' }, { toolCallId: 'research', messages: [] },
+    )
+    expect(result).toMatchObject({
+      insider: { ok: false, data: null, note: expect.stringMatching(/insider.*unavailable/i) },
+      dataQuality: { full: false, missing: ['insider'] },
+    })
+    expect(await buildResearchDossier('NVDA', baseOpts)).toMatchObject({
+      insider: { ok: true, data: [] }, dataQuality: { full: true, missing: [] },
+    })
   })
   it('degrades a failing source to ok:false with a note instead of throwing', async () => {
     const yahoo = await import('../../server/lib/yahoo')

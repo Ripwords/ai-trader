@@ -1,5 +1,8 @@
 import { sql } from 'drizzle-orm'
 import { bigserial, boolean, date, index, integer, jsonb, numeric, pgEnum, pgTable, primaryKey, serial, text, timestamp, uniqueIndex, uuid, varchar } from 'drizzle-orm/pg-core'
+import type {
+  BriefContent, BriefKind, BriefSource, BriefStatus, CallAction, CallHorizon, CallOutcome, Market, OwnerResponse,
+} from '../types/briefs'
 import { PROVIDER_KINDS } from '../types/llm'
 import { encryptedText } from './encrypted-text'
 import type { EmailAttachment } from '../server/lib/email/resend'
@@ -399,6 +402,7 @@ export const orderProposals = pgTable('order_proposals', {
   moomooOrderId: varchar('moomoo_order_id', { length: 64 }),
   error: text('error'),
   decidedAt: timestamp('decided_at', { withTimezone: true }),
+  decisionReason: text('decision_reason'),
   // Set when approval claims the row; a row in submitting for longer than an
   // approval can take is stuck, and the Orders page can resolve it.
   claimedAt: timestamp('claimed_at', { withTimezone: true }),
@@ -492,3 +496,71 @@ export const pushSubscriptions = pgTable('push_subscriptions', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   lastSuccessAt: timestamp('last_success_at', { withTimezone: true }),
 })
+
+export const briefs = pgTable('briefs', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  slotKey: text('slot_key').notNull().unique(),
+  kind: text('kind').$type<BriefKind>().notNull(),
+  market: text('market').$type<Market>(),
+  localDate: date('local_date').notNull(),
+  dueAt: timestamp('due_at', { withTimezone: true }).notNull(),
+  status: text('status').$type<BriefStatus>().notNull().default('pending'),
+  attempts: integer('attempts').notNull().default(0),
+  claimGeneration: integer('claim_generation').notNull().default(0),
+  leaseUntil: timestamp('lease_until', { withTimezone: true }),
+  trigger: jsonb('trigger').$type<Record<string, unknown>>(),
+  content: jsonb('content').$type<BriefContent>(),
+  sources: jsonb('sources').$type<BriefSource[]>().notNull().default([]),
+  error: text('error'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  startedAt: timestamp('started_at', { withTimezone: true }),
+  finishedAt: timestamp('finished_at', { withTimezone: true }),
+}, t => ({
+  due: index('briefs_due_idx').on(t.dueAt).where(sql`status in ('pending', 'running')`),
+}))
+
+export const evidence = pgTable('evidence', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  fingerprint: text('fingerprint').notNull().unique(),
+  title: text('title').notNull(),
+  url: text('url').notNull(),
+  publisher: text('publisher'),
+  kind: text('kind').$type<BriefSource['kind']>().notNull(),
+  symbols: jsonb('symbols').$type<string[]>().notNull().default([]),
+  publishedAt: timestamp('published_at', { withTimezone: true }),
+  firstSeenAt: timestamp('first_seen_at', { withTimezone: true }).notNull().defaultNow(),
+  lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull().defaultNow(),
+  excerpt: text('excerpt'),
+})
+
+export const adviceCalls = pgTable('advice_calls', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  briefId: uuid('brief_id').notNull().references(() => briefs.id, { onDelete: 'cascade' }),
+  symbol: varchar('symbol', { length: 32 }).notNull(),
+  action: text('action').$type<CallAction>().notNull(),
+  confidence: integer('confidence').notNull(),
+  reason: text('reason').notNull(),
+  invalidation: text('invalidation').notNull(),
+  priceAtCall: numeric('price_at_call', { mode: 'number' }),
+  currency: text('currency'),
+  benchmarkSymbol: text('benchmark_symbol'),
+  benchmarkAtCall: numeric('benchmark_at_call', { mode: 'number' }),
+  qty: numeric('qty', { mode: 'number' }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  supersededAt: timestamp('superseded_at', { withTimezone: true }),
+  proposalId: uuid('proposal_id').references(() => orderProposals.id, { onDelete: 'set null' }),
+  ownerResponse: text('owner_response').$type<OwnerResponse>(),
+}, t => ({
+  open: uniqueIndex('advice_calls_open_idx').on(t.symbol).where(sql`superseded_at is null`),
+}))
+
+export const adviceGrades = pgTable('advice_grades', {
+  callId: uuid('call_id').notNull().references(() => adviceCalls.id, { onDelete: 'cascade' }),
+  horizon: integer('horizon').$type<CallHorizon>().notNull(),
+  gradedOn: date('graded_on').notNull(),
+  symbolReturnPct: numeric('symbol_return_pct', { mode: 'number' }).notNull(),
+  benchmarkReturnPct: numeric('benchmark_return_pct', { mode: 'number' }).notNull(),
+  outcome: text('outcome').$type<CallOutcome>().notNull(),
+}, t => ({
+  pk: primaryKey({ columns: [t.callId, t.horizon] }),
+}))

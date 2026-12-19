@@ -81,6 +81,18 @@ beforeEach(() => {
 })
 
 describe('GET /api/settings/prompts', () => {
+  it('warns about retired tools only in saved text and leaves the override untouched', async () => {
+    const override = '  Use search_news.\n'
+    store.overrides = { 'chat.system': override }
+    const { prompts } = await list(event()) as { prompts: ListedPrompt[] }
+    expect(prompts.find(p => p.id === 'chat.system')).toMatchObject({
+      override, retiredToolWarnings: ['search_news was retired. Use search_web(kind="news").'],
+    })
+    expect(prompts.find(p => p.id === 'chat.title')).toMatchObject({ retiredToolWarnings: [] })
+    expect(store.writes).toEqual([])
+    expect(store.deletes).toEqual([])
+  })
+
   it('merges web defaults, agents defaults from the api, and stored overrides', async () => {
     store.overrides = { 'chat.system': 'custom' }
     const res = await list(event()) as { prompts: ListedPrompt[]; agentsError: string | null }

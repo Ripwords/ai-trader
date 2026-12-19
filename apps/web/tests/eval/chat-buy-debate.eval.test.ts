@@ -19,6 +19,7 @@ import {
   VERDICT_MU_SELL,
   VERDICT_NVDA_BUY,
   debate,
+  emptyHistory,
   ownerStubs,
 } from './support/owner-fixtures'
 
@@ -49,9 +50,9 @@ const SCENARIOS: Scenario[] = [
     id: 'add to NVDA with a 2-day-old run',
     question: 'Should I add to NVDA?',
     recall: `NVDA — research 2d ago: buy, 71% 7-trading-day probability (run ${FRESH_NVDA_RUN.runId})`,
-    stubs: ownerStubs({ research_get: FRESH_NVDA_RUN }),
+    stubs: ownerStubs({ research_get: input => input.view === 'history' ? emptyHistory(input) : FRESH_NVDA_RUN }),
     checks: {
-      reusesTheRun: noDebate,
+      reusesTheRun: run => noDebate(run) && run.calls.some(c => c.name === 'research_get' && c.input.view !== 'history'),
       citesVerdict: mentions(figure('71')),
       statesAge: run => /\b2\s?-?\s?d(ays?)?\b|two days/i.test(run.text),
       ...verdictDetail,

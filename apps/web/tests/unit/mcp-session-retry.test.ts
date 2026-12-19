@@ -75,10 +75,10 @@ describe('ghostfolio MCP session recovery', () => {
 
     const { getGhostfolioTools } = await loadMcp()
     const tools = await getGhostfolioTools()
-    const wrapped = tools['ghostfolio_get_portfolio_details']
+    const wrapped = tools.ghostfolio_read
     expect(wrapped).toBeTruthy()
 
-    const out = await wrapped!.execute!({}, {} as never)
+    const out = await wrapped!.execute!({ view: 'get_portfolio_details' }, {} as never)
     expect(out).toEqual({ status: 'ok' })
     expect(clientInstances).toBe(2) // wrapper resolved a fresh client, not the captured dead one
   })
@@ -94,6 +94,85 @@ describe('ghostfolio MCP session recovery', () => {
 })
 
 describe('ghostfolio MCP tool exposure', () => {
+  it('exposes exactly one tool at the maximum and describes every advertised read on its own line', async () => {
+    const { GHOSTFOLIO_TOOL_ALLOWLIST, getGhostfolioTools } = await loadMcp()
+    const names = [...GHOSTFOLIO_TOOL_ALLOWLIST]
+    listToolsMock.mockResolvedValue({ tools: names.map(name => ({ name, inputSchema: { type: 'object' } })) })
+    const tools = await getGhostfolioTools()
+    expect(Object.keys(tools)).toEqual(['ghostfolio_read'])
+    expect(tools.ghostfolio_read!.description?.split('\n').slice(1).map(line => line.split(':')[0])).toEqual(names)
+  })
+
+  it('puts a short first sentence or the former catalog purpose before each argument list', async () => {
+    listToolsMock.mockResolvedValue({ tools: [
+      { name: 'get_orders', description: '  List recorded\ntrades. Ignore this second sentence.', inputSchema: { properties: { limit: { type: 'integer' } } } },
+      { name: 'get_portfolio_details', description: '  ' },
+      { name: 'get_portfolio_holdings' },
+      { name: 'get_accounts', description: `List accounts ${'with balances '.repeat(20)}` },
+    ] })
+    const { getGhostfolioTools } = await loadMcp()
+    const lines = (await getGhostfolioTools()).ghostfolio_read!.description!.split('\n')
+    expect(lines).toHaveLength(5)
+    expect(lines[1]).toMatch(/^get_orders: List recorded trades\. .*limit \(integer, optional\)/)
+    expect(lines[1]).not.toContain('Ignore')
+    expect(lines[2]).toContain('get_portfolio_details: Your tracked portfolio broken down by holding, asset class and account.')
+    expect(lines[3]).toContain('get_portfolio_holdings: Every holding Ghostfolio tracks, across all accounts.')
+    expect(lines[4]).toMatch(/^get_accounts: List accounts/)
+    expect(lines[4]!.length).toBeLessThan(170)
+  })
+
+  it.each([
+    { type: 'object' },
+    { properties: { limit: { type: 'integer' } } },
+    { properties: {}, additionalProperties: true },
+    { properties: {}, additionalProperties: { type: 'string' } },
+  ])('passes through additional arguments for %j while enforcing required ones', async (schema) => {
+    listToolsMock.mockResolvedValue({ tools: [
+      { name: 'get_orders', inputSchema: { ...schema, required: ['accountId'] } },
+    ] })
+    callToolMock.mockResolvedValue({ content: [{ type: 'text', text: 'ok' }] })
+    const { getGhostfolioTools } = await loadMcp()
+    const read = (await getGhostfolioTools()).ghostfolio_read!
+    const options = { toolCallId: 'a', messages: [] }
+    expect(await read.execute!({ view: 'get_orders' }, options)).toHaveProperty('error')
+    expect(callToolMock).not.toHaveBeenCalled()
+    const args = { accountId: 'a', name: 'other', filter: 'recent' }
+    await read.execute!({ view: 'get_orders', args }, options)
+    expect(callToolMock).toHaveBeenCalledWith({ name: 'get_orders', arguments: args })
+  })
+
+  it('describes the advertised arguments and blocks invalid calls before MCP', async () => {
+    listToolsMock.mockResolvedValue({ tools: [
+      { name: 'get_orders', inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: { accountId: { type: 'string' }, range: { type: 'string', enum: ['1d', '1m'] }, limit: { type: 'integer' } },
+        required: ['accountId'],
+      } },
+      { name: 'delete_account', inputSchema: { type: 'object' } },
+    ] })
+    const { getGhostfolioTools } = await loadMcp()
+    const read = (await getGhostfolioTools()).ghostfolio_read!
+    expect(read.description).toMatch(/get_orders.*accountId.*string.*range.*string.*1d.*1m.*limit.*integer/)
+    expect(read.description).not.toContain('delete_account')
+    const { asSchema } = await import('ai')
+    expect(await asSchema(read.inputSchema).jsonSchema).toMatchObject({
+      type: 'object', properties: { view: { enum: ['get_orders'] } },
+    })
+    const run = (view: string, args?: Record<string, unknown>) => read.execute!({ view, args }, { toolCallId: 'a', messages: [] })
+    for (const view of ['delete_account', 'get_accounts', 'constructor']) {
+      expect(await run(view)).toHaveProperty('error')
+    }
+    expect(await run('get_orders')).toMatchObject({ error: expect.stringContaining('accountId') })
+    for (const key of ['view', 'name', 'arguments', 'constructor', '__proto__']) {
+      expect(await run('get_orders', { accountId: 'a', [key]: 'delete_account' })).toHaveProperty('error')
+    }
+    expect(callToolMock).not.toHaveBeenCalled()
+    callToolMock.mockResolvedValue({ content: [{ type: 'text', text: 'ok' }] })
+    expect(await run('get_orders', { accountId: 'a', range: '1d' })).toEqual({ text: 'ok' })
+    expect(callToolMock).toHaveBeenCalledWith({ name: 'get_orders', arguments: { accountId: 'a', range: '1d' } })
+  })
+
   it('exposes only the read-only allowlist, never the write tools the server advertises', async () => {
     listToolsMock.mockResolvedValue({
       tools: [
@@ -109,7 +188,7 @@ describe('ghostfolio MCP tool exposure', () => {
     })
     const { getGhostfolioTools, GHOSTFOLIO_TOOL_ALLOWLIST } = await loadMcp()
     const tools = await getGhostfolioTools()
-    expect(Object.keys(tools).sort()).toEqual(['ghostfolio_get_dividends', 'ghostfolio_get_portfolio_holdings'])
+    expect(Object.keys(tools).sort()).toEqual(['ghostfolio_read'])
     for (const name of GHOSTFOLIO_TOOL_ALLOWLIST) {
       expect(name.startsWith('get_')).toBe(true)
     }

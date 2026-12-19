@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { makeTools } from '../../server/llm/tools'
 import type { ApiClient } from '../../server/llm/http'
-import { GHOSTFOLIO_TOOL_ALLOWLIST } from '../../server/llm/mcp'
+import { toolsFor } from '../../server/llm/tool-access'
 import { SLASH_COMMANDS } from '../../server/llm/research/commands'
 import {
   GHOSTFOLIO_CATALOG,
@@ -26,9 +26,15 @@ describe('tool catalog coverage', () => {
     expect(Object.keys(TOOL_CATALOG).sort()).toEqual(nativeTools())
   })
 
-  it('has an entry for every allowlisted Ghostfolio tool, and no others', () => {
-    const expected = [...GHOSTFOLIO_TOOL_ALLOWLIST].map(n => `ghostfolio_${n}`).sort()
-    expect(Object.keys(GHOSTFOLIO_CATALOG).sort()).toEqual(expected)
+  it('caps chat at 51 tools and excludes all six trading controls for restricted agents', () => {
+    const tools = makeTools({} as ApiClient)
+    expect(Object.keys(GHOSTFOLIO_CATALOG)).toEqual(['ghostfolio_read'])
+    expect(allEntries()).toHaveLength(51)
+    expect(toolsFor('none', tools)).toEqual({})
+    const allowed = toolsFor('read', tools)
+    expect(nativeTools().filter(name => !(name in allowed))).toEqual([
+      'algo_kill', 'algo_unkill', 'trade_cancel_order', 'trade_modify_order', 'trade_place_order', 'trade_propose_order',
+    ])
   })
 
   it('fills every field of every entry with a known category', () => {
@@ -74,8 +80,15 @@ describe('buildToolGuide', () => {
 
     const on = buildToolGuide({ ghostfolio: 'ok' })
     const ghost = on.categories.flatMap(c => c.tools).filter(t => t.name.startsWith('ghostfolio_'))
-    expect(ghost).toHaveLength(GHOSTFOLIO_TOOL_ALLOWLIST.size)
+    expect(ghost).toHaveLength(1)
     expect(on.notes).toEqual([])
+  })
+
+  it('filters tools, empty categories and shortcuts to those available to the agent', () => {
+    const guide = buildToolGuide({ ghostfolio: 'ok', available: new Set(['research_get']) })
+    expect(guide.categories).toHaveLength(1)
+    expect(guide.categories.flatMap(c => c.tools.map(t => t.name))).toEqual(['research_get'])
+    expect(guide.commands.map(c => c.name)).toEqual(['tools', 'thesis-tracker'])
   })
 
   it('says Ghostfolio is down rather than unconfigured when it is failing', () => {

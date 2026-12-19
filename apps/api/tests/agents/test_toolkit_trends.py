@@ -459,7 +459,26 @@ async def test_insider_transactions_defaults_to_90_days():
         result = await toolkit.get_insider_transactions.ainvoke({"ticker": "NVDA"})
 
     assert calls[0]["params"]["days"] == 90
-    assert "last 90 days" in result
+    assert "No insider transactions in the last 90 days" in result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response", [{}, {"transactions": None}, {"error": "offline", "transactions": []}])
+async def test_insider_transactions_unavailable(response):
+    responses = {"/api/internal/yahoo/insider-transactions": response}
+    with patch("httpx.AsyncClient.get", new=_fake_http(responses, [])):
+        toolkit = build_toolkit(opend_client=None)
+        result = await toolkit.get_insider_transactions.ainvoke({"ticker": "NVDA"})
+    assert "unavailable" in result
+    assert "No insider transactions" not in result
+
+
+@pytest.mark.asyncio
+async def test_insider_transactions_route_failure():
+    with patch("httpx.AsyncClient.get", side_effect=TimeoutError):
+        toolkit = build_toolkit(opend_client=None)
+        result = await toolkit.get_insider_transactions.ainvoke({"ticker": "NVDA"})
+    assert "unavailable" in result
 
 
 @pytest.mark.asyncio
