@@ -363,13 +363,13 @@ export async function gather(request: BriefRequest, deps: GatherDeps): Promise<D
     const complete = accounts.length > 0 && historyReads.every(r => Array.isArray(r?.value))
     if (!complete) gaps.push('Recent trade history could not be read for every account, so a call may repeat a sale.')
     if (missingLots.length) gaps.push(`The lot size could not be read for ${nameList(missingLots)}, so a trim cannot be sized.`)
-    const trades = complete ? tradesBySymbol(historyReads.flatMap(r => r?.value ?? []), start, end) : null
+    const { daily, incomplete } = tradesBySymbol(historyReads.flatMap(r => Array.isArray(r?.value) ? r.value : []), start, end)
     book.addData({ id: 'data-investments', title: 'Your investments (moomoo)', url: '/portfolio', excerpt: describeInvestments(investments), withoutAmounts: null, symbols: [] })
     for (const p of investments.positions) {
       if (p.last_price > 0) quotes.set(p.symbol, { price: p.last_price, previousClose: p.prev_close, currency: p.currency, changePct: p.day_change_pct })
-      const history = trades ? trades.get(p.symbol) : null
-      if (complete && history === null) gaps.push(`Trade history for ${ticker(p.symbol)} includes an unreadable quantity, so a call may repeat a sale.`)
-      const position = describeTrades(p.qty, lots.get(p.symbol) ?? null, history === undefined ? [] : history)
+      const unreadable = incomplete.has(p.symbol)
+      if (unreadable) gaps.push(`Trade history for ${ticker(p.symbol)} includes an unreadable quantity, so a call may repeat a sale.`)
+      const position = describeTrades(p.qty, lots.get(p.symbol) ?? null, daily.get(p.symbol) ?? [], complete && !unreadable)
       positions.set(p.symbol, position)
       book.addData({ id: `data-position-${p.symbol}`, title: `${ticker(p.symbol)} position and price`, url: `/research/${p.symbol}`, excerpt: `${describePosition(p)}; ${position.text}`, withoutAmounts: describeWeight(p), symbols: [p.symbol] })
     }

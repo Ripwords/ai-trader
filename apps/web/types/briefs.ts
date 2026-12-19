@@ -90,9 +90,9 @@ export interface PositionFacts {
   held: number
   /** Shares a trim would sell: a third, in whole lots. Null when that is less than one lot. */
   trimShares: number | null
-  /** The owner's newest sale in the last 90 days. Null when there is none, or when salesRead is false. */
+  /** The owner's newest sale in the last 90 days. Null when none is known. */
   lastSale: { date: string, shares: number } | null
-  /** False when the trade history could not be read. */
+  /** False when some of the trade history could not be read, so there may be sales beyond lastSale. */
   salesRead: boolean
 }
 

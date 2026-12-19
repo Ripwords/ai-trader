@@ -79,9 +79,9 @@ describe('BriefReader', () => {
     expect(w.get('a[href="/orders?tab=approvals"]').text()).toBe('review order to sell 10')
   })
 
-  it('says so when recent sales could not be read', () => {
+  it('says so when some recent trades could not be read', () => {
     const positions = { 'US.AAA': { held: 4, trimShares: 1, lastSale: null, salesRead: false } }
-    expect(fold(read({ content: briefContent({ figures: briefFigures({ positions }) }) }), 'details').text()).toContain('Your recent sales could not be read.')
+    expect(fold(read({ content: briefContent({ figures: briefFigures({ positions }) }) }), 'details').text()).toContain('Some of your recent trades could not be read.')
   })
 
   it('keeps an order that may have been placed in plain sight', () => {

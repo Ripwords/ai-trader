@@ -125,8 +125,8 @@ export function recordedCall<T extends CallRow>(
   return same.find(r => r.createdAt <= at && (!r.supersededAt || r.supersededAt > at)) ?? null
 }
 
-function withoutCalls({ headline, summary, developments, watch, gaps }: BriefContent): BriefDetail['content'] {
-  return { headline, summary, developments, watch, gaps }
+function withoutCalls({ calls: _calls, ...content }: BriefContent): BriefDetail['content'] {
+  return content
 }
 
 export async function getBriefDetail(id: string, now = new Date()): Promise<BriefDetail | null> {

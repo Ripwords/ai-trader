@@ -5,14 +5,15 @@ import type { Dossier } from './gather'
 const signed = (n: number) => `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`
 
 /** Stop before the first word that would cross a limit. Prefer a complete sentence. */
-export function shorten(text: string, chars: number, words = Infinity, sentences = Infinity, figures = Infinity): string {
+export function shorten(text: string, chars: number): string {
+  text = text.trim()
+  if (text.length <= chars) return text
   let end = 0
   let sentence = 0
   for (const match of text.matchAll(/\S+/g)) {
     const word = match[0]
-    figures -= word.match(/\d+(?:[.,]\d+)*/g)?.length ?? 0
     const next = match.index + word.length
-    if (--words < 0 || sentences <= 0 || figures < 0 || next > chars) {
+    if (next > chars) {
       if (sentence) return text.slice(0, sentence)
       const head = text.slice(0, end)
       return `${head.length < chars ? head : head.replace(/\s*\S+$/, '')}…`
@@ -20,10 +21,9 @@ export function shorten(text: string, chars: number, words = Infinity, sentences
     end = next
     if (/[.!?]["”’)]?$/.test(word) && !/^(?:[A-Z]\.){2,}$/.test(word)) {
       sentence = end
-      sentences--
     }
   }
-  return text.trim()
+  return text
 }
 
 export const clipGap = (gap: string): string => shorten(gap, 160)
@@ -38,6 +38,6 @@ export function plainIntroduction(d: Dossier, developments: BriefContent['develo
   ].join(' ')
   return {
     headline: developments[0]?.title ?? (move === null ? 'The investment move is unknown' : `Investments ${signed(move)} since the previous close`),
-    summary: shorten(summary, 320, 40, 2),
+    summary: shorten(summary, 320),
   }
 }

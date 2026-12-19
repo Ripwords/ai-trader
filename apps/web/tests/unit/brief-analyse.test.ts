@@ -294,6 +294,12 @@ describe('analyst tools', () => {
       expect(r.d.gaps).toEqual([expect.stringMatching(/only partly/)])
     })
 
+    it('identifies just the missing news group alongside the stories the analyst can cite', async () => {
+      const r = await look('news_pulse', { ticker: [hit], macro: [], contextual: [], failed: ['contextual'] })
+      expect(r.out).toMatchObject({ ticker: [{ title: hit.title }], failed: ['contextual'] })
+      expect(r.d.gaps).toEqual([expect.stringMatching(/sector and peer news.*US\.AMD/i)])
+    })
+
     it('tells a symbol that does not exist from a symbol search that failed', async () => {
       const absent = await look('technical_analysis', { error: 'could not resolve symbol "US.AMD" (not_found)' })
       expect([absent.out.nothing_found, absent.d.gaps]).toEqual([true, []])
@@ -498,13 +504,22 @@ describe('analyse', () => {
     for (const part of ['Use British spelling.', '30 days', '40 words', 'already decided']) expect(prompt).toContain(part)
   })
 
-  it('sends long prose back just once before clipping', async () => {
-    const tooLong = content({ summary: 'x '.repeat(41) })
+  it('keeps the research guidance alongside the short writing instructions', async () => {
+    const { BRIEF_ANALYST_DEFAULT } = await import('../../server/lib/prompts/defaults')
+    for (const part of [
+      'If the two differ, the difference is the story', 'Twenty copies of one wire story are one source.',
+      'hold a sound one at a fair price', 'Respect a recent sale', 'at most two figures',
+      'Think this through in full, then write only the conclusion.',
+    ]) expect(BRIEF_ANALYST_DEFAULT).toContain(part)
+  })
+
+  it('sends long prose back just once and keeps a repair inside the character limit', async () => {
+    const tooLong = content({ summary: 'x '.repeat(51).trim() })
     const model = scripted([say('n'), write(tooLong), write(tooLong)])
     const out = await analyse(await dossier(), { resolve: agentWith(model).resolve, tools })
     expect(model.calls).toHaveLength(3)
     expect(JSON.stringify(model.calls[2]!.prompt)).toMatch(/summary.*40 words/)
-    expect(out.summary).toBe('x '.repeat(40).trim() + '…')
+    expect(out.summary).toBe(tooLong.summary)
   })
 
   it('gives the mistakes back once, and publishes the repaired brief', async () => {

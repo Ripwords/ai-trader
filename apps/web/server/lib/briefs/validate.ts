@@ -79,7 +79,7 @@ function supportError({ symbol, action, sourceIds }: Call, d: Dossier): string |
   const position = d.positions.get(symbol)
   const sale = position?.facts.lastSale
   const cutoff = new Date(d.now.getTime() - 30 * 86_400_000).toISOString().slice(0, 10)
-  if ((action === 'trim' || action === 'sell') && position?.facts.salesRead && sale && sale.date >= cutoff) {
+  if ((action === 'trim' || action === 'sell') && position && sale && sale.date >= cutoff) {
     const later = support.some((s) => {
       if (s.kind === 'data' || !s.publishedAt || !aboutCompany(s, symbol, d)) return false
       const published = Date.parse(s.publishedAt)
@@ -173,32 +173,32 @@ const MAX_CALLS = 60
 
 function briefFields(lastTry: boolean) {
   const shape = briefContentSchema.shape
-  const prose = (field: ZodString, words = Infinity, sentences = Infinity, figures = Infinity) =>
-    z.string().transform((text, ctx) => {
+  const prose = (field: ZodString, words = Infinity) =>
+    z.string().trim().transform((text, ctx) => {
       const chars = field.maxLength!
-      const short = shorten(text, chars, words, sentences, figures)
-      if (lastTry) return short === '…' ? '' : short
-      if (short !== text.trim()) {
+      if (lastTry) {
+        const short = shorten(text, chars)
+        return short === '…' ? '' : short
+      }
+      if (text.length > chars || (words < Infinity && text.split(/\s+/).length > words * 1.25)) {
         const limits = [`${chars} characters`]
         if (words < Infinity) limits.push(`${words} words`)
-        if (sentences < Infinity) limits.push(`${sentences} sentence${sentences === 1 ? '' : 's'}`)
-        if (figures < Infinity) limits.push(`${figures} figures`)
         ctx.addIssue({ code: 'custom', message: `Shorten to at most ${limits.join(', ')}.` })
       }
-      return text.trim()
+      return text
     }).pipe(field)
   const dev = shape.developments.element
   const call = shape.calls.element
   return {
     headline: prose(shape.headline, 11),
-    summary: prose(shape.summary, 40, 2),
+    summary: prose(shape.summary, 40),
     developments: dev.extend({
       title: prose(dev.shape.title, 11),
-      meaning: prose(dev.shape.meaning, 29, 1),
-      counterpoint: prose(dev.shape.counterpoint, 19, 1),
+      meaning: prose(dev.shape.meaning, 29),
+      counterpoint: prose(dev.shape.counterpoint, 19),
     }).array().max(MAX_DEVELOPMENTS),
     calls: call.extend({
-      reason: prose(call.shape.reason, 24, 1, 2),
+      reason: prose(call.shape.reason, 24),
       invalidation: prose(call.shape.invalidation, 14),
     }).array().max(MAX_CALLS),
     watch: prose(shape.watch.element).array().max(MAX_WATCH),

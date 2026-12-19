@@ -152,6 +152,16 @@ describe('gather', () => {
     expect(calls).toContainEqual({ symbol: 'US.AMZN', companyName: 'Amazon.com, Inc.', angles: false })
   })
 
+  it('keeps the focus holding’s own news and names only its missing sector and peer news', async () => {
+    const story = item('Nvidia wins a new contract', 'https://a.com/contract')
+    const d = await run({
+      investments: async () => investments([position('US.NVDA', { day_change_pct: -6 })]),
+      news: async () => ({ ticker: [story], macro: [], contextual: [], failed: ['contextual'] }),
+    })
+    expect(d.book.items()).toContainEqual(expect.objectContaining({ title: story.title }))
+    expect(d.gaps).toEqual([expect.stringMatching(/^Sector and peer news.*NVDA/)])
+  })
+
   it('looks only at the market of a market brief, and only at the symbol of an event', async () => {
     const seen: string[] = []
     const macro: string[] = []

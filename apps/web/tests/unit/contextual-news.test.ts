@@ -62,6 +62,28 @@ describe('getContextualNews — ticker + macro', () => {
     expect(res.error).toContain('macro')
   })
 
+  it.each(['model', 'search', 'rejection'])('keeps ticker and market news inside the brief deadline despite an angle %s outage', async (outage) => {
+    vi.useFakeTimers()
+    try {
+      const ticker = news('Nvidia earnings', 'https://a/1')
+      const macro = news('Rates unchanged', 'https://b/1')
+      const never = new Promise<never>(() => {})
+      searchMock.mockImplementation(async (_kind: string, query: string) =>
+        query === 'peers' ? never : [query === 'NVDA' ? ticker : macro])
+      if (outage === 'rejection') deriveMock.mockRejectedValue(new Error('unavailable'))
+      else deriveMock.mockReturnValue(outage === 'model' ? never : Promise.resolve({ queries: ['peers'], failed: false }))
+
+      const requests = [false, true].map(forBrief => getContextualNews({ symbol: 'NVDA', forBrief }))
+      await vi.advanceTimersByTimeAsync(24_999)
+      for (const request of requests) {
+        expect(await Promise.race([request, 'late'])).toEqual({
+          ticker: [ticker], macro: [macro], contextual: [], failed: ['contextual'], error: expect.stringMatching(/angle|sector/),
+        })
+      }
+    }
+    finally { vi.useRealTimers() }
+  })
+
   it('sets error when angle derivation fails', async () => {
     searchMock.mockResolvedValue([news('ok', 'https://a/1')])
     deriveMock.mockResolvedValue({ queries: [], failed: true })

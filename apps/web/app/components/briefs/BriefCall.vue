@@ -40,7 +40,7 @@ const salesUnread = computed(() => !isHold.value && positionOf(props.call.symbol
         <p>confidence <span class="font-mono">{{ call.confidence }}%</span></p>
         <p class="break-words"><span class="text-[var(--paper-0)]">Wrong if:</span> {{ call.invalidation }}</p>
         <p>{{ callPriceLine(call, timezone) }}</p>
-        <p v-if="salesUnread">Your recent sales could not be read.</p>
+        <p v-if="salesUnread">Some of your recent trades could not be read.</p>
         <p v-for="g in call.grades" :key="g.horizon">{{ gradeLine(g) }}</p>
         <BriefSources :ids="call.sourceIds" :sources="sources" :timezone="timezone" />
       </div>

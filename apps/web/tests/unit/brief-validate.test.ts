@@ -56,7 +56,7 @@ describe('validateBrief', () => {
     const input = content({ calls: [call({ symbol: '0700.HK', action: 'trim', sourceIds: ['data-position-HK.00700'] })] })
     expect(validateBrief(input, d).errors.join()).toMatch(/lot.*hold or sell/i)
     expect(salvageBrief(input, d)?.calls[0]?.action).toBe('no_view')
-    const errors = validateBrief({ ...input, summary: 'word '.repeat(45) }, d).errors.join()
+    const errors = validateBrief({ ...input, summary: 'word '.repeat(51) }, d).errors.join()
     expect(errors).toMatch(/hold or sell/i)
     expect(errors).toContain('summary')
   })
@@ -77,6 +77,26 @@ describe('validateBrief', () => {
       expect(errors(old!.id, macro!.id, other!.id, undated!.id).join()).toMatch(/after.*2026-12-14/)
       expect(errors(news!.id)).toEqual([])
       expect(errors(filing!.id)).toEqual([])
+    }
+  })
+
+  it.each(['fill', 'account'])('still blocks another sale when a different %s could not be read', async (missing) => {
+    const d = await dossier({
+      investments: async () => investments([position('US.AAPL', { qty: 4.0138 })], { accounts: ['1', '2'] }),
+      fills: async ({ acc_id }) => {
+        if (acc_id === '1') return [{ code: 'US.AAPL', side: 'SELL', qty: 0.0138, fill_at: '2026-12-14T10:00:00' }]
+        if (missing === 'account') throw new Error('down')
+        return [{ code: 'US.AAPL', side: 'BUY', qty: null, fill_at: '2026-12-15T10:00:00' }]
+      },
+    })
+    expect(d.gaps.join()).toMatch(/trade history/i)
+    expect(d.positions.get('US.AAPL')?.facts).toMatchObject({
+      salesRead: false, trimShares: 1, lastSale: { date: '2026-12-14', shares: 0.0138 },
+    })
+    expect(d.book.get('data-position-US.AAPL')?.excerpt).toContain('sold 0.0138 shares')
+    for (const action of ['trim', 'sell'] as const) {
+      const input = content({ calls: [call({ symbol: 'US.AAPL', sourceIds: ['data-position-US.AAPL'], action })] })
+      expect(validateBrief(input, d).errors.join()).toMatch(/after.*2026-12-14/)
     }
   })
 
@@ -136,31 +156,38 @@ describe('validateBrief', () => {
     expect(await errorsFor({ watch: ['see www.evil.example'] })).toEqual([expect.stringMatching(/link/i)])
   })
 
-  it('asks once for shorter text, then clips only at a sentence or word', async () => {
+  it('only clips at the character limit on the last try, preferring complete sentences', async () => {
     const d = await dossier()
     const input = content({
-      headline: 'word '.repeat(60), summary: 'One. Two. Three.', watch: ['a', 'b', 'c', 'd'],
-      developments: [development({ meaning: 'Demand fell. Orders fell too.', counterpoint: 'orders '.repeat(20) })],
-      calls: [call({ reason: 'Growth fell from 25% to 12% on $3 billion revenue.', invalidation: 'cut '.repeat(15) })],
+      headline: 'word '.repeat(60), summary: 'One. Two. Three.',
+      developments: [development({ meaning: 'Demand fell. Orders fell too. ' + 'demand '.repeat(40), counterpoint: 'orders '.repeat(30) })],
+      calls: [call({ reason: 'Growth fell from 25% to 12% on $3 billion revenue.', invalidation: 'cut '.repeat(20).trim() })],
     })
     expect(validateBrief(input, d).errors.join()).toMatch(/headline/)
     const out = salvageBrief(input, d)!
-    expect(out.watch).toHaveLength(3)
-    expect(out.developments[0]!.meaning).toBe('Demand fell.')
-    expect(out.developments[0]!.counterpoint).toBe('orders '.repeat(19).trim() + '…')
-    expect(out.calls[0]?.reason).not.toContain('$3')
-    expect(out.calls[0]?.invalidation.split(' ')).toHaveLength(14)
-    const prose = content({ headline: input.headline, summary: input.summary })
-    expect(salvageBrief(prose, d)).toMatchObject({ headline: 'word '.repeat(11).trim() + '…', summary: 'One. Two.' })
+    expect(out.headline).toBe('word '.repeat(20).trim() + '…')
+    expect(out.summary).toBe(input.summary)
+    expect(out.developments[0]!.meaning).toBe('Demand fell. Orders fell too.')
+    expect(out.developments[0]!.counterpoint).toBe('orders '.repeat(28).trim() + '…')
+    expect(out.calls).toEqual(input.calls)
   })
 
-  it('reports word, sentence, figure and list limits even below character limits', async () => {
-    const errors = await errorsFor({
-      summary: 'a '.repeat(41), headline: 'x '.repeat(12), watch: ['a', 'b', 'c', 'd'],
-      developments: Array.from({ length: 5 }, () => development({ title: 'a '.repeat(12), meaning: 'm '.repeat(30), counterpoint: 'Stop. Wait.' })),
-      calls: [call({ reason: 'Earnings grew 5.5% on $1,000 in sales at 2% margins.', invalidation: 'i '.repeat(15) })],
+  it('allows a quarter extra in words and treats sentences and figures as style', async () => {
+    const input = content({
+      summary: 'a '.repeat(49) + 'end.', headline: 'x '.repeat(12) + 'end',
+      developments: [development({ title: 'a '.repeat(12).trim(), meaning: 'm '.repeat(30).trim(), counterpoint: 'Stop. Wait.' })],
+      calls: [call({ reason: 'Q3 10-Q. FY2027 sales rose 5% ' + 'x '.repeat(19) + 'end.', invalidation: 'i '.repeat(15).trim() })],
     })
-    for (const field of ['summary', 'headline', 'watch', 'developments', 'title', 'meaning', 'counterpoint', 'reason', 'invalidation']) expect(errors.join()).toContain(field)
+    expect(validateBrief(input, await dossier())).toEqual({ content: input, errors: [] })
+  })
+
+  it('asks for repair above a quarter extra in words or over the character or list limits', async () => {
+    const errors = await errorsFor({
+      summary: 'a '.repeat(51), headline: 'x '.repeat(14), watch: ['a', 'b', 'c', 'd'], gaps: ['g'.repeat(161)],
+      developments: Array.from({ length: 5 }, () => development({ title: 'a '.repeat(14), meaning: 'm '.repeat(37), counterpoint: 'c '.repeat(24) })),
+      calls: [call({ reason: 'r '.repeat(31), invalidation: 'i '.repeat(18) })],
+    })
+    for (const field of ['summary', 'headline', 'watch', 'gaps', 'developments', 'title', 'meaning', 'counterpoint', 'reason', 'invalidation']) expect(errors.join()).toContain(field)
   })
 
   it('reports a missing or invalid field in words the model can act on', async () => {

@@ -38,17 +38,17 @@ function fillTime(symbol: string, stamp: string): number {
 
 /** Split fills and multiple accounts can describe one decision. */
 export function tradesBySymbol(fills: Trade[], start: string, end: string) {
-  const daily = new Map<string, DailyTrade[] | null>()
+  const daily = new Map<string, DailyTrade[]>()
+  const incomplete = new Set<string>()
   for (const fill of fills) {
     const date = fill.fill_at.slice(0, 10)
     if (date < start || date > end) continue
     const symbol = symbolKey(fill.code)
-    if (!Number.isFinite(fill.qty) || fill.qty <= 0) {
-      daily.set(symbol, null)
+    if (fill.qty === null || !Number.isFinite(fill.qty) || fill.qty <= 0) {
+      incomplete.add(symbol)
       continue
     }
     const trades = daily.get(symbol)
-    if (trades === null) continue
     const same = trades?.find(t => t.date === date && t.side === fill.side)
     const at = fillTime(symbol, fill.fill_at)
     if (same) {
@@ -57,21 +57,22 @@ export function tradesBySymbol(fills: Trade[], start: string, end: string) {
     }
     else daily.set(symbol, [...(trades ?? []), { date, side: fill.side, shares: fill.qty, at }])
   }
-  for (const trades of daily.values()) trades?.sort((a, b) => b.date.localeCompare(a.date))
-  return daily
+  for (const trades of daily.values()) trades.sort((a, b) => b.date.localeCompare(a.date))
+  return { daily, incomplete }
 }
 
-export function describeTrades(held: number, lot: number | null, trades: DailyTrade[] | null): PositionEvidence {
-  const sale = trades?.find(t => t.side === 'SELL')
+export function describeTrades(held: number, lot: number | null, trades: DailyTrade[], salesRead: boolean): PositionEvidence {
+  const sale = trades.find(t => t.side === 'SELL')
   const facts: PositionFacts = {
     held, trimShares: lot ? saleShares(held, lot, true) || null : null,
-    salesRead: trades !== null, lastSale: sale ? { date: sale.date, shares: sale.shares } : null,
+    salesRead, lastSale: sale ? { date: sale.date, shares: sale.shares } : null,
   }
   const size = !lot ? 'lot size unknown, so a trim cannot be sized'
     : facts.trimShares ? `a trim would sell ${facts.trimShares} of ${held} shares`
       : held <= lot ? 'too small to trim: a sale closes the position'
         : `too small to trim: the smallest sale is ${lot} of ${held} shares`
-  const history = trades === null ? 'trade history unavailable'
-    : trades.map(t => `${t.side === 'BUY' ? 'bought' : 'sold'} ${t.shares} share${t.shares === 1 ? '' : 's'} on ${t.date}`).join(', ') || 'no trades in the last 90 days'
+  const known = trades.map(t => `${t.side === 'BUY' ? 'bought' : 'sold'} ${t.shares} share${t.shares === 1 ? '' : 's'} on ${t.date}`)
+  if (!salesRead) known.push('trade history incomplete')
+  const history = known.join(', ') || 'no trades in the last 90 days'
   return { facts, lastSaleAt: sale && Number.isFinite(sale.at) ? sale.at : null, text: `${size}; ${history}` }
 }

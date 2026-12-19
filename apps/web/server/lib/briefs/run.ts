@@ -2,7 +2,7 @@ import type { BriefContent, BriefSource, CallAction, Market } from '../../../typ
 import { analyse, type AnalyseDeps } from './analyse'
 import { toBriefSource, type EvidenceStore } from './evidence'
 import { figuresOf, gather, liveSources, type BriefHistory, type BriefRequest, type Dossier, type GatherDeps } from './gather'
-import { DATA_ONLY_GAP } from './present'
+import { DATA_ONLY_GAP, firstSentence } from './present'
 import type { BriefTransaction, ClaimedBrief, NewCall, RunBriefDeps } from './store'
 import { untilAborted, within } from '../within'
 import { clipGap, plainIntroduction, shorten } from './plain'
@@ -28,7 +28,7 @@ function plainBrief(d: Dossier, why: string): { content: BriefContent; cited: st
   const unread = d.book.items().filter(i => i.kind === 'filing' && !i.reported).slice(0, 4)
   const intro = plainIntroduction(d, [])
   const headline = move === null ? 'Data only: the analysis was not available' : intro.headline
-  const summary = shorten(`${why} ${intro.summary}`, 320, 40, 2)
+  const summary = shorten(`${why} ${firstSentence(intro.summary)}`, 320)
   const holdings = d.brief.kind === 'morning' ? (inv?.positions ?? []).filter(p => p.qty > 0).slice(0, 60) : []
   return {
     content: {
