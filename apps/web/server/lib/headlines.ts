@@ -1,4 +1,5 @@
 import { filingHtmlToText } from './filing-text'
+import { withNewsBackup } from './news-backup'
 import type { NewsResult } from './search'
 
 export type NewsArea = 'local' | 'global'
@@ -19,10 +20,12 @@ interface Feed {
   domain: string
 }
 
+const MONEY = { url: 'https://www.malaymail.com/feed/rss/money', domain: 'malaymail.com' }
+
 const FEEDS: Record<NewsArea, Feed[]> = {
   local: [
     { url: 'https://www.malaymail.com/feed/rss/malaysia', domain: 'malaymail.com' },
-    { url: 'https://www.malaymail.com/feed/rss/money', domain: 'malaymail.com' },
+    MONEY,
     { url: 'https://www.nst.com.my/feed', domain: 'nst.com.my' },
     { url: 'https://www.freemalaysiatoday.com/feed/', domain: 'freemalaysiatoday.com' },
   ],
@@ -50,7 +53,7 @@ function text(raw: string): string {
   return filingHtmlToText(decode(raw)).slice(0, 400).trim()
 }
 
-function articleUrl(raw: string, domain: string): URL | null {
+export function articleUrl(raw: string, domain?: string): URL | null {
   if (raw.length > 4096) return null
   let url: URL
   try {
@@ -60,16 +63,17 @@ function articleUrl(raw: string, domain: string): URL | null {
     return null
   }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return null
-  if (url.username || url.password || (url.hostname !== domain && !url.hostname.endsWith(`.${domain}`))) return null
+  if (url.username || url.password || (domain && url.hostname !== domain && !url.hostname.endsWith(`.${domain}`))) return null
   return url
 }
 
 interface Article {
   result: NewsResult
   at: number
+  malaysia?: boolean
 }
 
-function parseFeed(xml: string, feed: Feed, area: NewsArea): Article[] {
+function parseFeed(xml: string, feed?: Feed, area?: NewsArea): Article[] {
   if (!/<rss\b/i.test(xml) || !/<channel\b/i.test(xml) || !/<\/channel>\s*<\/rss>/i.test(xml)) {
     throw new Error('Expected an RSS feed.')
   }
@@ -84,22 +88,27 @@ function parseFeed(xml: string, feed: Feed, area: NewsArea): Article[] {
       const end = item.indexOf(`</${tag}>`, start)
       return end < 0 ? '' : item.slice(start, end)
     }
-    const url = articleUrl(field('link'), feed.domain)
+    const url = articleUrl(field('link'), feed?.domain)
     const at = Date.parse(text(field('pubDate')))
     if (!url || Number.isNaN(at)) continue
 
-    const categories = [...item.matchAll(/<category\b[^<>]*>([\s\S]{0,512}?)<\/category>/gi)].map(m => text(m[1]!))
-    const sections = url.pathname.split('/').slice(1, -1).slice(0, 3)
-    const topics = [...sections, ...categories]
-    if (topics.some(t => EXCLUDED.test(t)) || (area === 'local' && topics.some(t => FOREIGN.test(t)))) continue
+    if (feed) {
+      const categories = [...item.matchAll(/<category\b[^<>]*>([\s\S]{0,512}?)<\/category>/gi)].map(m => text(m[1]!))
+      const sections = url.pathname.split('/').slice(1, -1).slice(0, 3)
+      const topics = [...sections, ...categories]
+      if (topics.some(t => EXCLUDED.test(t)) || (area === 'local' && topics.some(t => FOREIGN.test(t)))) continue
+    }
 
     const title = text(field('title'))
     if (!title) continue
     const content = text(field('description'))
-    // Money has no country section or category. Its dateline can be abroad even for Malaysian news.
-    if (feed.url.endsWith('/money') && /^[A-Z ]+, [A-Z][a-z]+ \d/.test(content)
-      && !MALAYSIAN.test(`${title} ${content} ${text(field('dc:subject'))}`)) continue
-    articles.push({ at, result: { title, url: url.href, content, published_date: new Date(at).toISOString() } })
+    const article: Article = { at, result: { title, url: url.href, content, published_date: new Date(at).toISOString() } }
+    if (feed === MONEY) {
+      // A foreign dateline can still introduce a story about Malaysia.
+      article.malaysia = MALAYSIAN.test(`${title} ${content} ${text(field('dc:subject'))}`)
+      if (!article.malaysia && /^[A-Z ]+, [A-Z][a-z]+ \d/.test(content)) continue
+    }
+    articles.push(article)
   }
   return articles
 }
@@ -180,6 +189,37 @@ async function readFeed(url: string, request: typeof fetch): Promise<string> {
   }
 }
 
+export function recentNews(items: NewsResult[]): NewsResult[] {
+  const oldest = Date.now() - 30 * 24 * HOUR
+  const seen = new Set<string>()
+  return items.filter(item => {
+    const key = `${item.url} ${item.title}`
+    if (seen.has(key) || (item.published_date && Date.parse(item.published_date) < oldest)) return false
+    seen.add(key)
+    return true
+  }).sort((a, b) => (b.published_date ?? '').localeCompare(a.published_date ?? ''))
+}
+
+export async function readSyndicatedFeed(url: string): Promise<NewsResult[]> {
+  return parseFeed(await readFeed(url, fetch)).map(article => article.result)
+}
+
+const moneyArticles = defineCachedFunction(async () => parseFeed(await readFeed(MONEY.url, fetch), MONEY, 'local'), {
+  name: 'malay-mail-money',
+  maxAge: 15 * 60,
+  swr: false,
+})
+
+export async function getMalaysiaMarketNews(max: number): Promise<Headlines> {
+  const primary = moneyArticles().then(articles => {
+    const now = Date.now()
+    const results = articles.filter(a => a.malaysia && a.at <= now + HOUR).map(a => a.result)
+    return { results, failed: false }
+  })
+  const { results, failed } = await withNewsBackup(primary, 'Bursa Malaysia KLCI ringgit Bank Negara', 'topic')
+  return { results: recentNews(results).slice(0, max), failed }
+}
+
 const cache = new Map<NewsArea, { at: number, groups: Article[][] }>()
 
 /** Newest, most widely carried first. At most `max` stories. failed: no feed of the area answered. */
@@ -190,8 +230,9 @@ export async function getHeadlines(area: NewsArea, timezone: string, now: Date, 
     return { results: rank(hit.groups, now.getTime(), max), failed: false }
   }
   const feeds = FEEDS[area]
-  const responses = await Promise.all(feeds.map(feed => readFeed(feed.url, fetch)
-    .then(xml => parseFeed(xml, feed, area)).catch(() => null)))
+  const responses = await Promise.all(feeds.map(feed => (feed === MONEY
+    ? moneyArticles()
+    : readFeed(feed.url, fetch).then(xml => parseFeed(xml, feed, area))).catch(() => null)))
   const groups = responses.filter(group => group !== null)
   if (groups.length === feeds.length) cache.set(area, { at: Date.now(), groups })
   return { results: rank(groups, now.getTime(), max), failed: groups.length === 0 }

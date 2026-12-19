@@ -66,7 +66,7 @@ const analystState = ref<Record<string, boolean>>({
 const analystList: { key: string; label: string; hint: string }[] = [
   { key: 'market',       label: 'market',       hint: 'price action + technicals (moomoo)' },
   { key: 'fundamentals', label: 'fundamentals', hint: 'balance sheet, cashflow, income (Yahoo)' },
-  { key: 'news',         label: 'news',         hint: 'symbol + macro headlines (Tavily / Brave)' },
+  { key: 'news',         label: 'news',         hint: 'stock + market news (Yahoo Finance, Malay Mail for Malaysia)' },
   { key: 'social',       label: 'social',       hint: 'sentiment scrape (LLM-only — slow + cheap-skip)' },
 ]
 

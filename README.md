@@ -28,7 +28,7 @@ Self-hosted trading copilot. Chat with an AI that has tools for moomoo market da
   - a Claude plan (for Claude Code) or a ChatGPT plan (for Codex).
 
   You set these up in the app under Settings, not in `.env`.
-- Optional Tavily or Brave key for chat web searches and the management section of a requested deep dive. Stock news works without a search key.
+- Optional Tavily and Brave API keys: they run the web searches you ask for in chat and the management section of a deep dive, and back up the news when Yahoo Finance has none. Yahoo Finance and Malay Mail need no key.
 
 ## First run
 
@@ -43,9 +43,9 @@ cp .env.example .env
 #                        generate with `openssl rand -base64 32`. Leave it empty to use API keys only.
 #   The web service refuses to start while INTERNAL_BEARER or ENCRYPTION_KEY is
 #   the `change-me…` example value or shorter than 32 characters.
-#   TAVILY_API_KEY     — primary web search key (optional)
-#   BRAVE_API_KEY      — backup web search key (optional)
-#   SEARCH_PROVIDER    — tavily by default, set to brave to try Brave first
+#   TAVILY_API_KEY     — tvly-… key, first choice for chat web searches (optional)
+#   BRAVE_API_KEY      — first choice for the news backup, backup for chat (optional)
+#   SEARCH_PROVIDER    — chat's first choice: tavily by default, or brave
 #   SEC_USER_AGENT     — "<app> <email>" sent to SEC EDGAR for earnings releases (has a default)
 #   POSTGRES_PORT      — host port for postgres (default 5432; override if 5432 is taken)
 #   RESEND_*, VAPID_*  — email and push for alerts/reminders (optional; see Notifications & reminders)
@@ -187,6 +187,12 @@ A brief reads in this order.
 If the analyst cannot finish or none of its suggestions can be used, the app uses your plan. It prioritises the bucket furthest below target and includes your monthly contribution if set. Without usable targets, it leaves that step out.
 
 With **Queue orders for approval** on, an order can arrive a few minutes after the brief. While the page is visible, it checks each minute for an order on an unanswered buy, add, trim or sell. These checks stop 24 hours after the first call. The **review order** link appears without a reload. The page keeps following an order while it waits for approval or is being submitted.
+
+### Market and company news
+
+Briefs, research, agent debates and `news_pulse` read Yahoo Finance by symbol and supplement sparse feeds with a company name search when available. Market news uses local indices and short topics, with Malay Mail Money for Malaysia and a topic alone for Singapore. Peer searches and the brief analyst’s follow-ups take a Yahoo symbol or a topic of up to three words.
+
+If a source fails or a stock has no story from the past 30 days, the app tries Brave, then Tavily if Brave is unavailable. Empty market, sector and peer results cost no web searches. The app allows 30 backup searches per Malaysia calendar day across all jobs. Repeating the same lookup within 15 minutes reuses the answer, including an empty one. If the backup is unavailable or the limit is reached, the brief reports a gap. Brave's plan takes one request a second, so its searches wait in line.
 
 ### Weekend mornings
 
@@ -442,7 +448,8 @@ Slow reads are cached in the `redis` service, which backs Nitro's `cache` storag
 | Risk report (`/research/report/<symbol>`) | 6 hours | Reopening a symbol shows the stored report at once, labelled **cached** with the time it was generated. **Regenerate** builds a fresh one and replaces it. A report built with Yahoo's delayed price and chart (see the fallback note under Safety rails) is stored like any other. A report built with no price or chart at all, from either source, or while Yahoo fundamentals were unavailable, is not stored. |
 | Valuation (`/api/research/valuation`) | 6 hours | Matches the 6-hour Yahoo fundamentals it is computed from. Served stale while it refreshes in the background. |
 | News angles (search queries derived per company) | 24 hours | One small-tasks call per company per day. A failed derivation is not stored. |
-| Brave / Tavily searches | 15 minutes | Keyed on query, kind and result count. Empty answers and provider errors are not stored. |
+| Yahoo Finance news, Malay Mail Money and news backups | 15 minutes | Shared across result counts. |
+| Chat and management web searches | 15 minutes | Keyed on query, kind and result count. Empty answers and provider errors are not stored. |
 | Debate data routes (`/api/internal/yahoo/*`, in web-server memory) | 24 hours (cash flow 6 hours) | One Yahoo fetch per company per day across all analysts. An empty answer (Yahoo failed or timed out) is not stored, so the next analyst retries it. |
 
 An edit to the risk-report prompt applies to a stored report only after you click **Regenerate**. If Redis is down, the web server logs `[cache] Cache read error` and serves every request uncached until it is back; nothing fails. `REDIS_URL` (default `redis://redis:6379`) points the web container at it. To empty the cache: `docker compose restart redis`.
@@ -654,7 +661,7 @@ flowchart LR
         STOCK["stockstats<br/>50+ indicators"]
         YAHOO["Yahoo Finance<br/>balance sheet · income statement<br/>fundamentals · insider txn<br/>earnings vs consensus"]
         SEC["SEC EDGAR<br/>8-K earnings releases<br/>quarterly cash flow (XBRL)"]
-        SEARCH["Brave / Tavily<br/>news · web · social"]
+        SEARCH["Yahoo Finance · Malay Mail<br/>Brave / Tavily backup"]
     end
 
     %% ───── Analyst Team ─────
@@ -756,8 +763,8 @@ flowchart LR
 | --- | --- | --- |
 | **Market Analyst** | Reads price + computes indicators (MACD, RSI, SMA family, …). | moomoo k-lines → `stockstats` |
 | **Fundamentals Analyst** | Walks balance sheet / cashflow / income statement / insider activity. | Yahoo Finance (via Nuxt `/internal` proxy) |
-| **News Analyst** | Pulls symbol-specific + global market news. | Brave (primary) / Tavily (fallback) |
-| **Social Analyst** | Sentiment read of recent chatter around the ticker. | Brave / Tavily |
+| **News Analyst** | Reads stock, peer and market news. | Yahoo Finance and Malay Mail Money for Malaysian market news |
+| **Social Analyst** | Assesses sentiment around the stock. | Company news from Yahoo Finance |
 | **Bull / Bear Researchers** | Debate the analyst reports for `max_debate_rounds` turns. | Analyst reports |
 | **Research Manager** | Judges the bull/bear debate and writes the investment plan with a direction. | Debate + analyst reports |
 | **Trader** | Turns the plan into a concrete proposal (direction, sizing rationale). | Investment plan + analyst reports |

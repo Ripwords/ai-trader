@@ -1,3 +1,5 @@
+import { ofetch } from 'ofetch'
+
 export interface NewsResult {
   title: string
   url: string
@@ -50,14 +52,30 @@ interface BraveNewsResponse {
   results?: { title: string; url: string; description: string; age?: string; page_age?: string }[]
 }
 
-async function braveSearch(apiKey: string, kind: SearchKind, query: string, maxResults: number): Promise<NewsResult[]> {
-  const { ofetch } = await import('ofetch')
+// Brave refuses a second request inside the same second, and a refused one falls through to Tavily.
+const BRAVE_GAP_MS = 1_100
+const REQUEST_MS = 10_000
+let braveTurn: Promise<unknown> = Promise.resolve()
+
+function nextBraveTurn(): Promise<unknown> {
+  const turn = braveTurn
+  braveTurn = turn.then(() => new Promise(resolve => setTimeout(resolve, BRAVE_GAP_MS)))
+  return turn
+}
+
+async function braveSearch(
+  apiKey: string, kind: SearchKind, query: string, maxResults: number, deadline = Infinity,
+): Promise<NewsResult[]> {
+  await nextBraveTurn()
+  if (Date.now() >= deadline) throw new Error('No time left to search')
   const url = kind === 'news'
     ? 'https://api.search.brave.com/res/v1/news/search'
     : 'https://api.search.brave.com/res/v1/web/search'
   const raw = await ofetch<BraveWebResponse | BraveNewsResponse>(url, {
     query: { q: query, count: maxResults },
     headers: { Accept: 'application/json', 'X-Subscription-Token': apiKey },
+    retryDelay: BRAVE_GAP_MS,
+    timeout: REQUEST_MS,
   })
   const items = kind === 'news'
     ? (raw as BraveNewsResponse).results ?? []
@@ -75,9 +93,9 @@ interface TavilyResponse {
 }
 
 async function tavilySearch(apiKey: string, kind: SearchKind, query: string, maxResults: number): Promise<NewsResult[]> {
-  const { ofetch } = await import('ofetch')
   const r = await ofetch<TavilyResponse>('https://api.tavily.com/search', {
     method: 'POST',
+    timeout: REQUEST_MS,
     body: {
       api_key: apiKey,
       query,
@@ -92,4 +110,22 @@ async function tavilySearch(apiKey: string, kind: SearchKind, query: string, max
     content: x.content,
     published_date: x.published_date,
   }))
+}
+
+export async function searchInOrder(
+  order: readonly ('brave' | 'tavily')[], query: string, maxResults: number, deadline: number,
+): Promise<NewsResult[]> {
+  for (const provider of order) {
+    const key = provider === 'brave' ? process.env.BRAVE_API_KEY : process.env.TAVILY_API_KEY
+    if (Date.now() >= deadline) break
+    if (!key?.trim()) continue
+    try {
+      return await (provider === 'brave'
+        ? braveSearch(key, 'news', query, maxResults, deadline)
+        : tavilySearch(key, 'news', query, maxResults))
+    } catch {
+      continue
+    }
+  }
+  throw new Error('News search failed')
 }

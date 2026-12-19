@@ -505,35 +505,10 @@ export async function getInsiderTrades(symbol: string, limit = 20): Promise<Insi
   }
 }
 
-const fetchCompanyNews = defineCachedFunction(
-  async (symbol: string, limit: number): Promise<NewsItem[]> => {
-    const yfSym = toYahooSymbol(symbol)
-    const r = await yahoo.search(yfSym, { newsCount: limit, quotesCount: 0 })
-    return (r.news ?? []).slice(0, limit).map((n) => ({
-      title: n.title ?? '',
-      url: n.link ?? '',
-      published_at: n.providerPublishTime
-        ? new Date(n.providerPublishTime).toISOString()
-        : '',
-      sentiment: null,
-    }))
-  },
-  {
-    name: 'yahoo',
-    group: 'news',
-    maxAge: 60 * 15,
-    swr: true,
-    getKey: (symbol: string, limit: number) => `${symbol}:${limit}`,
-  },
-)
-
 export async function getCompanyNews(symbol: string, limit = 10): Promise<NewsItem[]> {
-  try {
-    return await fetchCompanyNews(symbol, limit)
-  } catch (err) {
-    console.error('[yahoo] getCompanyNews failed', symbol, err)
-    return []
-  }
+  const { stockNews } = await import('./yahoo-news')
+  const { results } = await stockNews(symbol, limit)
+  return results.map(n => ({ title: n.title, url: n.url, published_at: n.published_date ?? '', sentiment: null }))
 }
 
 const fetchDailyBars = defineCachedFunction(

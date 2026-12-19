@@ -11,7 +11,7 @@ export interface DeriveAnglesArgs {
 }
 
 const AnglesSchema = z.object({
-  queries: z.array(z.string()).max(8),
+  queries: z.array(z.string()).max(4),
 })
 
 export interface DeriveAnglesResult {
@@ -29,7 +29,7 @@ async function deriveAnglesUncached(args: DeriveAnglesArgs): Promise<DeriveAngle
       model: resolved.model,
       schema: AnglesSchema,
       system: await getPrompt('news.contextual_angles'),
-      prompt: `Company: ${who}\nReturn macro/sector/peer search queries.`,
+      prompt: `Company: ${who}\nReturn Yahoo Finance peer symbols or short topics.`,
     })
     if (usage) {
       await recordUsageSafely({
@@ -42,7 +42,7 @@ async function deriveAnglesUncached(args: DeriveAnglesArgs): Promise<DeriveAngle
     }
     return {
       queries: object.queries
-        .map(q => q.trim())
+        .map(q => q.trim().split(/\s+/).slice(0, 3).join(' '))
         .filter(q => q.length > 0)
         .slice(0, 4),
       failed: false,
@@ -55,7 +55,7 @@ async function deriveAnglesUncached(args: DeriveAnglesArgs): Promise<DeriveAngle
 // The angles for a company barely move day to day, and each derivation is an
 // LLM call. A failed derivation is not stored, so the next call retries.
 export const deriveAngles = defineCachedFunction(deriveAnglesUncached, {
-  name: 'contextual-news-angles',
+  name: 'contextual-news-angles-yahoo',
   maxAge: 24 * 60 * 60,
   validate: entry => entry.value !== undefined && !entry.value.failed,
 }) as typeof deriveAnglesUncached

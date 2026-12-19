@@ -7,6 +7,10 @@ import { briefContentSchema, DEFAULT_BRIEF_SETTINGS, type BriefContent, type Bri
 import type { RunnerEvent } from '../../server/llm/runner-client'
 import type { ApiClient } from '../../server/llm/http'
 
+const yahooNews = vi.hoisted(() => vi.fn())
+const stockNews = vi.hoisted(() => vi.fn())
+vi.mock('../../server/lib/yahoo-news', () => ({ yahooNews, stockNews }))
+vi.mock('../../server/lib/search', () => ({ searchWithFallback: vi.fn() }))
 const recordUsageSafely = vi.hoisted(() => vi.fn())
 vi.mock('../../server/lib/llm-cost', () => ({ recordUsageSafely }))
 const readPromptOverrides = vi.hoisted(() => vi.fn(async (): Promise<Record<string, string>> => ({})))
@@ -67,6 +71,8 @@ const client = { getSnapshot: async () => SNAPSHOT } as unknown as ApiClient
 const tools = () => makeTools(client)
 
 beforeEach(() => {
+  yahooNews.mockReset().mockResolvedValue([])
+  stockNews.mockReset().mockResolvedValue({ results: [], failed: false })
   recordUsageSafely.mockReset()
   for (const f of Object.values(runner)) f.mockReset()
 })
@@ -92,12 +98,14 @@ describe('analyst tools', () => {
 
   it('registers what a lookup finds, so that it can be cited', async () => {
     const d = await dossier()
-    const set = analystTools({
-      ...tools(),
-      search_web: { ...tools().search_web, execute: async () => ({ results: [{ title: 'AMD wins a large cloud order for its new chips', url: 'https://a.com/amd?utm_source=x', content: 'Text' }] }) },
-    }, d)
+    yahooNews.mockResolvedValue([{ title: 'AMD wins a large cloud order for its new chips', url: 'https://a.com/amd?utm_source=x', content: 'Text' }])
+    const execute = vi.fn()
+    const set = analystTools({ ...tools(), search_web: { ...tools().search_web, execute } }, d)
+    expect(set.search_web!.description).toMatch(/Yahoo Finance/)
     const ctx = { toolCallId: '1', messages: [] }
     const found = await set.search_web!.execute!({ query: 'AMD' }, ctx) as { results: Array<{ source_id: string }> }
+    expect(execute).not.toHaveBeenCalled()
+    expect(yahooNews).toHaveBeenCalledWith('AMD', 15)
     expect(d.book.get(found.results[0]!.source_id)!.url).toBe('https://a.com/amd')
 
     const quote = await set.market_snapshot!.execute!({ code: 'US.AMD' }, ctx) as { source_id: string }
@@ -108,7 +116,8 @@ describe('analyst tools', () => {
   it('registers nothing for a lookup that failed, and records the gap', async () => {
     const d = await dossier()
     const before = d.book.items().length
-    const set = analystTools({ ...tools(), search_web: { ...tools().search_web, execute: async () => { throw new Error('ECONNREFUSED') } } }, d)
+    yahooNews.mockRejectedValueOnce(new Error('ECONNREFUSED'))
+    const set = analystTools(tools(), d)
     const out = await set.search_web!.execute!({ query: 'rates' }, { toolCallId: '1', messages: [] })
     expect(out).toMatchObject({ error: expect.any(String) })
     expect(d.book.items()).toHaveLength(before)
@@ -119,8 +128,8 @@ describe('analyst tools', () => {
   describe('what it may send out', () => {
     async function searcher() {
       const d = await dossier({ netWorth: async () => netWorth([], { net_worth_total: 123_456, cash_total: 7_890 }), memories: async () => ['The mortgage is RM 654,321.'] })
-      const execute = vi.fn(async () => ({ results: [] }))
-      const set = analystTools({ ...tools(), search_web: { ...tools().search_web, execute } }, d)
+      const execute = yahooNews
+      const set = analystTools(tools(), d)
       const search = (query: string) => set.search_web!.execute!({ query }, { toolCallId: '1', messages: [] })
       return { search, execute }
     }
@@ -150,21 +159,26 @@ describe('analyst tools', () => {
       expect(execute).toHaveBeenCalledTimes(1)
     })
 
+    it('refuses long queries even when called directly', async () => {
+      const { search, execute } = await searcher()
+      expect(await search('US stock market today')).toMatchObject({ error: expect.stringMatching(/three words/) })
+      expect(execute).not.toHaveBeenCalled()
+    })
+
     it('leaves ordinary searches alone', async () => {
       const { search, execute } = await searcher()
-      const fine = ['Amazon.com Q3 2026 AWS growth', 'Nvidia $40 billion order terms', 'S&P 500 7300 level', 'top 10 chip makers']
+      const fine = ['Amazon.com Q3 2026', 'Nvidia $40 billion', 'S&P 500 7300', 'top 10 chips']
       for (const q of fine) await search(q)
       expect(execute).toHaveBeenCalledTimes(fine.length)
     })
   })
 
   it('folds syndicated macro hits before cutting the follow-up list and reports a partial outage', async () => {
-    const search = await import('../../server/lib/search')
     const copies = Array.from({ length: 4 }, (_, i) => ({ title: 'Fed holds its policy rate steady', url: `https://copy${i}.com/x`, content: 'Rates' }))
     const other = { title: 'Treasury yields climb on jobs data', url: 'https://b.com/1', content: 'Bonds' }
-    vi.spyOn(search, 'searchWithFallback').mockImplementation(async (_, query, max) => {
+    yahooNews.mockImplementation(async (query: string, max: number) => {
       if (query.includes('Federal Reserve')) throw new Error('down')
-      return query.includes('Nasdaq') ? [...copies, other].slice(0, max) : []
+      return query === '^GSPC' ? [...copies, other].slice(0, max) : []
     })
     const d = await dossier()
     const out = await analystTools(tools(), d).news_pulse!.execute!({ symbol: 'US.AMD' }, { toolCallId: '1', messages: [] })
@@ -181,9 +195,8 @@ describe('analyst tools', () => {
   })
 
   it('passes conflicting signed headlines through the brief search to the evidence book', async () => {
-    const search = await import('../../server/lib/search')
     const ticker = ['AMD +$2', 'AMD -$2'].map(title => ({ title, url: 'https://a.com/amd', content: title }))
-    vi.spyOn(search, 'searchWithFallback').mockImplementation(async (_, query) => query.includes('AMD') ? ticker : [])
+    stockNews.mockResolvedValue({ results: ticker, failed: false })
     const d = await dossier()
     const out = await analystTools(tools(), d).news_pulse!.execute!({ symbol: 'US.AMD' }, { toolCallId: '1', messages: [] })
     expect(out).toMatchObject({ ticker: [{ title: 'AMD +$2' }, { title: 'AMD -$2' }] })
@@ -255,6 +268,7 @@ describe('analyst tools', () => {
     async function look(name: string, output: unknown, input: object = { symbol: 'US.AMD' }) {
       const d = await dossier()
       const before = d.book.items().length
+      if (name === 'search_web') yahooNews.mockResolvedValueOnce((output as { results: unknown[] }).results)
       const real: ToolSet = tools()
       const set = analystTools({ ...real, [name]: { ...real[name]!, execute: async () => output } }, d, { news: async () => output as never })
       const out = await set[name]!.execute!(input, { toolCallId: '1', messages: [] }) as Record<string, unknown>
@@ -362,10 +376,10 @@ describe('analyst tools', () => {
 
   it('stops after a fixed number of lookups', async () => {
     const d = await dossier()
-    const execute = vi.fn(async () => ({ results: [] }))
-    const set = analystTools({ ...tools(), search_web: { ...tools().search_web, execute } }, d)
+    const execute = yahooNews
+    const set = analystTools(tools(), d)
     for (let i = 0; i < 30; i++) await set.search_web!.execute!({ query: `q${i}` }, { toolCallId: String(i), messages: [] })
-    expect(execute.mock.calls.length).toBeLessThanOrEqual(16)
+    expect(execute).toHaveBeenCalledTimes(16)
   })
 })
 
@@ -889,9 +903,9 @@ describe('scorecardText', () => {
 })
 
 it('keeps ownership private while allowing public searches and up to three held names', async () => {
-  const execute = vi.fn(async () => ({ results: [] }))
+  const execute = yahooNews
   const d = await dossier({ investments: async () => investments(['US.NVDA', 'US.AMZN', 'US.AMD', 'US.AAPL'].map(s => position(s))) })
-  const set = analystTools({ ...tools(), search_web: { ...tools().search_web, execute } }, d)
+  const set = analystTools(tools(), d)
   const search = (query: string) => set.search_web!.execute!({ query }, { toolCallId: '1', messages: [] })
   for (const query of [
     'the owner holds NVDA', 'I own Amazon', 'I hold NVDA', 'my portfolio after the split', 'our holdings in Amazon',
@@ -900,8 +914,8 @@ it('keeps ownership private while allowing public searches and up to three held 
   ]) expect(await search(query), query).toMatchObject({ error: expect.any(String) })
   expect(execute).not.toHaveBeenCalled()
   for (const query of [
-    'Fed holds rates', 'AMD position in AI chips', 'Nvidia product portfolio', 'NVDA AMZN diversification',
-    '10 shares of NVDA', 'Berkshire owns Apple shares', 'Nvidia vs Amazon and AMD', 'NVDA Nvidia AMZN AMD', 'MY.1155 earnings',
+    'Fed holds rates', 'AMD market position', 'Nvidia product portfolio', 'NVDA AMZN diversification',
+    '10 NVDA shares', 'Berkshire owns Apple', 'Nvidia vs Amazon', 'NVDA AMZN AMD', 'MY.1155 earnings',
   ]) expect(await search(query), query).toMatchObject({ nothing_found: true })
 })
 

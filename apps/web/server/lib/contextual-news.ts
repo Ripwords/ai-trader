@@ -1,6 +1,9 @@
 import type { Market } from '../../types/briefs'
 import type { NewsResult } from './search'
-import { searchWithFallback } from './search'
+import { marketForSymbol } from './briefs/calendar'
+import { symbolKey } from './briefs/listing'
+import { getMalaysiaMarketNews } from './headlines'
+import { stockNews, yahooNews } from './yahoo-news'
 import { deriveAngles } from './contextual-news-angles'
 import { within } from './within'
 
@@ -23,17 +26,12 @@ export interface GetContextualNewsArgs {
   forBrief?: boolean
 }
 
-// Fixed, ticker-agnostic queries → covers rates/monetary policy + broad market.
-const MACRO_QUERIES: Record<Market, readonly string[]> = {
-  US: [
-    'Federal Reserve interest rate decision FOMC inflation',
-    'US stock market today S&P 500 Nasdaq selloff rally bond yields',
-  ],
-  HK: ['Hang Seng index Hong Kong stocks today'],
-  SG: ['Straits Times Index Singapore stocks MAS policy'],
-  MY: ['Bursa Malaysia KLCI ringgit Bank Negara'],
-  CN: ['China stocks CSI 300 PBOC stimulus policy'],
-  JP: ['Nikkei Topix Bank of Japan yen'],
+const MACRO_QUERIES: Record<Exclude<Market, 'MY'>, readonly string[]> = {
+  US: ['^GSPC', '^TNX', 'Federal Reserve'],
+  HK: ['^HSI', 'Hang Seng'],
+  SG: ['Singapore stocks'],
+  CN: ['000001.SS', 'China stocks'],
+  JP: ['^N225', 'Bank of Japan'],
 }
 
 const MACRO_CAP = 4
@@ -49,7 +47,7 @@ interface SafeSearchResult {
 }
 
 async function safeSearch(query: string, max: number, ms = SEARCH_MS): Promise<SafeSearchResult> {
-  const results = await within(searchWithFallback('news', query, max), ms, null)
+  const results = await within(yahooNews(query, max, ms), ms, null)
   return { results: results ?? [], failed: results === null }
 }
 
@@ -64,13 +62,10 @@ export async function getContextualNews(
   args: GetContextualNewsArgs,
 ): Promise<ContextualNews> {
   const maxResults = args.maxResults ?? 10
-  const tickerQuery = args.companyName
-    ? `${args.companyName} ${args.symbol}`
-    : args.symbol
-
+  const market = marketForSymbol(symbolKey(args.symbol)) ?? 'US'
   const [tickerRes, macroRes, angleRes] = await Promise.all([
-    safeSearch(tickerQuery, maxResults),
-    getMacroNews('US', args.forBrief ? maxResults : MACRO_CAP),
+    within(stockNews(args.symbol, maxResults, args.companyName), SEARCH_MS, { results: [], failed: true }),
+    getMacroNews(market, args.forBrief ? maxResults : MACRO_CAP),
     angleNews(args),
   ])
 
@@ -120,13 +115,18 @@ export async function getContextualNews(
 // Round-robin merge: takes index 0 of each group, then index 1, etc.,
 // skipping exhausted groups. This keeps every group fairly represented
 // once a downstream cap is applied.
-function interleave<T>(groups: T[][]): T[] {
-  const out: T[] = []
+function interleave(groups: NewsResult[][]): NewsResult[] {
+  const out: NewsResult[] = []
+  const seen = new Set<string>()
   const max = Math.max(0, ...groups.map(g => g.length))
   for (let i = 0; i < max; i++) {
     for (const g of groups) {
       const item = g[i]
-      if (item !== undefined) out.push(item)
+      if (!item) continue
+      const key = `${item.url} ${item.title}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push(item)
     }
   }
   return out
@@ -139,21 +139,10 @@ export interface MacroNews {
   partial?: true
 }
 
-const MACRO_TTL_MS = 10 * 60 * 1000
-const macroCache = new Map<string, { at: number; data: NewsResult[] }>()
-
 export async function getMacroNews(market: Market, maxResults = MACRO_CAP): Promise<MacroNews> {
-  const key = `${market}:${maxResults}`
-  const hit = macroCache.get(key)
-  if (hit && Date.now() - hit.at < MACRO_TTL_MS) {
-    return { results: hit.data, failed: false }
-  }
+  if (market === 'MY') return within(getMalaysiaMarketNews(maxResults), SEARCH_MS, { results: [], failed: true })
   const groups = await Promise.all(MACRO_QUERIES[market].map(q => safeSearch(q, maxResults)))
   const anyFailed = groups.some(g => g.failed)
   const results = interleave(groups.map(g => g.results))
-  // Never cache a partial/failed fetch — retry next call even if we got some results.
-  if (!anyFailed) {
-    macroCache.set(key, { at: Date.now(), data: results })
-  }
   return { results, failed: anyFailed && results.length === 0, ...(anyFailed && results.length > 0 ? { partial: true } : {}) }
 }

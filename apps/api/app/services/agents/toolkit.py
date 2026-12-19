@@ -739,7 +739,7 @@ def build_toolkit(
         if error_msg and not (
             data.get("ticker") or data.get("macro") or data.get("contextual")
         ):
-            return "News search not configured. Skipping news analysis."
+            return "News unavailable. Skipping news analysis."
 
         def _section(title: str, items: list[dict]) -> str:
             if not items:
@@ -768,7 +768,7 @@ def build_toolkit(
             {"query": "global macroeconomic news", "max_results": max(limit, 5)},
         )
         if data.get("error") and not data.get("results"):
-            return "News search not configured. Skipping global news."
+            return "News unavailable. Skipping global news."
         return f"Global News:\n```json\n{json.dumps(data.get('results', []), indent=2)}\n```"
 
     @tool

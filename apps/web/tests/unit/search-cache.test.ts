@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { stubNitroCache } from '../fixtures/nitro-cache'
 
 const ofetch = vi.fn()
@@ -59,5 +59,35 @@ describe('search provider order', () => {
     ofetch.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(braveNews('backup'))
     expect(await searchWithFallback('news', 'rates', 5)).toMatchObject([{ title: 'backup' }])
     expect(ofetch.mock.calls.map(([url]) => new URL(url).hostname)).toEqual([first, second])
+  })
+})
+
+describe('Brave pacing', () => {
+  afterEach(() => { vi.useRealTimers() })
+
+  it('starts parallel searches at least a second apart, even after one fails', async () => {
+    vi.useFakeTimers()
+    const starts: number[] = []
+    ofetch.mockImplementation(async () => {
+      starts.push(Date.now())
+      if (starts.length === 1) throw new Error('offline')
+      return braveNews('a')
+    })
+    const all = Promise.allSettled(['a', 'b', 'c'].map(q => searchWithFallback('news', q, 5)))
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(await all).toEqual([expect.objectContaining({ status: 'rejected' }), expect.objectContaining({ status: 'fulfilled' }), expect.objectContaining({ status: 'fulfilled' })])
+    expect(starts[1]! - starts[0]!).toBeGreaterThanOrEqual(1_000)
+    expect(starts[2]! - starts[1]!).toBeGreaterThanOrEqual(1_000)
+  })
+
+  it('sends nothing for a search whose deadline passed while it waited', async () => {
+    vi.useFakeTimers()
+    vi.stubEnv('TAVILY_API_KEY', 't')
+    const { searchInOrder } = await import('../../server/lib/search')
+    ofetch.mockResolvedValue(braveNews('a'))
+    const all = Promise.allSettled(['a', 'b'].map(q => searchInOrder(['brave', 'tavily'], q, 5, Date.now() + 500)))
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect((await all).map(r => r.status)).toEqual(['fulfilled', 'rejected'])
+    expect(ofetch).toHaveBeenCalledTimes(1)
   })
 })

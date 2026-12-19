@@ -37,6 +37,12 @@ describe('deriveAngles', () => {
     expect(out).toEqual({ queries: ['semis export controls', 'AMD AI demand', 'q3', 'q4'], failed: false })
   })
 
+  it('shortens long queries from an older prompt without marking an outage', async () => {
+    generateObjectMock.mockResolvedValue({ object: { queries: ['AMD', '  memory  chip prices today in China ', '0700.HK'] } })
+    expect(await deriveAngles({ symbol: 'MU' })).toEqual({ queries: ['AMD', 'memory chip prices', '0700.HK'], failed: false })
+    expect(generateObjectMock.mock.calls[0]![0].system).toContain('Yahoo')
+  })
+
   it('drops empty/whitespace queries', async () => {
     generateObjectMock.mockResolvedValue({
       object: { queries: ['  ', 'real query', ''] },
