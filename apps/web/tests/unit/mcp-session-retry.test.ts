@@ -141,6 +141,33 @@ describe('ghostfolio MCP tool exposure', () => {
     expect(callToolMock).toHaveBeenCalledWith({ name: 'get_orders', arguments: args })
   })
 
+  it('folds flat arguments into args before validation and gives nested values priority', async () => {
+    listToolsMock.mockResolvedValue({ tools: [{
+      name: 'get_orders',
+      inputSchema: { properties: { range: {}, limit: {} }, additionalProperties: false },
+    }] })
+    callToolMock.mockResolvedValue({ content: [] })
+    const { getGhostfolioTools } = await loadMcp()
+    const read = (await getGhostfolioTools()).ghostfolio_read!
+    const { asSchema } = await import('ai')
+    const schema = asSchema(read.inputSchema)
+    expect(schema.jsonSchema).toMatchObject({ type: 'object', additionalProperties: false })
+    expect(Object.keys(schema.jsonSchema.properties ?? {})).toEqual(['view', 'args'])
+    const run = async (fields: Record<string, unknown>) => {
+      const parsed = await schema.validate!({ view: 'get_orders', ...fields })
+      if (!parsed.success) throw parsed.error
+      return read.execute!(parsed.value, { toolCallId: 'a', messages: [] })
+    }
+    await run({ range: '1y' })
+    expect(callToolMock).toHaveBeenLastCalledWith({ name: 'get_orders', arguments: { range: '1y' } })
+    await run({ range: '1y', limit: 5, args: { range: '1m' } })
+    expect(callToolMock).toHaveBeenLastCalledWith({ name: 'get_orders', arguments: { range: '1m', limit: 5 } })
+    expect(await run({ typo: true })).toMatchObject({ error: expect.stringContaining('typo') })
+    expect(callToolMock).toHaveBeenCalledTimes(2)
+    await read.execute!({ view: 'get_orders', range: '1y' }, { toolCallId: 'b', messages: [] })
+    expect(callToolMock).toHaveBeenLastCalledWith({ name: 'get_orders', arguments: { range: '1y' } })
+  })
+
   it('describes the advertised arguments and blocks invalid calls before MCP', async () => {
     listToolsMock.mockResolvedValue({ tools: [
       { name: 'get_orders', inputSchema: {

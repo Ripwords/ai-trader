@@ -167,21 +167,26 @@ function isHistoryQuery(args: z.infer<typeof tradeHistoryInput>): boolean {
   return args.start != null || args.end != null || args.code != null
 }
 
-const researchGetInput = z.object({
+function omitBlankFields(input: unknown): unknown {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return input
+  return Object.fromEntries(Object.entries(input).filter(([, value]) => typeof value !== 'string' || value.trim()))
+}
+
+const researchGetInput = z.preprocess(omitBlankFields, z.object({
   view: z.enum(['verdict', 'history']).default('verdict'),
   runId: z.string().optional(),
   symbol: z.string().optional(),
-}).refine(args => args.view !== 'history' || (args.symbol?.trim() && args.runId === undefined), {
+})).refine(args => args.view !== 'history' || (args.symbol?.trim() && args.runId === undefined), {
   message: 'History requires symbol and does not accept runId.',
 })
 
-const investmentResearchInput = z.object({
+const investmentResearchInput = z.preprocess(omitBlankFields, z.object({
   preset: z.enum(['research', 'team', 'series', 'management', 'question']).default('research'),
   symbol: z.string().optional().describe('Ticker or company name, e.g. NVDA, US.NVDA, 腾讯'),
   person: z.string().optional().describe('For preset=management: the executive/founder to focus on'),
   part: z.number().int().min(1).optional().describe('For preset=series: which part to continue'),
   question: z.string().trim().min(1).optional(),
-}).refine(args => args.preset === 'question'
+})).refine(args => args.preset === 'question'
   ? args.question && args.person === undefined && args.part === undefined
   : args.symbol?.trim() && args.question === undefined, {
   message: 'Use question and optional symbol for the question preset. Memo presets require symbol and do not accept question.',
@@ -841,7 +846,12 @@ export function makeTools(client: ApiClient, arg?: MakeToolsArg) {
           const { resolveSymbol } = await import('../lib/yahoo')
           const { buildThesisSummary } = await import('./research/thesis')
           const resolution = await resolveSymbol(symbol)
-          return buildThesisSummary(userId, resolution.status === 'resolved' ? resolution.symbol : symbol)
+          const summary = await buildThesisSummary(userId, resolution.status === 'resolved' ? resolution.symbol : symbol)
+          return {
+            ...summary,
+            view: 'history',
+            debate_rule: 'History does not count toward the seven-day debate rule. Call research_get with view=verdict and symbol for the latest verdict.',
+          }
         }
         const { getRunVerdict, getLatestRunForSymbol, getLatestAttemptForSymbol } = await import('../lib/agents/runs-query')
         if (runId) return await getRunVerdict(userId, runId) ?? { error: 'run not found', runId }

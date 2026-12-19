@@ -19,8 +19,8 @@ vi.mock('../../server/lib/holdings', () => ({
   getHoldingForSymbol: vi.fn(async () => ({ owned_quantity: 12, allocation_pct: 3.4 })),
 }))
 vi.mock('../../server/lib/agents/runs-query', () => ({
-  getLatestRunForSymbol: vi.fn(async () => ({ runId: 'r1', rating: 'BUY', confidence: 72, finishedAt: '2026-06-27T00:00:00Z' })),
-  getRunAssessment: vi.fn(async () => ({ runId: 'r1', rating: 'BUY', confidence: 72, rationale: 'strong', finishedAt: '2026-06-27T00:00:00Z' })),
+  getLatestRunForSymbol: vi.fn(async () => ({ runId: 'r1', status: 'complete', rating: 'BUY', confidence: 72, finishedAt: '2026-06-27T00:00:00Z' })),
+  getRunAssessment: vi.fn(async () => ({ runId: 'r1', status: 'complete', rating: 'BUY', confidence: 72, rationale: 'strong', finishedAt: '2026-06-27T00:00:00Z' })),
 }))
 vi.mock('../../server/lib/search', () => ({ searchWithFallback: vi.fn(async () => ({ results: [{ title: 'bio' }] })) }))
 
@@ -49,6 +49,29 @@ describe('buildResearchDossier', () => {
     expect(dossier.agentsVerdict.ok).toBe(true)
     expect(dossier.agentsVerdict.data?.rating).toBe('BUY')
     expect(dossier.dataQuality.missing).toEqual([])
+  })
+  it.each([
+    ['2026-07-04T00:00:00Z', 7, true],
+    ['2026-07-04T00:00:00.001Z', 7, false],
+    ['2026-07-05T00:00:00Z', 8, false],
+  ] as const)('reports verdict age and the seven-day cutoff at %s', async (now, age_days, within_7_days) => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(now))
+    try {
+      const d = await buildResearchDossier('NVDA', baseOpts)
+      expect(d).toMatchObject({ agentsVerdict: { ok: true, data: { rating: 'BUY', age_days, within_7_days } } })
+    } finally {
+      clock.mockRestore()
+    }
+  })
+  it('never treats a failed fallback as a completed verdict', async () => {
+    const rq = await import('../../server/lib/agents/runs-query')
+    vi.mocked(rq.getLatestRunForSymbol).mockResolvedValueOnce({
+      runId: 'r2', symbol: 'US.NVDA', status: 'failed', rating: null, confidence: null, originalRating: null,
+      finishedAt: '2026-06-27T00:00:00Z',
+    })
+    const d = await buildResearchDossier('NVDA', baseOpts)
+    expect(d).toMatchObject({ agentsVerdict: { ok: false, data: null } })
+    expect(rq.getRunAssessment).not.toHaveBeenCalled()
   })
   it('includes a technicals snapshot and holdings context', async () => {
     const d = await buildResearchDossier('NVDA', baseOpts) as Extract<Awaited<ReturnType<typeof buildResearchDossier>>, { technicals: unknown }>
