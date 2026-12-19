@@ -1,0 +1,29 @@
+import type { BriefContent, BriefSource } from '../../../types/briefs'
+
+type Call = BriefContent['calls'][number]
+
+export function briefCall(symbol: string, action: Call['action'], over: Partial<Call> = {}): Call {
+  return { symbol, action, confidence: 60, reason: `reason for ${symbol}`, sourceIds: [], invalidation: `limit for ${symbol}`, ...over }
+}
+
+export function briefSource(id: string, over: Partial<BriefSource> = {}): BriefSource {
+  return {
+    id, title: `story ${id}`, url: `https://news.example.com/${id}`, publisher: 'Example News',
+    publishedAt: '2026-12-18T21:30:00.000Z', kind: 'news', firstSeenAt: '2026-12-18T22:00:00.000Z', ...over,
+  }
+}
+
+export function briefContent(over: Partial<BriefContent> = {}): BriefContent {
+  return {
+    headline: 'Chip export rules tighten',
+    summary: 'Two holdings are exposed.',
+    developments: [{
+      title: 'New export licence rule', evidence: 'confirmed', sourceIds: ['s1'], meaning: 'Sales to one region need a licence.',
+      counterpoint: 'The rule was expected.', symbols: ['US.AAA'], isNew: true,
+    }],
+    calls: [briefCall('US.AAA', 'trim'), briefCall('US.BBB', 'hold'), briefCall('US.CCC', 'no_view')],
+    watch: ['US.BBB reports on Tuesday.'],
+    gaps: [],
+    ...over,
+  }
+}

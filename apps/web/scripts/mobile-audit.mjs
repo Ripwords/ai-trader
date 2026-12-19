@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs'
 import { writeFileSync } from 'node:fs'
 
 const BASE = process.env.BASE ?? 'http://localhost:3000'
-const ROUTES = ['/', '/research', '/research/NVDA', '/research/runs', '/research/report/NVDA', '/portfolio', '/algo', '/usage']
+const ROUTES = ['/', '/briefs', '/research', '/research/NVDA', '/research/runs', '/research/report/NVDA', '/portfolio', '/algo', '/usage']
 const WIDTHS = [320, 390, 430]
 const MIN_TAP = 44
 const MIN_FONT = 12

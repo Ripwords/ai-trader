@@ -1,3 +1,4 @@
+import { asSchema, type ToolSet } from 'ai'
 import type { GhostfolioStatus } from './mcp'
 import { webDefault } from '../lib/prompts/registry'
 import { buildMemoryContext } from './memory-context'
@@ -24,16 +25,16 @@ export function buildSystemPrompt(
 ): string {
   const ghostfolioIntro =
     ghostfolioStatus === 'ok'
-      ? 'Ghostfolio is a portfolio tracker / reconciliation source (exposed via ghostfolio_* MCP tools). It is NOT a broker account and must not be added to moomoo as if it were independent.'
+      ? 'Ghostfolio is a portfolio tracker / reconciliation source (use ghostfolio_read with an advertised view and its args when available). It is NOT a broker account and must not be added to moomoo as if it were independent.'
       : ghostfolioStatus === 'failing'
-        ? 'Ghostfolio is configured but the MCP connection is currently FAILING. If the user asks about tracked portfolio holdings, tell them Ghostfolio is misbehaving and fall back to moomoo trade_* tools for broker-side data.'
-        : 'Ghostfolio tracker tools are NOT enabled in this session. Do not promise or reference ghostfolio_* tools. If the user asks about tracked portfolio holdings, say Ghostfolio integration is not currently configured (the user can enable it by setting GHOSTFOLIO_MCP_URL and GHOSTFOLIO_MCP_BEARER in .env for their remote Ghostfolio MCP endpoint).'
+        ? 'Ghostfolio is configured but the MCP connection is currently FAILING. If the user asks about tracked portfolio holdings, tell them Ghostfolio is unavailable. Use moomoo trade_* tools only for broker-side data.'
+        : 'Ghostfolio tracker tools are NOT enabled in this session. Do not promise or reference ghostfolio_read. If the user asks about tracked portfolio holdings, say Ghostfolio integration is not currently configured (the user can enable it by setting GHOSTFOLIO_MCP_URL and GHOSTFOLIO_MCP_BEARER in .env for their remote Ghostfolio MCP endpoint).'
 
   const holdingsGuidance =
     ghostfolioStatus === 'ok'
-      ? 'For owned shares in the moomoo account, use moomoo trade_* data. For tracked portfolio totals, use Ghostfolio. When both sources are present, reconcile them: Ghostfolio should match broker records for the same account. NEVER add Ghostfolio quantity/value and moomoo quantity/value together for the same symbol.'
+      ? 'For owned shares in the moomoo account, use moomoo trade_* data. For tracked portfolio totals, use Ghostfolio. If the view is unavailable, say so. When both sources are present, reconcile them: Ghostfolio should match broker records for the same account. NEVER add Ghostfolio quantity/value and moomoo quantity/value together for the same symbol.'
       : ghostfolioStatus === 'failing'
-        ? 'For portfolio / holdings, fall back to the moomoo trade_* tools and tell the user Ghostfolio (their tracker / reconciliation source) is unavailable right now.'
+        ? 'Use moomoo trade_* tools only for broker holdings. Tell the user Ghostfolio is unavailable. Never substitute broker totals for net worth.'
         : 'For portfolio / holdings, use the moomoo trade_* tools - that is the only broker data we have access to right now.'
 
   return [
@@ -61,7 +62,7 @@ export function estimateTokenCount(value: unknown): number {
 export function estimateChatInputTokens(args: {
   system: string
   modelMessages: unknown[]
-  toolNames: string[]
+  tools: Partial<ToolSet>
 }): {
   systemTokens: number
   messageTokens: number
@@ -70,7 +71,15 @@ export function estimateChatInputTokens(args: {
 } {
   const systemTokens = estimateTokenCount(args.system)
   const messageTokens = estimateTokenCount(args.modelMessages) + args.modelMessages.length * 4
-  const toolSchemaTokens = 1_500 + args.toolNames.length * 160
+  const toolSchemaTokens = Object.entries(args.tools).reduce((total, [name, tool]) => {
+    if (!tool?.inputSchema) return total + 160
+    try {
+      const inputSchema = asSchema(tool.inputSchema).jsonSchema
+      return total + estimateTokenCount({ name, description: tool.description, inputSchema })
+    } catch {
+      return total + 160
+    }
+  }, 1_500)
   return {
     systemTokens,
     messageTokens,

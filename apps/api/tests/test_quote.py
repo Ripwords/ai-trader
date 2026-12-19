@@ -35,8 +35,12 @@ class FakeAdapter:
             change_rate=0.0372,
             volume=12_345_678,
             turnover=1_500_000_000.0,
-            update_time=datetime(2026, 5, 7, 16, 0),
+            update_time=None,
         )
+
+    def order_limits(self, **kwargs):
+        assert kwargs == dict(code="US.X", price=10, acc_id="42", trd_env="SIMULATE")
+        return {"max_cash_buy": 7, "max_position_sell": None}
 
     def get_order_book(self, code, *, num):
         return OrderBook(
@@ -69,6 +73,16 @@ def test_snapshot_endpoint_returns_quote(client_with_bearer_and_fake: TestClient
     assert res.status_code == 200
     body = res.json()
     assert body["last_price"] == 125.5
+    assert body["update_time"] is None
+    assert body["quote_time"] is None
+
+
+def test_order_limits(client_with_bearer_and_fake: TestClient):
+    res = client_with_bearer_and_fake.get(
+        "/quote/order-limits", params=dict(code="US.X", price=10, acc_id="42", trd_env="SIMULATE"),
+    )
+    assert res.status_code == 200
+    assert res.json() == {"max_cash_buy": 7, "max_position_sell": None}
 
 
 def test_order_book_endpoint_returns_depth(client_with_bearer_and_fake: TestClient):

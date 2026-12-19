@@ -486,6 +486,10 @@ export const PAPER_ORDER_ACCEPTED = {
   acc_id: '18274653',
 }
 
+export function emptyHistory(input: Record<string, unknown>) {
+  return { symbol: String(input.symbol ?? ''), latest: null, history: [], confidenceTrend: 'n/a', staleness: 'none' }
+}
+
 /** Every read tool a chat turn about this owner tends to reach for, so no route hits an "unavailable" stub. */
 export function ownerStubs(overrides: Stubs = {}): Stubs {
   return {
@@ -499,7 +503,7 @@ export function ownerStubs(overrides: Stubs = {}): Stubs {
     market_snapshot: marketSnapshot,
     planning_get: PLANNING_GET,
     portfolio_rebalance_plan: REBALANCE_PLAN,
-    research_get: input => ({ error: 'no research run found for symbol', symbol: String(input.symbol ?? '') }),
+    research_get: input => input.view === 'history' ? emptyHistory(input) : ({ error: 'no research run found for symbol', symbol: String(input.symbol ?? '') }),
     agents_debate: debate({ NVDA: VERDICT_NVDA_BUY }),
     trade_accounts: { accounts: [{ acc_id: '18274653', trd_env: 'SIMULATE', acc_role: 'NORMAL' }, { acc_id: '281', trd_env: 'REAL', acc_role: 'NORMAL' }] },
     ...overrides,

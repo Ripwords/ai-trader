@@ -43,6 +43,7 @@ function toggle(id: string): void {
                 <div class="flex flex-wrap items-center gap-2">
                   <span class="text-[var(--paper-0)]">{{ p.label }}</span>
                   <UBadge v-if="p.modified" label="modified" color="warning" variant="subtle" size="sm" />
+                  <UBadge v-if="p.retiredToolWarnings.length" label="retired tool" color="warning" variant="subtle" size="sm" />
                 </div>
                 <p class="text-sm text-[var(--paper-2)] mt-1">{{ p.description }}</p>
               </div>
@@ -53,6 +54,14 @@ function toggle(id: string): void {
               />
             </button>
             <div v-if="open[p.id] && p.default !== null" class="px-4 pb-4">
+              <ul v-if="p.retiredToolWarnings.length" class="mb-3 space-y-1">
+                <li v-for="warning in p.retiredToolWarnings" :key="warning" class="text-sm text-[var(--accent)] break-words">
+                  <UIcon name="i-lucide-triangle-alert" class="align-[-2px] mr-1" />{{ warning }}
+                </li>
+                <li class="text-sm text-[var(--accent)]">
+                  A saved prompt replaces the entire default. Newer rules are missing until you update the saved prompt or reset it to the default.
+                </li>
+              </ul>
               <PromptEditor :prompt="p" @saved="refresh()" />
             </div>
           </li>

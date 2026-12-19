@@ -25,6 +25,10 @@ function toolDescription(name: string): string {
 }
 
 describe('portfolio prompt contract', () => {
+  it('discloses tracker-only quantities instead of implying broker verification', () => {
+    expect(toolDescription('holdings_context')).toMatch(/answer_source.*tracker.*live/i)
+  })
+
   it('registers investment_portfolio as the investments-layer tool', () => {
     expect(toolNames()).toContain('investment_portfolio')
   })

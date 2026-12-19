@@ -64,7 +64,7 @@ describe('ghostfolio MCP connect bounds', () => {
     connectMock.mockResolvedValue(undefined)
     const { getGhostfolioTools } = await loadMcp()
 
-    expect(Object.keys(await getGhostfolioTools())).toEqual(['ghostfolio_get_accounts'])
+    expect(Object.keys(await getGhostfolioTools())).toEqual(['ghostfolio_read'])
     await getGhostfolioTools()
     expect(listToolsMock).toHaveBeenCalledTimes(1)
   })

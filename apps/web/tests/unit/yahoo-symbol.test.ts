@@ -4,6 +4,11 @@ import { toYahooSymbol } from '../../server/lib/yahoo'
 describe('toYahooSymbol', () => {
   it.each([
     ['US.NVDA', 'NVDA'],
+    ['US.BRK.B', 'BRK-B'],
+    ['US.X.A.B', 'X-A-B'],
+    ['BRK.B', 'BRK.B'],
+    ['BRK-B', 'BRK-B'],
+    ['SG.X.A', 'X.A.SI'],
     ['HK.00700', '0700.HK'],
     ['SH.600519', '600519.SS'],
     ['SZ.000001', '000001.SZ'],

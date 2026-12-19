@@ -50,4 +50,11 @@ class Snapshot(BaseModel):
     change_rate: float
     volume: int
     turnover: float
-    update_time: datetime
+    update_time: datetime | None
+    quote_time: datetime | None = None
+    lot_size: int | None = None
+
+
+class OrderLimits(BaseModel):
+    max_cash_buy: float | None
+    max_position_sell: float | None

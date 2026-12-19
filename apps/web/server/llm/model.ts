@@ -5,7 +5,7 @@ import { createOpenAI } from '@ai-sdk/openai'
 import type { LanguageModelV2, LanguageModelV2CallOptions } from '@ai-sdk/provider'
 import { createError } from 'h3'
 import type { Agent, Billing, EngineKind, Job } from '../../types/agent-config'
-import { PROVIDER_KIND_META, type ModelRole, type ProviderKind } from '../../types/llm'
+import { PROVIDER_KIND_META, type ProviderKind } from '../../types/llm'
 import type { ModelConfig } from '../lib/llm-settings'
 import { ensureAgentsMigrated, getAgent, getJobAssignments } from '../lib/agents'
 import { getProviderConnection } from '../lib/llm-providers'
@@ -140,7 +140,7 @@ export function accessAllows(access: Agent['toolAccess'], toolName: string): boo
   return access === 'full' || (access === 'read' && !TRADING_TOOLS.has(toolName))
 }
 
-async function buildAgentModel(agent: Agent, turnClass: TurnClass): Promise<Built> {
+async function buildAgentModel(agent: Agent, job: Job): Promise<Built> {
   if (agent.engine === 'api') {
     const conn = agent.providerId ? await getProviderConnection(agent.providerId) : null
     if (!conn) throw notConfigured(`The provider for agent ${agent.name} no longer exists. Edit the agent in Settings.`)
@@ -156,14 +156,18 @@ async function buildAgentModel(agent: Agent, turnClass: TurnClass): Promise<Buil
     modelId: agent.modelId,
     effort: agent.effort,
     instructions: agent.instructions,
-    webSearch: agent.webSearch,
-    turnClass,
+    // A brief may only cite evidence the app fetched, so the engine's own search stays off.
+    webSearch: agent.webSearch && job !== 'brief',
+    turnClass: TURN_CLASS[job],
   })
   return { model, spec: `${agent.engine}/${agent.modelId}`, billing: 'plan', release: () => model.release() }
 }
 
 const TURN_CLASS: Record<Job, TurnClass> = {
-  chat: 'chat', strategy: 'chat', risk: 'chat', debate_deep: 'debate', debate_fast: 'debate', small: 'small',
+  chat: 'chat', strategy: 'chat', risk: 'chat', debate_deep: 'debate', debate_fast: 'debate',
+  // Background work: it waits for a slot instead of competing with chat.
+  brief: 'debate',
+  small: 'small',
 }
 
 /**
@@ -182,10 +186,9 @@ export async function resolveAgent(job: Job, opts: { agentId?: string | null } =
     agent = await getAgent(jobs[job])
   }
   if (!agent) throw notConfigured()
-  const turnClass = TURN_CLASS[job]
-  const primary = await buildAgentModel(agent, turnClass)
+  const primary = await buildAgentModel(agent, job)
   const backupAgent = agent.backupAgentId ? await getAgent(agent.backupAgentId) : null
-  const backupBuilt = backupAgent ? await buildAgentModel(backupAgent, turnClass) : null
+  const backupBuilt = backupAgent ? await buildAgentModel(backupAgent, job) : null
   const backup: BackupState = { used: false, reason: null }
   const model = backupBuilt && backupAgent
     ? withBackup(primary.model, backupBuilt.model, backup, name => accessAllows(backupAgent.toolAccess, name))
@@ -207,11 +210,6 @@ export async function resolveAgent(job: Job, opts: { agentId?: string | null } =
       await Promise.all([primary.release(), backupBuilt?.release()])
     },
   }
-}
-
-/** For callers that still think in the two old roles. */
-export function resolveModel(role: ModelRole): Promise<ResolvedAgent> {
-  return resolveAgent(role === 'chat' ? 'chat' : 'small')
 }
 
 /**

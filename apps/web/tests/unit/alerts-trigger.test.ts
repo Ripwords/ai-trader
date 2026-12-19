@@ -8,7 +8,7 @@ const { triggerAlert } = await import('../../server/lib/alerts')
 const { runAlertEvaluation, gatherAlertContext } = await import('../../server/lib/alerts-evaluate')
 
 const snapshot = (lastPrice: number, prevClosePrice: number) => ({
-  code: 'US.AAPL', name: 'Apple', lastPrice, prevClosePrice, openPrice: 229, highPrice: 231, lowPrice: 228, changeRate: 0, volume: 1000, turnover: 0, updateTime: '',
+  code: 'US.AAPL', name: 'Apple', lastPrice, prevClosePrice, openPrice: 229, highPrice: 231, lowPrice: 228, changeRate: 0, volume: 1000, turnover: 0, updateTime: null,
 })
 const bars = (n: number, day = '2026-10-16') => Array.from({ length: n }, (_, i) => ({
   time: `${day}T09:${String(30 + i).padStart(2, '0')}:00`, open: 1, high: 231, low: 228, close: 228 + i * 0.1, volume: 1, turnover: 0,
@@ -53,7 +53,7 @@ describe('triggerAlert', () => {
 })
 
 describe('runAlertEvaluation', () => {
-  it('triggers crossed alerts and skips a symbol whose quote failed', async () => {
+  it('triggers crossed alerts with unknown quote time and skips a symbol whose quote failed', async () => {
     fake = createFakeDb(
       table => table === 'price_alerts' ? [alertRow(), alertRow({ id: 'a2', symbol: 'US.TSLA' })] : [],
       { updateReturning: u => [alertRow({ status: 'triggered', triggeredAt: new Date(), triggeredPrice: '230', id: u.params.find(p => p === 'a1' || p === 'a2') })] },

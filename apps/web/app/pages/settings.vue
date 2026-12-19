@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/* Hallmark · genre: modern-minimal · macrostructure: page header, tabs (models: providers list with modal editor, plan sign-ins, agents with modal editor, job assignments; notifications; trading: debate proposals; memory: saved facts list with modal editor; prompts: grouped editable prompts) · design-system: design.md · designed-as-app */
+/* Hallmark · genre: modern-minimal · macrostructure: page header, tabs (models: providers list with modal editor, plan sign-ins, agents with modal editor, job assignments; briefs: schedule, markets, order queue; notifications; trading: debate proposals; memory: saved facts list with modal editor; prompts: grouped editable prompts) · design-system: design.md · designed-as-app */
 import ConfirmModal from '~/components/settings/ConfirmModal.vue'
 import ProviderFormModal from '~/components/settings/ProviderFormModal.vue'
 import AgentsSettings from '~/components/settings/AgentsSettings.vue'
@@ -23,6 +23,10 @@ const tab = computed<SettingsTab>({
   },
 })
 const tabItems = SETTINGS_TABS.map(t => ({ label: t.label, value: t.value }))
+const tabs = useTemplateRef<{ $el: HTMLElement }>('tabs')
+onMounted(() => {
+  tabs.value?.$el.querySelector('[role="tab"][data-state="active"]')?.scrollIntoView({ block: 'nearest', inline: 'center' })
+})
 
 const { data: providerData, pending, error, refresh: refreshProviders } = useFetch<{ providers: LlmProviderView[] }>(
   '/api/settings/llm/providers',
@@ -90,7 +94,15 @@ async function removeProvider(provider: LlmProviderView): Promise<void> {
 
     <main class="flex-1 min-h-0 overflow-y-auto scroll-hidden">
       <div class="max-w-3xl mx-auto page-pad space-y-8">
-        <UTabs v-model="tab" :items="tabItems" :content="false" variant="link" />
+        <!-- Six tabs do not fit a phone; they scroll sideways instead of truncating. -->
+        <UTabs
+          ref="tabs"
+          v-model="tab"
+          :items="tabItems"
+          :content="false"
+          variant="link"
+          :ui="{ list: 'overflow-x-auto scroll-hidden', trigger: 'shrink-0 grow', indicator: 'bottom-0' }"
+        />
 
         <div v-if="tab === 'models'" class="space-y-10">
           <section class="space-y-4">
@@ -147,6 +159,7 @@ async function removeProvider(provider: LlmProviderView): Promise<void> {
           <AgentsSettings :providers="providers" />
         </div>
 
+        <BriefsSettings v-else-if="tab === 'briefs'" />
         <NotificationsSettings v-else-if="tab === 'notifications'" />
         <TradingSettings v-else-if="tab === 'trading'" />
         <MemorySettings v-else-if="tab === 'memory'" />

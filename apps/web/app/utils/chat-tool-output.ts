@@ -23,6 +23,15 @@ export function toolOutputOf<N extends ChatToolName>(part: unknown, name: N): Ch
   return p.output as ChatToolOutput<N>
 }
 
+export function searchResultsOf(part: unknown): ChatToolOutput<'search_web'>['results'] | undefined {
+  if (!part || typeof part !== 'object') return undefined
+  const p = part as Record<string, unknown>
+  const name = partToolName(p)
+  if ((name !== 'search_web' && name !== 'search_news') || p.state !== 'output-available') return undefined
+  const output = p.output as ChatToolOutput<'search_web'> | undefined
+  return Array.isArray(output?.results) ? output.results : undefined
+}
+
 function isToolGuide(data: unknown): data is ToolGuide {
   if (typeof data !== 'object' || data === null) return false
   return 'categories' in data && Array.isArray(data.categories)

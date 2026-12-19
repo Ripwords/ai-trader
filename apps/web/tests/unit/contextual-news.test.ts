@@ -98,3 +98,51 @@ describe('getContextualNews — ticker + macro', () => {
     expect(callsAfterSecond).toBe(1) // second call reused the cache
   })
 })
+
+describe('getContextualNews, narrowed', () => {
+  it('skips the model-written sector and peer queries when angles is false', async () => {
+    searchMock.mockResolvedValue([news('ok', 'https://a/1')])
+    const res = await getContextualNews({ symbol: 'NVDA', angles: false })
+    expect(deriveMock).not.toHaveBeenCalled()
+    expect(res.contextual).toEqual([])
+    expect(res.error).toBeUndefined()
+  })
+
+  it('names each failed group, so a caller can say which read is missing', async () => {
+    searchMock.mockImplementation(async (_k: string, q: string) => {
+      if (q.includes('NVDA')) throw new Error('down')
+      return [news('fed', 'https://b/1')]
+    })
+    const res = await getContextualNews({ symbol: 'NVDA' })
+    expect(res.failed).toEqual(['ticker'])
+  })
+})
+
+describe('getMacroNews', () => {
+  it('searches the market asked for, and caches each market on its own', async () => {
+    searchMock.mockImplementation(async (_k: string, q: string) => [news(q, `https://m/${encodeURIComponent(q)}`)])
+    const { getMacroNews } = await import('../../server/lib/contextual-news')
+    const us = await getMacroNews('US')
+    const hk = await getMacroNews('HK')
+    expect(us.results.map(r => r.title).join(' ')).toContain('Federal Reserve')
+    expect(hk.results.map(r => r.title).join(' ')).toContain('Hang Seng')
+    const calls = searchMock.mock.calls.length
+    await getMacroNews('HK')
+    expect(searchMock.mock.calls.length).toBe(calls)
+  })
+
+  it('says when only some of its searches answered', async () => {
+    searchMock.mockImplementation(async (_k: string, q: string) => {
+      if (q.includes('Federal Reserve')) throw new Error('down')
+      return [news('stocks', 'https://m/1')]
+    })
+    const { getMacroNews } = await import('../../server/lib/contextual-news')
+    expect(await getMacroNews('US')).toMatchObject({ results: [expect.anything()], failed: false, partial: true })
+  })
+
+  it('reports an outage instead of an empty day', async () => {
+    searchMock.mockRejectedValue(new Error('down'))
+    const { getMacroNews } = await import('../../server/lib/contextual-news')
+    expect(await getMacroNews('US')).toEqual({ results: [], failed: true })
+  })
+})

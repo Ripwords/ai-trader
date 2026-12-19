@@ -15,7 +15,8 @@ Self-hosted trading copilot. Chat with an AI that has tools for moomoo market da
 - Ask for a full ticker analysis → TradingAgents runs analysts, bull/bear debate, risk review, and a portfolio-manager verdict.
 - Ask `should I buy NVDA?` or `which of these should I add to?` → before the assistant recommends buying or adding to a stock, it gets a debate verdict for that ticker without being asked (see [Debate before a buy](#debate-before-a-buy)).
 - Ask `notify me when NVDA hits 150` or `remind me to check NVDA earnings on Friday 9am` → an email and a push notification when it fires (see [Notifications & reminders](#notifications--reminders)).
-- Open `/orders` to see every working order across your moomoo accounts and cancel one, place a new order from the order ticket, or approve the orders that debates, the chat, algo strategies and the ticket put in the queue (see [Orders](#orders)).
+- Open `/briefs` for what changed for your holdings, what it means and which calls need a decision, written every morning and around each market session (see [Briefs](#briefs)).
+- Open `/orders` to see every working order across your moomoo accounts and cancel one, place a new order from the order ticket, or approve the orders that briefs, debates, the chat, algo strategies and the ticket put in the queue (see [Orders](#orders)).
 - Manage paper algo strategies from `/algo`; scheduler order placement is paper-only. **go live (paper)** stays disabled until the strategy is saved and its latest backtest clears the blocking checks, and the reason is printed under the button. Saving a change to anything but the name discards the backtest on screen, because it was run on the old code or settings; run a new one before going live. The gate is in the page only: the api does not check backtests. A failed go-live, stop, or kill-switch request shows its error next to the control. Passing checks fold into one "all N checks passed" line. Below 1024px the strategy assistant opens from the **chat** button as a side panel (Esc closes it); order ids sit under **technical details** in the signals table.
 
 ## Prereqs
@@ -112,6 +113,7 @@ Jobs decide which agent does what:
 | Risk report | The deep risk-score report. |
 | Debate: deciding roles | The research debate's Research Manager, Portfolio Manager and confidence judge. |
 | Debate: analysts and debaters | The four analysts, bull and bear, the Trader and the three risk debaters. Needs an agent with tools. |
+| Briefs | The analyst behind the morning, session and event [briefs](#briefs). Reads with tools and never trades. Follows the chat agent until you pick another. |
 | Small tasks | Chat titles, memory from chat and news search angles. A fast, cheap agent works well. |
 
 The first agent you add takes every job. With more than one agent, pick one per job and select **save jobs**.
@@ -132,11 +134,12 @@ The runner runs at most `RUNNER_MAX_BACKGROUND` debate turns at once (default 4)
 
 - **Plans.** Calls on Claude Code or Codex are counted, with their tokens, but never priced. `/usage` shows them as "included in plan", and they don't count against the debate's daily cost cap (`AGENTS_DAILY_COST_USD_CAP`). A debate that mixes a plan agent and an API agent is priced only for the API agent's calls.
 - **API keys.** A chat reply that fails partway is still charged for the steps that finished. `/usage` prices calls for models in the built-in price table. Other models show as unpriced, and every total and source says how many unpriced calls it leaves out of its cost ("3 calls · 1 unpriced"). The totals and the by-source bars include finished agents debates (source `agents-debate`, at the cost the api computed for the run, resumes included); the recent-calls table lists only the web app's own calls, and each debate's cost is in the research page's run history. **today** starts at midnight in the timezone set under Settings → Notifications. Costs show to the cent; a cost under a cent shows two significant digits (e.g. `$0.0042`) so it doesn't read as free.
+- **Briefs.** The analyst's calls appear on `/usage` under `brief`. See [what briefs cost](#what-briefs-cost).
 - **Data quotas.** When `ALPHA_VANTAGE_API_KEY` is set, `/usage` also shows how many of today's 25 Alpha Vantage requests are left (UTC day). See [Alpha Vantage budget](#reading-earnings-below-the-headline).
 
 Behind a reverse proxy, long chat and research streams can sit quiet between tokens. nginx drops a proxied response after 60 s of silence by default. Raising `proxy_read_timeout` (for example to `600s`) on the location that serves the web app is optional but avoids cut-off replies.
 
-Settings has five tabs: **models** (API keys, subscriptions, agents and jobs, above), **notifications**, **trading**, **memory** and **prompts**. The open tab is kept in the URL (`/settings?tab=prompts`).
+Settings has six tabs: **models** (API keys, subscriptions, agents and jobs, above), **briefs**, **notifications**, **trading**, **memory** and **prompts**. The open tab is kept in the URL (`/settings?tab=prompts`).
 
 ## Chat memory
 
@@ -155,6 +158,7 @@ The assistant keeps a short list of facts about you that every chat thread share
 
 Settings → **prompts** lists the instructions each model gets, grouped as Chat, Research, News, Algo and Agents debate. Click a row to open its text. A **modified** badge marks a prompt you have edited.
 
+- **Retired tools.** If your saved prompt names a retired tool, a **retired tool** badge appears on its row. Open the editor to see the suggested replacement for each old name. Your text stays as you saved it.
 - **What you can edit.** Chat: the chat system prompt, the moomoo rules, the chat titles prompt and the chat memory prompt. Research: the risk report. News: the search angles. Algo: the strategy assistant. Agents debate: the 13 TradingAgents node prompts (the four analysts, bull and bear researchers, research manager, trader system and request, the three risk analysts, risk manager), the confidence judge and the owner mandate (see [Deciding for the owner](#deciding-for-the-owner)).
 - **When edits apply.** The next chat message, report or debate run uses the saved text. A run already in progress keeps the text it started with.
 - **Defaults.** A prompt you have not edited follows the built-in default, so it picks up future changes to it. A **modified** prompt keeps your text and does not pick them up: after an upgrade that changes a default (for example the chat prompt's reply style and debate-before-a-buy rules), reset the prompt or copy the new sections from the default shown in the editor. Saving text identical to the default clears the override. **reset to default** (shown only on a modified prompt) asks for confirmation, then deletes your text.
@@ -164,9 +168,102 @@ Settings → **prompts** lists the instructions each model gets, grouped as Chat
 - **Limits.** A prompt cannot be empty or longer than 50,000 characters.
 - **If the api is down.** The debate prompts' defaults come from the api service. While it is unreachable, the Agents debate group shows an error with a retry and its rows cannot be opened; the other groups still work. If a debate run cannot read the overrides, it logs a warning and uses the defaults.
 
+## Briefs
+
+A brief says what changed for your holdings, what it means, and which calls need a decision. `/briefs` shows the newest finished one first, with the earlier ones beside it. On a phone they are below it, and **all briefs** near the top jumps to them. Once there is more than one kind of brief, a menu filters the list.
+
+A brief reads in this order:
+
+1. The headline and a short summary. An event brief also says why it was raised.
+2. **Calls for you to decide**: buy, add, trim or sell. Each has its reason, what would prove it wrong ("Wrong if"), the price at the call, and a **review order** link when an order for it is waiting under Orders → Approvals.
+3. **What happened and what it means**: each development with how well it is sourced (confirmed, reported or speculative), whether it is new or already reported in an earlier brief, the strongest argument against the reading, and its sources with publisher and time.
+4. **Holds** with their reason (what would change each one, its price and sources are folded), then **what to watch**.
+5. **What not to rely on** lists missing data and warns when sources disagree.
+6. Holdings with **no view**, folded. No view means the evidence is too thin to judge.
+
+With **Queue orders for approval** on, an order can arrive a few minutes after the brief, especially if a research debate is still running. While the page is visible, it checks each minute for an order on an unanswered buy, add, trim or sell. These checks stop 24 hours after the first call. The **review order** link appears without a reload. The page keeps following an order while it waits for approval or is being submitted.
+
+### What the analyst checks
+
+The analyst checks up to 20 holdings per brief, prioritising larger positions and bigger moves. If that leaves some out, the brief says how many it checked.
+
+For each company, the analyst weighs the price against trailing and expected earnings, revenue and earnings growth against the same quarter last year, and measures of business quality such as operating margin, net margin and debt relative to equity. For a fund, the valuation evidence is limited to the earnings multiple of its holdings and where its price sits in the past year's range.
+
+Free cash flow covers the year to the latest available reporting date. For US companies the app reads SEC filings. Elsewhere, or if the SEC data is unavailable, it uses reported cash flow statements from Yahoo Finance. The analyst gets no free cash flow figure for banks, other lenders or insurers.
+
+The analyst also gets the latest research debate when available, including its rating, any downgrade on valuation grounds, the verdict for your position and how long ago it finished. A debate over seven days old is background only.
+
+Missing figures are marked **Not available** in the evidence. If the valuation or the latest debate could not be read, **What not to rely on** names the affected holdings. A stock with no debate yet gets no warning for that alone. When the evidence is missing or contradictory, such as when there are no valuation figures at all, the analyst is asked to say **no view** and explain why.
+
+### When briefs are written
+
+| Brief | When |
+|---|---|
+| Morning | Every day at your morning time (07:30 unless you change it). Covers up to 60 holdings across all markets. |
+| Market open | 20 minutes after the open, because free quotes lag 15 minutes. |
+| Midday | At the start of the lunch break, or halfway through the session in a market without one (US). |
+| Market close | 20 minutes after the close. |
+| Event | Between the others, when a check finds something material. |
+
+- **Timezones.** The morning time is in the timezone set under Settings → **notifications**, and can be any IANA zone. Open, midday and close follow each exchange's own clock, so daylight saving needs no change from you. If the clocks skip your morning time, the brief comes at the first minute after the jump. If the time occurs twice, it comes once, at the first.
+- **Markets.** US, Hong Kong, Singapore, Malaysia, China and Japan. By default the session briefs follow the markets you hold.
+- **Closed days.** No session briefs at weekends. If the latest index quote is from another date, the brief is skipped and the page says the market was closed. If the index cannot be read, the brief runs and flags the uncertainty. Early closes are not known, so that day's close brief comes at the usual time.
+- **Late starts.** Briefs are written one at a time. One that cannot start in time is listed as not written: 45 minutes for open and midday, 1 hour for events, 4 hours for the morning and 6 hours for the close. A brief that fails is tried once more, then shown as failed. A failed morning brief is also reported at the top of `/briefs`.
+- **Run one now.** **run morning brief** queues an extra morning brief for the next free minute. Today's scheduled one still comes. While a morning brief is waiting or being written, asking again adds nothing. One that waited past its start limit or stopped responding does not count.
+- **Data only.** If the analyst cannot finish, the brief lists the data that was gathered, and its headline and summary say there is no analysis. It has no calls and no list of holdings without a view.
+
+**Event briefs.** Every 5 minutes while a market you hold is open, the server compares live quotes without calling a model. It raises a brief when a holding moves at least twice its 60-day daily volatility and moves the investments total by 0.25% or more, or when the investments total is down at least 1.5% on the day and moves in open markets alone account for a drop of at least 1.5%. New 8-K, 10-Q, 10-K and 6-K filings for US holdings are checked every 30 minutes, at any hour. Each trigger fires once per symbol per day, with at most 3 event briefs a day. Stale quotes never trigger one.
+
+### Calls, confidence and the scorecard
+
+A call is buy, add, hold, trim or sell on one symbol. Its confidence is the analyst's own estimate, in percent, that the call proves right at its final grade. It is not a measured hit rate. Repeating the same call in a later brief does not start a new one: the brief shows when the call was first made and its price then. A changed call replaces the old one, and the old one is still graded.
+
+`/briefs?tab=scorecard` shows how calls turned out. Grading is arithmetic on daily closes adjusted for splits and dividends; no model is involved. Each call is compared with its own market after 20, 63 and 126 trading sessions. The 126-session grade, about six months on, is the verdict; the other two are progress.
+
+| Market | Compared with |
+|---|---|
+| US | SPY |
+| Hong Kong | 2800.HK |
+| Singapore | ES3.SI |
+| Malaysia | 0820EA.KL |
+| China | 510300.SS |
+| Japan | 1306.T |
+
+- **Buy and add** are right when they beat the market by more than 2 percentage points, wrong when they trail by more than 2, and flat in between. **Trim and sell** are the reverse.
+- **Hold** is wrong only when it trails by more than 10 points, and right when it leads or trails by no more than 2. Holds are counted on their own line and never enter the overall figures.
+- **Hit rate.** Shown only from 30 verdicts on calls made on at least 10 different days. Until then the page shows the counts and when the next verdict is expected.
+- **Ungraded.** A call old enough for a verdict with none recorded, most often because prices were missing, is counted on its own line, not guessed.
+- **What following the calls was worth.** For buy, add, trim and sell calls with a verdict, share count, recorded price and currency, the scorecard estimates the gain or loss against doing nothing. It applies the 126-session return to the recorded position size, reversing the sign for trims and sells. Totals stay separate by currency and include calls you did not act on, before fees and tax.
+
+### What a brief never does
+
+- It never places an order. With **Queue orders for approval** on, it may add one to Orders → Approvals, and nothing is sent until you approve it there. See [Orders](#orders).
+- It never queues a buy or add if **invest / month** in your portfolio plan is unset or zero. That amount sets the budget for purchases, even if you list savings in your cashflow.
+- It never proposes selling a [locked holding](#locked-holdings).
+- The analyst has no tools that trade, set alerts or change your plan, and news and filings are treated as untrusted text.
+
+### Brief settings
+
+**Settings → briefs**
+
+- **Write briefs** turns everything off or on. While it is off, **run morning brief** is not available.
+- **Which briefs**: a switch for each kind, and the morning time.
+- **Markets** for the session briefs: follow your holdings, or choose.
+- **Queue orders for approval**: whether calls may add orders to Orders → Approvals. Turning this or **Write briefs** off expires the brief orders still waiting there at the next five-minute check.
+
+Finished briefs, data-only and event ones included, are sent by email and push. The email has the headline, summary, calls to decide, developments and gaps; the push has the headline and the start of the summary, and opens the brief. The push starts with **Data only.** or **Some data was missing.** when that is so. Failed and skipped briefs are not sent. Turn delivery off with the **Briefs** switch under Settings → **notifications**; the briefs themselves are still written.
+
+### What briefs cost
+
+The agent set for **Briefs** under Settings → **models** can make several model calls to investigate, write and correct a brief. One real morning brief covering 18 holdings used about **240,000 input tokens and 15,000 output tokens**. That was a single measurement. Usage varies with the evidence, tool calls and corrections.
+
+`/usage` lists these calls under `brief`. Claude Code and Codex usage counts towards your plan. If the plan limit prevents analysis, you still get a data-only brief. Its summary says the plan limit was reached and nothing was analysed. It names Claude Code or Codex when the engine is known. It gives the reset date and time in your notification timezone when known, or the engine's retry hint if it supplied one.
+
+With an API key you pay for the tokens used. Each market you follow adds up to three session briefs per trading day. To spend less, switch off the kinds you do not read or pick a cheaper agent. With **Queue orders for approval** on, a buy or add call can also start one research debate a day, which costs the same as any other debate. Event checks, grading and snapshots use no model.
+
 ## Notifications & reminders
 
-Price alerts and reminders are delivered by **email** (Resend) and **Web Push** to every subscribed device. Finished research runs and chat replies are **push only**: they never send email. While an app tab is open, a triggered price alert also shows a browser notification (the tab polls for alerts fired in the last 10 minutes).
+Briefs, price alerts and reminders are delivered by **email** (Resend) and **Web Push** to every subscribed device. Finished research runs and chat replies are **push only**: they never send email. While an app tab is open, a triggered price alert also shows a browser notification (the tab polls for alerts fired in the last 10 minutes).
 
 - **Price alerts.** Arm one under the holdings tab of `/portfolio` or in chat (`notify me when NVDA hits 150`). The server checks armed alerts every minute and fires each one once. An alert fires on the price level, so one whose condition already holds is refused with the current price: with NVDA at 180, "notify me when NVDA hits 150" becomes a below-150 alert, and the chat picks the direction from that reply. A day-move alert the session has already passed, or one of 100% or more, is refused too. Symbols moomoo has no quote for (SGX, crypto, futures, US share classes such as BRK-B) are checked against Yahoo's delayed quote; a symbol neither source can price is refused, since its alert could never fire. The panel lists every armed alert and the 10 most recent fired or cancelled ones. Cancelling an alert that fired in the meantime says when and at what price it fired, here and in chat.
   - The alert email shows the name and symbol, the last price with the day change, and which condition fired and when you set the alert.
@@ -177,19 +274,33 @@ Price alerts and reminders are delivered by **email** (Resend) and **Web Push** 
   - This data is fetched when the alert fires, with an 8-second limit per piece. A piece that fails or times out is left out of the email, and the alert still fires.
   - The push notification reads like `343.46 (+1.20% today) · crossed above 340.00`.
 - **Reminders.** Schedule one under the holdings tab of `/portfolio` (when, message, optional symbol) or in chat (`remind me to check NVDA earnings on Friday 9am`). Times are entered and shown in the timezone set in Settings → **notifications**, not the device's. A due time can be at most a year ahead. **cancel** asks for confirmation; a reminder that already fired cannot be cancelled.
+- **Briefs.** Every finished [brief](#briefs), by email and push.
 - **Research runs** (push only). When an agents debate finishes, fails or is cancelled you get its rating and confidence, with a link to the run. This covers runs started from the research page and background runs the chat starts with `research_start`. A debate the chat runs inline (`agents_debate`) does not push on its own; the chat reply that reports it does. An open app tab also shows a browser notification for a finished run; it opens the run on its symbol page and replaces the push for the same run rather than adding a second one.
 - **Chat replies** (push only). When a copilot reply finishes and you are not looking at that chat, you get a push with the chat title and the start of the reply. Tapping it opens that chat. "Not looking" means the tab is in the background, the window is not focused, the app is closed, or another chat is open. A reply you stopped does not push. A reply that failed pushes "Reply failed" with the reason. Each open tab tells the server whether it shows the chat, and repeats it every 30 seconds while it does; a tab not heard from for 60 seconds counts as gone.
 
 **Settings → notifications**
 
 - **Recipient email.** Blank (the default) means nothing is emailed. **send test email** sends one email to the saved address straight away and shows the result.
-- **Timezone** for reminders, and on/off switches for each category (price alerts, reminders, research runs, chat replies). Each switch is labelled **email + push** or **push only**. A switched-off category is still recorded but not sent.
+- **Timezone** for the morning brief, the times shown in briefs, and reminders. The list shows the names your browser knows; type any other valid IANA name (`Asia/Kolkata`, `US/Eastern`) and it is offered too.
+- On/off switches for each category (briefs, price alerts, reminders, research runs, chat replies). Each switch is labelled **email + push** or **push only**. A switched-off category is still recorded but not sent.
 - **Push devices.** **enable push on this device** asks the browser for permission (only when you click it) and subscribes that browser. After rotating `VAPID_*` keys, click it again on each device: a subscription made with the old key is replaced rather than reused. Every subscribed device is listed with when it last received something; the bin icon removes it after a confirmation. **send test push** pushes to all of them. A device the push service reports as gone is removed automatically.
 - **iPhone / iPad.** Push works only from the Home Screen app: in Safari tap Share → **Add to Home Screen**, open ai·trader from the Home Screen, then enable push there. The page shows this hint when it is opened in the browser on iOS.
 - **Desktop Chrome on a Mac.** The browser can accept a push and macOS can still hide it. If **send test push** reports the device as sent but nothing appears, open System Settings → Notifications and turn on **Allow notifications** for both **Google Chrome** and **Google Chrome Helper (Alerts)**. Check that Focus / Do Not Disturb is off. Chrome must be running (a window can be closed) to receive push. Each browser has to be enabled separately: it should appear in the device list.
 - **Scheduler.** When each check (price alerts, reminders, email/push sender) last ran. A check that has not run for 3 minutes shows **not running** in red, here and on the alerts and reminders panels.
 
-**How sending works.** Three Nitro scheduled tasks run every minute inside the web container: `alerts:evaluate`, `reminders:dispatch` and `notify:send`. A triggered alert, a due reminder or a finished run writes one row to the `notifications` outbox in the same transaction that changes its status, keyed so the same event can never be queued twice. The producing task then starts the sender at once, so a trigger goes out within seconds; `notify:send` also sweeps the outbox every minute. It delivers each row by email and push and records each channel as `sent`, `failed` or `skipped`. A channel is **skipped**, not failed, when the category is push only (email shows `push-only notification`), its category is off, there is no recipient, its keys are unset, or no device is subscribed. A temporary failure, including an unexpected error in the sender itself, is retried with backoff (1, 4, 16, 64 minutes) up to 5 attempts, and a channel that already went out is not sent again; a rejected address or key fails at once, and so does a push every device's push service refused (a 4xx other than 408 or 429, such as a VAPID key mismatch after rotating keys). Emails carry a Resend idempotency key, so a retry after a crash does not send twice. The alert chart is rendered to a PNG when the alert fires (by `@resvg/resvg-js`) and stored with the outbox row. It is attached as an inline image, so every retry sends the same image. The web, api and postgres containers restart on their own (`restart: unless-stopped`); after a restart the tasks pick up where they left off.
+**Scheduled tasks.** These run inside the web container:
+
+| Task | When | What it does |
+|---|---|---|
+| `alerts:evaluate` | every minute | Checks price alerts. |
+| `reminders:dispatch` | every minute | Sends due reminders. |
+| `notify:send` | every minute | Delivers the outbox by email and push. |
+| `briefs:run` | every minute | Plans due briefs and writes the oldest one waiting. |
+| `briefs:events` | every 5 minutes | Looks for events, queues orders for brief calls and records your answers to them. |
+| `portfolio:snapshot` | every hour | Records the day's net worth and investments, once per UTC day. |
+| `calls:grade` | 22:30 UTC every day | Grades calls that reached 20, 63 or 126 sessions. |
+
+**How sending works.** A triggered alert, a due reminder, a finished brief or a finished run writes one row to the `notifications` outbox in the same transaction that changes its status, keyed so the same event can never be queued twice. For all but briefs the producing task then starts the sender at once, so a trigger goes out within seconds; `notify:send` also sweeps the outbox every minute. It delivers each row by email and push and records each channel as `sent`, `failed` or `skipped`. A channel is **skipped**, not failed, when the category is push only (email shows `push-only notification`), its category is off, there is no recipient, its keys are unset, or no device is subscribed. A temporary failure, including an unexpected error in the sender itself, is retried with backoff (1, 4, 16, 64 minutes) up to 5 attempts, and a channel that already went out is not sent again; a rejected address or key fails at once, and so does a push every device's push service refused (a 4xx other than 408 or 429, such as a VAPID key mismatch after rotating keys). Emails carry a Resend idempotency key, so a retry after a crash does not send twice. The alert chart is rendered to a PNG when the alert fires (by `@resvg/resvg-js`) and stored with the outbox row. It is attached as an inline image, so every retry sends the same image. The web, api and postgres containers restart on their own (`restart: unless-stopped`); after a restart the tasks pick up where they left off.
 
 **Setup** (`.env`, then `docker compose up -d --build web`):
 
@@ -248,7 +359,7 @@ docker-compose.yml
 
 - The Nuxt server runs **`ai-sdk`** (plus `@modelcontextprotocol/sdk` for the Ghostfolio MCP client) and proxies market data + paper-trading calls to FastAPI.
 - The FastAPI side embeds [**TradingAgents**](https://github.com/TauricResearch/TradingAgents) — a LangGraph multi-agent debate (analysts → bull/bear researchers → trader → risk panel → portfolio manager). Run checkpoints persist via `langgraph-checkpoint-postgres`. Algo strategies/runs/signals are also written from this side via asyncpg, so both services share the Drizzle-managed schema.
-- [**Ghostfolio MCP**](https://github.com/mhajder/ghostfolio-mcp) is a remote MCP endpoint you bring yourself (set `GHOSTFOLIO_MCP_URL` + bearer); it talks to your [**Ghostfolio**](https://github.com/ghostfolio/ghostfolio) instance and gives the agent cross-broker holdings/performance/dividends tools. Leave it unset and the agent simply doesn't see the `ghostfolio_*` tools. Only the read-only subset listed in `GHOSTFOLIO_TOOL_ALLOWLIST` (`apps/web/server/llm/mcp.ts`) is exposed to the model; the server's write tools (create/delete accounts and activities, imports, balance transfers) are never reachable from chat.
+- [**Ghostfolio MCP**](https://github.com/mhajder/ghostfolio-mcp) connects to your [**Ghostfolio**](https://github.com/ghostfolio/ghostfolio) instance through the endpoint and bearer you configure. Chat exposes one read-only tool, `ghostfolio_read`, when the server advertises at least one view in `GHOSTFOLIO_TOOL_ALLOWLIST` (`apps/web/server/llm/tool-names.ts`). The model sees each available view’s argument names, types and choices. Missing required keys and unknown keys are rejected before the request. Chat cannot reach the server’s write tools.
 
 ### Caching (Redis)
 
@@ -271,9 +382,9 @@ Ghostfolio mirrors the moomoo account, so the two sources overlap on purpose:
 | Layer | Source | Chat tools | Page |
 |---|---|---|---|
 | **Investments** — what you own on moomoo live, with day change and P&L | moomoo OpenD | `investment_portfolio`, `investment_performance`, `holdings_context` | `/portfolio` → **holdings** tab |
-| **Net worth** — every account incl. cash and non-investment assets | Ghostfolio | `portfolio_performance`, `ghostfolio_*` reads | `/portfolio` key figures and **plan** tab |
+| **Net worth** — every account incl. cash and non-investment assets | Ghostfolio | `portfolio_performance`, `ghostfolio_read` | `/portfolio` key figures and **plan** tab |
 
-`holdings_context` reports both quantities for a symbol and flags a mismatch as a reconciliation issue rather than extra shares. Opening `/portfolio` records the day's snapshot of both layers (at most one automatic snapshot per UTC day, even with the page open in two tabs at once; the performance card's **save snapshot** button adds a manual one at any time), and the equity curve refreshes when a new point lands. There is no background scheduler, so days the page is not opened have no snapshot. The net-worth snapshot is recorded only when Ghostfolio reports a total; a moomoo account total (live or paper) is never written as net worth. The investments snapshot is skipped when any live account fails to read, so one account's holdings alone never show as a fall in the curve.
+`holdings_context` reports both quantities for a symbol and flags a mismatch as a reconciliation issue rather than extra shares. The `portfolio:snapshot` task records the day's snapshot of both layers every hour it is still missing, and so does opening `/portfolio` (at most one automatic snapshot per UTC day, even with the page open in two tabs at once; the performance card's **save snapshot** button adds a manual one at any time), and the equity curve refreshes when a new point lands. A day has no snapshot only when the server was down or the accounts could not be read all day. The net-worth snapshot is recorded only when Ghostfolio reports a total; a moomoo account total (live or paper) is never written as net worth. The investments snapshot is skipped when any live account fails to read, so one account's holdings alone never show as a fall in the curve.
 
 ### Portfolio page
 
@@ -345,16 +456,24 @@ Time in force is `DAY` or `GTC` (good till cancelled); paper accounts take `DAY`
 
 - **approve** opens a dialog that spells out the order, the same way as the ticket's live dialog; a live proposal's button reads **approve live** and the dialog says LIVE. Confirming places the order with the remark `q:<proposal id>`, so it can be traced from the Active tab.
 - **edit** opens the ticket on the proposal. Quantity, type, prices, time in force and session can change; account, symbol and side stay as proposed.
-- **reject** removes it from the queue.
+- **reject** removes it from the queue at once. **reject with a reason** first asks why, in up to 300 characters; the reason is shown with the order under **last 7 days** and on the brief that proposed it.
 
 Below the waiting proposals, **last 7 days** lists what happened to recent ones: submitted, rejected, expired or failed.
 
-Proposals come from four places:
+Proposals come from five places:
 
 - **The order ticket** (**add to queue**).
 - **The chat.** Ask the assistant to queue an order ("queue a limit buy of 10 NVDA at 120 for tonight"). It uses `trade_propose_order`, which places nothing and needs no confirmation phrase. The assistant is told to propose rather than place anything meant to run overnight.
 - **Research debates**, when **Settings → trading → Queue an order after a debate** is on. After a debate rates a stock buy or strong buy, a limit buy at the last price is queued for the amount you set (shares = amount ÷ last price, rounded down; nothing is queued if that is under one share). Sell queues the whole position and reduce queues half of it, both as limit sells at the last price; with no position nothing is queued. Hold queues nothing. All are `DAY`, regular hours, on the account you choose there (by default, the paper account for the stock's market). The proposal's reason quotes the rating and the confidence.
 - **Algo strategies** with **Require approval** on (the switch on the strategy page, off by default). Each signal queues a paper market order (`DAY`, regular hours) instead of being placed; approving it sends it to the paper account for the stock's market, and the signal shows **queued for approval** with a link to the queue. While a same-side proposal from the strategy is waiting, later signals do not queue another. The kill switch and the daily order cap still apply first. Orders placed from the queue are not counted toward the strategy's pyramid limit or its daily order cap.
+- **Briefs**, when **Settings → briefs → Queue orders for approval** is on. All are limit orders at the last price, in whole board lots, on the account chosen under Settings → **trading** (by default, the paper account for the stock's market). Locked holdings are skipped.
+  - The approval card shows the reason from the most recent finished brief that made the same call on that stock. If another brief repeats the call while the order is waiting, only the reason changes. Your edits, the account and the expiry stay as they were. Once submission starts or the order is decided or expired, a repeat leaves it alone.
+  - A trim queues a third of the shares that account holds and a sell queues all of them, up to what moomoo says can be sold.
+  - A buy or add is queued only when the latest research debate on that stock finished in the last 7 days, rates it buy or strong buy, and has no owner verdict other than add. Without one, at most one debate a day is started, for the call with the highest confidence that could otherwise be queued.
+  - The size of a buy or add comes from **invest / month** in your portfolio plan. If that amount is unset or zero, or the plan allocates nothing to the stock, the brief queues no purchase.
+  - A buy is capped by moomoo's cash buying limit (the account's cash in that currency when moomoo gives none), less what buy orders and proposals waiting in the same market already reserve. If one of those has no price, nothing is queued.
+  - A call is skipped while any order or proposal for the same stock is waiting, whichever side it is on.
+  - The quote must be at most 20 minutes old during trading. Outside trading hours it must be from near the latest close, or near the end of the morning session during a lunch break. Calls waiting for a price or a debate are tried again every 5 minutes, for up to a day after the call.
 
 **The overnight flow.** The US session runs while it is night in Malaysia. Orders get proposed during the day, you approve them in the evening, and they go to moomoo at once with their time in force and session. moomoo MY holds US orders placed while the market is closed and releases them at the open; `GTC` and conditional orders (stop, trailing, if-touched) also wait on moomoo's servers. Nothing in this app has to stay running overnight.
 
@@ -362,7 +481,7 @@ Proposals come from four places:
 
 #### What the assistant can do (`/tools`)
 
-Type `/tools` in chat to see every tool the assistant can use, grouped by purpose. It answers instantly and makes no model call, so it costs nothing and works before a model is chosen. Open a group and click an example to put it in the composer, or click a slash command to start it. You never have to name a tool: ask in your own words.
+Type `/tools` to see the tools and shortcuts available to the selected agent, grouped by purpose. The guide costs nothing and makes no model call. Before an agent is configured it shows the app’s capabilities. Click an example to put it in the composer, choose a shortcut, or just ask in your own words.
 
 | Group | Use it when you want… |
 |---|---|
@@ -370,16 +489,16 @@ Type `/tools` in chat to see every tool the assistant can use, grouped by purpos
 | **Broker account** | raw moomoo data: which accounts you have, buying power, positions in one account (including paper), and orders versus actual fills. |
 | **Trading** | to place, change or cancel an order, or to queue one for you to approve on the Orders page. Paper by default; placing a live order needs the exact confirmation phrase the assistant gives you, queueing one does not. |
 | **Market data** | a price now, a chart, or the order book for one symbol. |
-| **Research** | to dig into one company: what its last earnings really said (`earnings_release`, `earnings_surprise`, `earnings_call_transcript`, `estimate_revisions`), DCF valuation, cheapest names on your watchlist, technicals, a full research memo, a sharp first-principles question, or whether your thesis still holds. |
-| **Agent research runs** | a rated verdict from the multi-agent pipeline. Watch it here ("run the agents on NVDA") or start it in the background and get notified ("research AMD in the background"). Ask "is it done?" or "what did the agents conclude?" afterwards. The assistant also runs one on its own before it recommends a buy. |
+| **Research** | to dig into one company: what its last earnings really said (`earnings_release`, `earnings_surprise`, `earnings_call_transcript`, `estimate_revisions`), DCF valuation, cheapest names on your watchlist, technicals, a full research memo or a sharp first-principles question. |
+| **Agent research runs** | a rated verdict from the multi-agent pipeline. Watch it here ("run the agents on NVDA") or start it in the background and get notified ("research AMD in the background"). Ask "is it done?", "what did the agents conclude?" or "how has my thesis changed?" afterwards. The assistant also runs one on its own before it recommends a buy. |
 | **News & web** | why a stock moved (ticker plus macro and peer news), news on a theme or sector, or a general web search. |
 | **Watchlist** | to see, add or remove watchlist symbols. |
 | **Alerts & reminders** | a price alert (above, below, or a big daily move) or a timed reminder, delivered by email and push. |
 | **Algo trading** | to list or backtest your strategies, see recent signals, or flip the kill switch. |
-| **Ghostfolio tracker** | net-worth views across every account Ghostfolio tracks: allocation, dividends, contributions, benchmarks. Shown only when Ghostfolio is connected. |
+| **Ghostfolio tracker** | net-worth views across every account Ghostfolio tracks: allocation, dividends, contributions, benchmarks. Available views depend on the connected server. |
 | **Utilities** | a currency conversion, or what the AI has cost you. |
 
-Slash commands run a specific tool directly: `/investment-research <symbol>`, `/investment-team <symbol>`, `/deep-company-series <symbol>`, `/management-deep-dive <person> <symbol>`, `/news-pulse <symbol>`, `/thesis-tracker <symbol>`, `/dyp-ask <question>`, `/technical-analysis <symbol>` (alias `/ta`).
+Optional shortcuts include `/investment-research <symbol>`, `/investment-team <symbol>`, `/deep-company-series <symbol>`, `/management-deep-dive <person> <symbol>`, `/news-pulse <symbol>`, `/thesis-tracker <symbol>`, `/dyp-ask <question>`, `/technical-analysis <symbol>` (alias `/ta`). `/thesis-tracker` shows up to 20 past attempts, confidence trend and staleness after 21 days. This history cannot satisfy the seven-day verdict rule. `/dyp-ask` uses the lightweight question preset and works without a ticker.
 
 The guide's text lives in `apps/web/server/llm/tool-catalog.ts`. `tests/unit/tool-catalog.test.ts` and the typecheck fail when a tool has no catalog entry, so a new tool cannot ship without its "use it when" line.
 
@@ -392,7 +511,7 @@ Before the assistant tells you to buy or add to a specific stock, or sizes a new
 - **Cost and time.** A debate takes minutes, not seconds, and costs many times a normal reply. Before it starts one, the assistant says so in one line, so you know why the reply is waiting. The assistant forms its view with the fast tools first and debates only when that view is buy or add. A screen never starts one debate per row: it shortlists, then debates only its top pick, one debate per turn. Other survivors are listed as "candidates, not debated". If the verdict rejects the buy, it says so and offers to debate the next candidate.
 - **What you see.** The debate card runs in the reply and lists each step as it starts. When the run ends, the card shows the rating, the rating the agents reached first if the valuation capped it ("capped from buy") with the cap's reason, the bull case and the bear case, the Risk Judge's rationale, and a link to the run page. The percentage beside the rating is the confidence judge's probability that the call holds over the next 7 trading days (a buy beats SPY by more than 0.5 percentage points, a hold stays within 1 point of SPY, a reduce or sell trails by more than 0.5). It is not conviction in the long-term thesis. A run whose judge returned no number shows "no confidence score". When the run ruled on your own position, the card also shows that verdict as "For your position" with Add, Hold, Trim or Do not add. A long rationale is shortened to its key points on the card; the run page has the full text. The recommendation states the rating and its one-line reason, a cap and why when there was one, the bull and the bear case in a line each, the percentage named as a 7-trading-day probability, and a link to the run. If the verdict is hold, reduce or sell where the assistant leaned buy, the reply says so at the top and follows the verdict, or names what the debate missed and labels the call as against the debate.
 - **When the debate fails.** The reply says so, and either gives no recommendation or labels it "not debate-backed".
-- **What the assistant reads.** `agents_debate` and `research_get` return the same verdict for a run, built from what the run stored: the rating; the owner verdict (add, hold, trim or do not add for your own position) when the run was given your context; the pre-cap rating and the veto reason when the valuation capped it; the confidence, what it measures, and why it is missing when it is; the valuation; the bull case, the bear case and the risk analyst who dissented from the rating, each cut to the sentences that carry the most figures; the rationale cut the same way to about 1,500 characters. Each excerpt is the speaker's own argument, word for word. A sentence that restates an opponent ("The bull says…", a quoted claim) is left out, and a sentence that opens on "But", "So", "That" or the like is kept only with the sentence it answers. A speech written as plain paragraphs, with no headings or bullets, is cut to one unbroken passage instead of separate sentences. The verdict also carries the run's status and age in days; and the run page's address. Runs stored before the debates were recorded have no bull case, bear case or dissent. For those the verdict says so and gives the research manager's summary of both sides. `research_get` by symbol returns the latest completed run. A newer attempt that failed or is still running is reported beside it and does not replace it. The symbol matches with or without its market prefix (`AMZN` finds a run stored as `US.AMZN`).
+- **What the assistant reads.** `agents_debate` and the default verdict view of `research_get` return the same verdict for a run, built from what the run stored: the rating; the owner verdict (add, hold, trim or do not add for your own position) when the run was given your context; the pre-cap rating and the veto reason when the valuation capped it; the confidence, what it measures, and why it is missing when it is; the valuation; the bull case, the bear case and the risk analyst who dissented from the rating, each cut to the sentences that carry the most figures; the rationale cut the same way to about 1,500 characters. Each excerpt is the speaker's own argument, word for word. A sentence that restates an opponent ("The bull says…", a quoted claim) is left out, and a sentence that opens on "But", "So", "That" or the like is kept only with the sentence it answers. A speech written as plain paragraphs, with no headings or bullets, is cut to one unbroken passage instead of separate sentences. The verdict also carries the run's status and age in days; and the run page's address. Runs stored before the debates were recorded have no bull case, bear case or dissent. For those the verdict says so and gives the research manager's summary of both sides. `research_get(view="verdict")` by symbol returns the latest completed run. A newer attempt that failed or is still running is reported beside it and does not replace it. The symbol matches with or without its market prefix (`AMZN` finds a run stored as `US.AMZN`).
 
   The verdict's `valuation` has one of four states:
 
@@ -409,20 +528,21 @@ These rules are instructions to the model in the chat system prompt and the tool
 
 #### Reply style
 
-Replies lead with the answer and skip the preamble, the restated question, the list of tools used, repeated caveats and generic disclaimers. Numbers keep their units and currencies, and caveats that matter (currency basis, partial coverage, screen gaps, a failed debate) stay, stated once. Three or more comparable items come back as a table. Memos you ask for (`/investment-research`, `/dyp-ask`) keep their sections.
+Replies lead with the answer and skip the preamble, the restated question, the list of tools used, repeated caveats and generic disclaimers. Numbers keep their units and currencies, and caveats that matter (currency basis, partial coverage, screen gaps, a failed debate) stay, stated once. Three or more comparable items come back as a table. Research memos (`/investment-research`) and first-principles answers (`/dyp-ask`) keep their sections.
 
 #### Developer reference
 
-Tools are defined in `apps/web/server/llm/tools.ts`. The routing rules are the chat system prompt, whose default is `CHAT_SYSTEM_DEFAULT` in `apps/web/server/lib/prompts/defaults.ts`; `apps/web/server/llm/chat-context.ts` appends the runtime block to it. A unit test (`tests/unit/chat-prompt-tool-names.test.ts`) fails when the prompt or a slash command names a tool that no longer exists.
+The assistant chooses automatically from up to 51 tools using their descriptions. The 50 native tools live in `apps/web/server/llm/tools.ts`. The default chat system prompt is `CHAT_SYSTEM_DEFAULT` in `apps/web/server/lib/prompts/defaults.ts`; `apps/web/server/llm/chat-context.ts` appends the runtime block to it. A unit test (`tests/unit/chat-prompt-tool-names.test.ts`) fails when the prompt or a slash command names a tool that no longer exists.
 
 | Group | Tools |
 |---|---|
 | market | `market_kline`, `market_snapshot`, `market_order_book` |
 | watchlist | `watchlist_list`, `watchlist_add`, `watchlist_remove` |
-| news / web | `news_pulse` (stock news + the macro/sector context behind a move), `search_news` (topics that are not one ticker), `search_web` |
+| news / web | `news_pulse` (stock news + the macro/sector context behind a move), `search_web` (general search by default, `search_web(kind="news")` for topical news) |
 | broker (moomoo) | `trade_accounts`, `trade_account_overview`, `trade_portfolio`, `trade_orders`, `trade_fills` (today by default, pass `start`/`end` for history), `trade_place_order`, `trade_propose_order` (queues an order for approval; places nothing), `trade_modify_order`, `trade_cancel_order` |
 | portfolio | `investment_portfolio`, `investment_performance`, `holdings_context`, `portfolio_performance`, `portfolio_mpt_analysis`, `convert_fx`, `planning_get` (the plan tab), `planning_update` (changes the plan), `portfolio_rebalance_plan` (trades to reach the target; places nothing) |
-| research | `agents_debate`, `research_start`, `research_get` (also reports a running run's status), `investment_research`, `thesis_tracker`, `dyp_ask`, `value_stock`, `value_screen`, `technical_analysis`, `earnings_release` (latest SEC 8-K press release), `earnings_surprise` (actual vs consensus), `earnings_call_transcript` (prepared remarks + analyst Q&A), `estimate_revisions` (how consensus moved; revenue consensus per print) |
+| research | `agents_debate`, `research_start`, `research_get` (verdict and status by default, `view="history"` for thesis history), `investment_research` (memo presets or `preset="question"`), `value_stock`, `value_screen`, `technical_analysis`, `earnings_release` (latest SEC 8-K press release), `earnings_surprise` (actual vs consensus), `earnings_call_transcript` (prepared remarks + analyst Q&A), `estimate_revisions` (how consensus moved; revenue consensus per print) |
+| Ghostfolio | `ghostfolio_read` takes a `view` from the advertised read-only set and optional `args` for that view. |
 | algo (paper only) | `algo_list`, `algo_backtest`, `algo_recent_signals`, `algo_state`, `algo_kill`, `algo_unkill` |
 | alerts / reminders / usage | `alert_create`, `alert_list`, `alert_cancel`, `reminder_create`, `reminder_list`, `reminder_cancel`, `usage_summary` (also Alpha Vantage requests left today) |
 
@@ -444,7 +564,7 @@ Tools are defined in `apps/web/server/llm/tools.ts`. The routing rules are the c
 Chat replies and research runs are generated on the server, apart from the page that asked for them. Closing the tab, reloading, or losing the network does not cut them short.
 
 - **Chat.** Reopening a chat while its reply is still generating replays the reply so far and follows it to the end. After a dropped connection the page waits until it is back online, then reattaches once. If that fails too, a card under the thread shows the error with **retry**. An error the server answers with (no agent set up, a server error) is not a dropped connection: the card shows it with its HTTP status. A chat takes one reply at a time. Sending is blocked while a reply is generating, and a send from a second tab puts the text back in the box and follows the running reply. **Stop** ends the generation on the server and keeps the partial reply, marked stopped. Stop cannot recall a request already sent: a tool call that changes something (an order, an alert, a reminder, the watchlist, the kill switch) stopped mid-call says it may still have gone through, so check before retrying. It also works while the chat is still waiting for the first token; on a new chat the page then opens the thread the question was saved to. Stopping from one tab updates every other tab following the reply, and opening another chat stops following the old one. A reply that ended with an error or was stopped, a reply that finished without an answer (an empty completion, the model's output limit, a content filter, or the step limit reached on a tool call), or a question left without a reply (the web container restarted mid-reply) shows the same card, saying which, with **retry**. An error from the provider before the first token is saved with the thread, so a reload shows it too. Retrying does not save the question twice, and the retried reply replaces the failed one, so a reload shows the question once with the new reply. Deleting a chat stops its reply. Hovering a message shows **copy** (the reply's text, without reasoning or tool output), and the newest reply also has **retry**. **Edit** on one of your questions puts it back in the box; sending replaces that question and every reply after it, and a reload shows the edited thread. **Cancel** above the box keeps the thread as it was. A finished tool call folds into one line ("Fetched quote"); a failed one keeps its card and says why. The thread follows a streaming reply unless you scroll up. A new chat is named by the small-tasks agent from its first question (a few words, such as "AMZN Q3 cloud margins"), shown in History once the reply finishes and used as the push title; if that agent does not answer, the question itself stays as the title. The naming prompt is editable in Settings → Prompts (**Chat titles**). To keep long chats cheap, each message sends the model the full text of the thread but tool results only from the previous reply; for older data it calls the tool again.
-- **Ghostfolio.** The chat waits at most 3 s for the Ghostfolio MCP server. If the server is down, the reply goes ahead without the `ghostfolio_*` tools, and the connection is retried after 60 s.
+- **Ghostfolio.** The chat waits at most 3 s for the Ghostfolio MCP server. If the server is down, the reply goes ahead without `ghostfolio_read`, and the connection is retried after 60 s.
 - **Research.** Leaving or reloading `/research/<symbol>` does not stop a run. Reopening the page replays its events and follows the rest, and a run started from chat or another tab shows up the same way. While a run is running, the header shows the time elapsed and the step that last reported, with its own tool call. Once the run has ended, the header shows how long the run took ("9 min 46 s") and no activity line. A run that recorded no end time shows no duration. A symbol has at most one running run. Starting another, from the page or from chat, follows the one already running instead. A dropped stream reconnects on its own, and so does a stream that goes silent for 45 s (the server pings every 15 s). After repeated failures the page shows **connection lost** with **reconnect**, separate from the run's own status. The api sends heartbeats during long silent steps, and a run whose upstream goes quiet for 90 s ends as failed rather than hanging. A run whose start cannot reach the api ends as failed. If the web or api restarts mid-run, the run ends as failed. **Cancel** stops a running run; a run that finished first keeps its result. If the cancel request fails, the error shows next to the button. **Resume** continues a failed or cancelled run from its last checkpoint with the same options, and its events continue the same timeline. The button is disabled while the resume request is pending, and a completed run cannot be resumed.
 
 ### Research pipeline
@@ -678,6 +798,9 @@ cd apps/api && uv run pytest
 
 # web: vitest unit + typecheck
 cd apps/web && pnpm exec vitest run && pnpm exec nuxi typecheck
+
+# web: the brief tables against a real, throwaway Postgres (skipped without the variable)
+cd apps/web && BRIEFS_PG_URL=postgres://<user>:<password>@127.0.0.1:<port>/<db> pnpm exec vitest run tests/unit/briefs-store.pg.test.ts
 
 # web: playwright e2e (requires the docker stack running + an agent set up in Settings)
 cd apps/web && pnpm exec playwright test

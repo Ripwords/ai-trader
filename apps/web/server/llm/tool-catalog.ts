@@ -193,10 +193,10 @@ export const TOOL_CATALOG: Record<NativeToolName, ToolCatalogEntry> = {
   // --- Research ----------------------------------------------------------
   investment_research: {
     category: 'Research',
-    what: 'A research memo built from valuation, fundamentals, technicals, news, insiders and your holdings.',
-    useWhen: 'You want a full write-up on a company. Fast: it reuses data and starts no agents run.',
+    what: 'A company memo or a first-principles answer to a pointed investment question.',
+    useWhen: 'You want a write-up or an answer using existing data, without starting a debate.',
     example: 'Give me a deep dive on NVDA',
-    slash: ['investment-research', 'investment-team', 'deep-company-series', 'management-deep-dive'],
+    slash: ['investment-research', 'investment-team', 'deep-company-series', 'management-deep-dive', 'dyp-ask'],
   },
   value_stock: {
     category: 'Research',
@@ -241,20 +241,6 @@ export const TOOL_CATALOG: Record<NativeToolName, ToolCatalogEntry> = {
     example: 'Is TSLA overbought?',
     slash: ['technical-analysis', 'ta'],
   },
-  dyp_ask: {
-    category: 'Research',
-    what: 'A first-principles answer to one pointed investment question, grounded in the app\'s data.',
-    useWhen: 'You have a sharp question, not a request for a report.',
-    example: 'Where is PDD\'s moat really?',
-    slash: ['dyp-ask'],
-  },
-  thesis_tracker: {
-    category: 'Research',
-    what: 'Your research history on a symbol: latest verdict, confidence trend and whether it is stale.',
-    useWhen: 'You want to know if your view on a stock still holds or needs a fresh run.',
-    example: 'How is my thesis on NVDA holding up?',
-    slash: ['thesis-tracker'],
-  },
 
   // --- Agent research runs -----------------------------------------------
   agents_debate: {
@@ -271,9 +257,10 @@ export const TOOL_CATALOG: Record<NativeToolName, ToolCatalogEntry> = {
   },
   research_get: {
     category: 'Agent research runs',
-    what: 'The verdict of an agents run, or its progress while it is still running.',
-    useWhen: 'You ask whether a run is done, or what the agents concluded on a symbol.',
+    what: 'A stored verdict, progress on a run or thesis history with confidence trend and staleness.',
+    useWhen: 'You ask whether a run is done, what the agents concluded or how their view has changed.',
     example: 'What did the agents conclude on AMD?',
+    slash: ['thesis-tracker'],
   },
 
   // --- News & web --------------------------------------------------------
@@ -284,16 +271,10 @@ export const TOOL_CATALOG: Record<NativeToolName, ToolCatalogEntry> = {
     example: 'Why did NVDA drop today?',
     slash: ['news-pulse'],
   },
-  search_news: {
-    category: 'News & web',
-    what: 'Recent news on a topic that is not one stock: a sector, a theme, an event.',
-    useWhen: 'You ask about a sector, the macro picture or an event.',
-    example: 'Latest news on semiconductor export rules',
-  },
   search_web: {
     category: 'News & web',
-    what: 'General web search for facts, definitions and background.',
-    useWhen: 'You need information that is not market data or news.',
+    what: 'Web search for facts and background, or recent news on a topic.',
+    useWhen: 'You need a definition, sector news or context for an event.',
     example: 'What is a reverse DCF?',
   },
 
@@ -408,77 +389,12 @@ export const TOOL_CATALOG: Record<NativeToolName, ToolCatalogEntry> = {
   },
 }
 
-/**
- * The Ghostfolio MCP tools the chat may call (GHOSTFOLIO_TOOL_ALLOWLIST in
- * mcp.ts), under the names the chat sees them by. Present only when
- * Ghostfolio is connected.
- */
 export const GHOSTFOLIO_CATALOG: Record<string, ToolCatalogEntry> = {
-  ghostfolio_get_accounts: {
+  ghostfolio_read: {
     category: 'Ghostfolio tracker',
-    what: 'The accounts Ghostfolio tracks (brokers, banks, cash) with their balances.',
-    useWhen: 'You ask what accounts your net worth is made of.',
-    example: 'Which accounts does Ghostfolio track?',
-  },
-  ghostfolio_get_account_balances: {
-    category: 'Ghostfolio tracker',
-    what: 'The balance history of a Ghostfolio account.',
-    useWhen: 'You ask how one tracked account\'s balance has changed.',
-    example: 'How has my bank account balance changed?',
-  },
-  ghostfolio_get_portfolio_details: {
-    category: 'Ghostfolio tracker',
-    what: 'Your tracked portfolio broken down by holding, asset class and account.',
-    useWhen: 'You ask how your whole net worth is allocated.',
-    example: 'How is my net worth allocated by asset class?',
-  },
-  ghostfolio_get_portfolio_holdings: {
-    category: 'Ghostfolio tracker',
-    what: 'Every holding Ghostfolio tracks, across all accounts.',
-    useWhen: 'You want holdings outside moomoo too.',
-    example: 'List all my holdings in Ghostfolio',
-  },
-  ghostfolio_get_portfolio_performance: {
-    category: 'Ghostfolio tracker',
-    what: 'Ghostfolio\'s own performance figures for your tracked portfolio over a range.',
-    useWhen: 'You want Ghostfolio\'s return figures rather than the app\'s snapshots.',
-    example: 'What is my Ghostfolio performance year to date?',
-  },
-  ghostfolio_get_position: {
-    category: 'Ghostfolio tracker',
-    what: 'One holding as Ghostfolio records it: quantity, cost and value.',
-    useWhen: 'You want to cross-check a position against the tracker.',
-    example: 'What does Ghostfolio have for my NVDA position?',
-  },
-  ghostfolio_get_orders: {
-    category: 'Ghostfolio tracker',
-    what: 'The transactions recorded in Ghostfolio.',
-    useWhen: 'You ask what activity the tracker has on file.',
-    example: 'Show my Ghostfolio transactions this year',
-  },
-  ghostfolio_get_dividends: {
-    category: 'Ghostfolio tracker',
-    what: 'Dividends Ghostfolio has recorded.',
-    useWhen: 'You ask how much dividend income you have had.',
-    example: 'How much did I earn in dividends this year?',
-  },
-  ghostfolio_get_investments: {
-    category: 'Ghostfolio tracker',
-    what: 'How much you have put in over time.',
-    useWhen: 'You ask how much you have invested, month by month or year by year.',
-    example: 'How much did I invest each month this year?',
-  },
-  ghostfolio_get_benchmarks: {
-    category: 'Ghostfolio tracker',
-    what: 'The benchmarks Ghostfolio can compare you against.',
-    useWhen: 'You want to know which indices you can compare with.',
-    example: 'Which benchmarks can I compare against?',
-  },
-  ghostfolio_get_benchmark_performance: {
-    category: 'Ghostfolio tracker',
-    what: 'A benchmark\'s performance over a range.',
-    useWhen: 'You want to compare your returns with an index.',
-    example: 'How did the S&P 500 do this year?',
+    what: 'Read a view of the accounts and assets you track in Ghostfolio.',
+    useWhen: 'You want figures from your tracker. The available views depend on your Ghostfolio server.',
+    example: 'What can you show me from Ghostfolio?',
   },
 }
 
@@ -502,13 +418,14 @@ function usageOf(cmd: { name: string; args: SlashArg[] }): string {
 
 function ghostfolioNote(status: GhostfolioStatus): string[] {
   if (status === 'ok') return []
-  if (status === 'failing') return ['Ghostfolio is configured but not responding, so its tracker tools are unavailable right now.']
-  return ['Ghostfolio tracker tools appear here once Ghostfolio is configured.']
+  if (status === 'failing') return ['Ghostfolio is configured but not responding, so its tracker is unavailable right now.']
+  return ['Configure Ghostfolio to enable tracker views.']
 }
 
-export function buildToolGuide(opts: { ghostfolio: GhostfolioStatus }): ToolGuide {
+export function buildToolGuide(opts: { ghostfolio: GhostfolioStatus; available?: ReadonlySet<string> }): ToolGuide {
   const entries = Object.entries(TOOL_CATALOG)
     .concat(opts.ghostfolio === 'ok' ? Object.entries(GHOSTFOLIO_CATALOG) : [])
+    .filter(([name]) => !opts.available || opts.available.has(name))
 
   const categories: ToolGuideCategory[] = TOOL_CATEGORIES
     .map(category => ({
@@ -520,7 +437,7 @@ export function buildToolGuide(opts: { ghostfolio: GhostfolioStatus }): ToolGuid
     }))
     .filter(c => c.tools.length > 0)
 
-  const commands: ToolGuideCommand[] = [TOOLS_GUIDE_COMMAND, ...SLASH_COMMANDS]
+  const commands: ToolGuideCommand[] = [TOOLS_GUIDE_COMMAND, ...SLASH_COMMANDS.filter(c => !opts.available || opts.available.has(c.tool))]
     .map(c => ({ name: c.name, usage: usageOf(c), description: c.description }))
 
   return { categories, commands, notes: ghostfolioNote(opts.ghostfolio) }

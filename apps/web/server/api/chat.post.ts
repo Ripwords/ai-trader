@@ -13,10 +13,11 @@ import { getApiClient } from '../llm/http'
 import { getGhostfolioStatus, getGhostfolioTools, type GhostfolioStatus } from '../llm/mcp'
 import { buildSystemPrompt } from '../llm/chat-context'
 import { loadChatPromptInputs, type ChatPromptInputs } from '../lib/prompts/chat-runtime'
+import { getAgent, getJobAssignments } from '../lib/agents'
 import { resolveAgent, supportsForcedToolChoice } from '../llm/model'
 import { toolsFor } from '../llm/tool-access'
 import { makeTools } from '../llm/tools'
-import { buildToolGuide, isToolsGuideCommand, TOOLS_GUIDE_INTRO } from '../llm/tool-catalog'
+import { TOOL_CATALOG, buildToolGuide, isToolsGuideCommand, TOOLS_GUIDE_INTRO } from '../llm/tool-catalog'
 import { TOOL_GUIDE_PART_TYPE } from '../../types/tool-guide'
 import { settleStoppedParts, stopOnAbort } from '../llm/chat-stop'
 import { resolveMaxSteps } from '../llm/chat-steps'
@@ -63,9 +64,10 @@ export default defineEventHandler(async (event) => {
   const pickedAgent = typeof body.agentId === 'string' && UUID.test(body.agentId) ? body.agentId : null
   // /tools is answered from the tool catalog, with no model: it works even
   // when no provider is configured, and costs nothing.
+  const agentId = pickedAgent ?? existing?.agentId ?? null
   const resolved = isToolsGuideCommand(newestUserText)
     ? null
-    : await resolveAgent('chat', { agentId: pickedAgent ?? existing?.agentId ?? null })
+    : await resolveAgent('chat', { agentId })
   if (!threadId) {
     const title = titleFromText(newestUserText || 'New chat')
     threadId = await createThread(ownerId, title)
@@ -129,24 +131,30 @@ export default defineEventHandler(async (event) => {
           return abortSignal.aborted
         }
         if (stoppedEarly()) return
+        const discovery = within(
+          Promise.all([getGhostfolioTools(), getGhostfolioStatus()]),
+          MCP_PREP_MS,
+          [{}, 'failing'] as [Awaited<ReturnType<typeof getGhostfolioTools>>, GhostfolioStatus],
+        )
         if (!resolved) {
-          const ghostfolio = await within(getGhostfolioStatus(), MCP_PREP_MS, 'failing' as GhostfolioStatus)
+          const [[ghostfolioTools, ghostfolio], agent] = await Promise.all([discovery, guideAgent(agentId)])
+          const available = new Set(agent
+            ? Object.keys(toolsFor(agent.toolAccess, { ...makeTools(getApiClient()), ...ghostfolioTools }))
+            : [...Object.keys(TOOL_CATALOG), ...Object.keys(ghostfolioTools)])
+          const intro = !agent
+            ? 'These are the app’s capabilities. Choose an agent to see which tools it can use.'
+            : available.size ? TOOLS_GUIDE_INTRO : 'This agent has no tool access. You can still use /tools to check access.'
           writer.write({ type: 'start' })
           writer.write({ type: 'text-start', id: 'tool-guide-intro' })
-          writer.write({ type: 'text-delta', id: 'tool-guide-intro', delta: TOOLS_GUIDE_INTRO })
+          writer.write({ type: 'text-delta', id: 'tool-guide-intro', delta: intro })
           writer.write({ type: 'text-end', id: 'tool-guide-intro' })
-          writer.write({ type: TOOL_GUIDE_PART_TYPE, data: buildToolGuide({ ghostfolio }) })
-          // A finish reason, so the client does not take the reply as cut short.
+          writer.write({ type: TOOL_GUIDE_PART_TYPE, data: buildToolGuide({ ghostfolio, available }) })
           writer.write({ type: 'finish', finishReason: 'stop' })
           return
         }
         const client = getApiClient()
         const [[ghostfolioTools, ghostfolioStatus], recallContext, promptParts, memories] = await Promise.all([
-          within(
-            Promise.all([getGhostfolioTools(), getGhostfolioStatus()]),
-            MCP_PREP_MS,
-            [{}, 'failing'] as [Awaited<ReturnType<typeof getGhostfolioTools>>, GhostfolioStatus],
-          ),
+          discovery,
           buildRecall(ownerId, newestUserText),
           // Missing parts fall back to the default text, without the current time.
           within<Partial<ChatPromptInputs>>(loadChatPromptInputs(), PROMPT_PREP_MS, {}),
@@ -163,6 +171,14 @@ export default defineEventHandler(async (event) => {
 
         const { slashDispatch, stepToolChoice } = await import('../llm/research/dispatch')
         const dispatch = slashDispatch(newestUserText)
+        if (dispatch && !Object.hasOwn(tools, dispatch.toolName)) {
+          writer.write({ type: 'start' })
+          writer.write({ type: 'text-start', id: 'unavailable' })
+          writer.write({ type: 'text-delta', id: 'unavailable', delta: 'The selected agent lacks access to the tool for this command. Choose another agent or check its tool permissions in Settings.' })
+          writer.write({ type: 'text-end', id: 'unavailable' })
+          writer.write({ type: 'finish', finishReason: 'stop' })
+          return
+        }
         const basePrompt = buildSystemPrompt(ghostfolioStatus, recallContext, { ...promptParts, memories })
         const systemPrompt = dispatch ? `${basePrompt}\n\n${dispatch.directive}` : basePrompt
 
@@ -313,6 +329,13 @@ function loadMemories(ownerId: string): Promise<string[]> {
       return []
     })
   return within(read, MEMORY_MS, [])
+}
+
+async function guideAgent(id: string | null) {
+  const selected = id ? await getAgent(id) : null
+  if (selected) return selected
+  const jobs = await getJobAssignments()
+  return jobs ? getAgent(jobs.chat) : null
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

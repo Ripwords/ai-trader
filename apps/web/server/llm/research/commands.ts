@@ -1,5 +1,5 @@
 export interface SlashArg { name: string; kind: 'symbol' | 'person' | 'text'; required: boolean }
-export interface SlashCommand { name: string; tool: string; description: string; args: SlashArg[]; preset?: string }
+export interface SlashCommand { name: string; tool: string; description: string; args: SlashArg[]; preset?: string; view?: 'history' }
 
 export const SLASH_COMMANDS: SlashCommand[] = [
   { name: 'investment-research', tool: 'investment_research', preset: 'research',
@@ -17,10 +17,10 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: 'news-pulse', tool: 'news_pulse',
     description: 'Grouped news digest (ticker + macro + sector/peer) for a symbol.',
     args: [{ name: 'symbol', kind: 'symbol', required: true }] },
-  { name: 'thesis-tracker', tool: 'thesis_tracker',
-    description: 'Read-only research history: latest verdict, confidence trend, staleness.',
+  { name: 'thesis-tracker', tool: 'research_get', view: 'history',
+    description: 'Read-only research history: latest attempt, confidence trend, staleness.',
     args: [{ name: 'symbol', kind: 'symbol', required: true }] },
-  { name: 'dyp-ask', tool: 'dyp_ask',
+  { name: 'dyp-ask', tool: 'investment_research', preset: 'question',
     description: 'First-principles reasoning answer to a pointed investment question.',
     args: [{ name: 'question', kind: 'text', required: true }] },
   { name: 'technical-analysis', tool: 'technical_analysis',

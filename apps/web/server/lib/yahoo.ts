@@ -30,6 +30,12 @@ export interface FinancialMetrics {
   financial_currency: string | null
   /** Yahoo `assetProfile.industry`, e.g. "Banks - Diversified". */
   industry: string | null
+  /** On the estimate for the next fiscal year. */
+  forward_pe: number | null
+  fifty_two_week_low: number | null
+  fifty_two_week_high: number | null
+  /** Yahoo's kind of security: EQUITY, ETF, MUTUALFUND. Null when Yahoo did not answer. */
+  quote_type: string | null
 }
 
 export interface HistoricalPeriod {
@@ -129,6 +135,7 @@ const EMPTY_METRICS = (symbol: string): FinancialMetrics => ({
   debt_to_equity: null, current_ratio: null,
   free_cash_flow: null, beta: null, shares_outstanding: null,
   currency: null, financial_currency: null, industry: null,
+  forward_pe: null, fifty_two_week_low: null, fifty_two_week_high: null, quote_type: null,
 })
 
 export function toYahooSymbol(s: string): string {
@@ -137,7 +144,7 @@ export function toYahooSymbol(s: string): string {
   if (!m) return s
   const mkt = m[1] ?? ''
   const code = m[2] ?? ''
-  if (mkt === 'US') return code
+  if (mkt === 'US') return code.replaceAll('.', '-')
   if (mkt === 'HK') return `${code.replace(/^0+/, '').padStart(4, '0')}.HK`
   if (mkt === 'SH') return `${code}.SS`
   if (mkt === 'SZ') return `${code}.SZ`
@@ -147,6 +154,10 @@ export function toYahooSymbol(s: string): string {
 
 // moomoo market prefix → Yahoo exchange suffix, for markets whose codes carry over as-is.
 const YAHOO_SUFFIX: Record<string, string> = { MY: 'KL', SG: 'SI', JP: 'T', AU: 'AX', CA: 'TO' }
+
+function sameSymbol(actual: unknown, expected: string): boolean {
+  return typeof actual === 'string' && actual.toUpperCase() === expected.toUpperCase()
+}
 
 function f(obj: unknown, key: string): number | null {
   if (!obj || typeof obj !== 'object') return null
@@ -242,6 +253,7 @@ const fetchFinancialMetrics = defineCachedFunction(
     const q = await yahoo.quoteSummary(yfSym, {
       modules: ['summaryDetail', 'defaultKeyStatistics', 'financialData', 'price', 'assetProfile'],
     })
+    if (!sameSymbol(q.price?.symbol, yfSym)) return EMPTY_METRICS(symbol)
     const sd = q.summaryDetail
     const ks = q.defaultKeyStatistics
     const fd = q.financialData
@@ -270,14 +282,20 @@ const fetchFinancialMetrics = defineCachedFunction(
       currency,
       financial_currency: financialCurrency,
       industry: typeof q.assetProfile?.industry === 'string' ? q.assetProfile.industry : null,
+      forward_pe: num(sd?.forwardPE),
+      fifty_two_week_low: num(sd?.fiftyTwoWeekLow),
+      fifty_two_week_high: num(sd?.fiftyTwoWeekHigh),
+      quote_type: typeof p?.quoteType === 'string' ? p.quoteType : null,
     }
   },
   {
     name: 'yahoo',
+    // v6: v5 entries did not verify the returned symbol.
+    // v5: v4 entries have no forward P/E, 52-week range or kind.
     // v4: v3 entries have no industry.
     // v3: v2 entries hold a mixed-currency P/S for cross-listed companies.
     // v2: v1 entries hold a null beta where it is now computed.
-    group: 'metrics-v4',
+    group: 'metrics-v6',
     maxAge: 60 * 60 * 6,
     swr: true,
     getKey: (symbol: string) => symbol,
@@ -421,7 +439,8 @@ const fetchInsiderTrades = defineCachedFunction(
   async (symbol: string, limit: number): Promise<InsiderTrade[]> => {
     const yfSym = toYahooSymbol(symbol)
     const q = await yahoo.quoteSummary(yfSym, { modules: ['insiderTransactions'] })
-    const txns = q.insiderTransactions?.transactions ?? []
+    const txns = q.insiderTransactions?.transactions
+    if (!Array.isArray(txns)) throw new Error('Yahoo omitted insider transactions')
     const out: InsiderTrade[] = []
     for (const t of txns) {
       if (out.length >= limit) break
@@ -446,12 +465,12 @@ const fetchInsiderTrades = defineCachedFunction(
   },
 )
 
-export async function getInsiderTrades(symbol: string, limit = 20): Promise<InsiderTrade[]> {
+export async function getInsiderTrades(symbol: string, limit = 20): Promise<InsiderTrade[] | null> {
   try {
     return await fetchInsiderTrades(symbol, limit)
   } catch (err) {
     console.error('[yahoo] getInsiderTrades failed', symbol, err)
-    return []
+    return null
   }
 }
 
@@ -584,6 +603,7 @@ export interface YahooQuote {
 }
 
 interface RawQuote {
+  symbol?: unknown
   shortName?: unknown
   longName?: unknown
   regularMarketPrice?: unknown
@@ -605,9 +625,10 @@ function pctToDecimal(pct: number | null): number | null {
 /** Delayed quote, or null when Yahoo has no price for the symbol. */
 export async function getYahooQuote(symbol: string): Promise<YahooQuote | null> {
   try {
-    const q = (await yahoo.quote(toYahooSymbol(symbol))) as RawQuote | undefined
+    const yfSym = toYahooSymbol(symbol)
+    const q = (await yahoo.quote(yfSym)) as RawQuote | undefined
     const lastPrice = num(q?.regularMarketPrice)
-    if (!q || lastPrice === null) return null
+    if (!q || !sameSymbol(q.symbol, yfSym) || lastPrice === null) return null
     const name = typeof q.longName === 'string' ? q.longName : typeof q.shortName === 'string' ? q.shortName : null
     return {
       name,
@@ -892,7 +913,7 @@ function fromYahooSymbol(yfSym: string, exchange: string): string | null {
   // misclassify .L / .DE / .MX / .AS / .TO / etc as US.
   const usExchanges = ['NASDAQ', 'NYSE', 'NYSEArca', 'AMEX', 'BATS', 'BATS Trading', 'NMS', 'NYQ', 'ASE', 'PCX']
   if (!yfSym.includes('.') && usExchanges.some(x => exchange.includes(x))) {
-    return `US.${yfSym}`
+    return `US.${yfSym.replaceAll('-', '.')}`
   }
   return null
 }

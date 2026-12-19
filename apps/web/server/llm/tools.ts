@@ -57,7 +57,7 @@ function normalizeConfirmationText(value: string | undefined): string {
 }
 
 function formatLiveNumber(value: number): string {
-  return Number.isInteger(value) ? String(value) : String(value)
+  return String(value)
 }
 
 /** ` TRAIL RATIO 5 SPREAD 0.1`, or the parts of it that are set. */
@@ -167,14 +167,46 @@ function isHistoryQuery(args: z.infer<typeof tradeHistoryInput>): boolean {
   return args.start != null || args.end != null || args.code != null
 }
 
-/**
- * Tool catalogue for the trading copilot. All tools are simple
- * Vercel AI SDK `tool()` definitions — no abstraction layer.
- *
- * The `id` of each (the key in the returned record) is what the agent
- * sees as the tool name. Use kebab-or-dotted names; the chat UI renders
- * them in the UChatTool indicator.
- */
+function omitBlankFields(input: unknown): unknown {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return input
+  return Object.fromEntries(Object.entries(input).filter(([, value]) => typeof value !== 'string' || value.trim()))
+}
+
+const researchGetInput = z.preprocess(omitBlankFields, z.object({
+  view: z.enum(['verdict', 'history']).default('verdict'),
+  runId: z.string().optional(),
+  symbol: z.string().optional(),
+})).refine(args => args.view !== 'history' || (args.symbol?.trim() && args.runId === undefined), {
+  message: 'History requires symbol and does not accept runId.',
+})
+
+const investmentResearchInput = z.preprocess(omitBlankFields, z.object({
+  preset: z.enum(['research', 'team', 'series', 'management', 'question']).default('research'),
+  symbol: z.string().optional().describe('Ticker or company name, e.g. NVDA, US.NVDA, 腾讯'),
+  person: z.string().optional().describe('For preset=management: the executive/founder to focus on'),
+  part: z.number().int().min(1).optional().describe('For preset=series: which part to continue'),
+  question: z.string().trim().min(1).optional(),
+})).refine(args => args.preset === 'question'
+  ? args.question && args.person === undefined && args.part === undefined
+  : args.symbol?.trim() && args.question === undefined, {
+  message: 'Use question and optional symbol for the question preset. Memo presets require symbol and do not accept question.',
+})
+
+function postAgentsRun(event: H3Event | undefined, body: Record<string, unknown>) {
+  const baseUrl = process.env.NUXT_PUBLIC_BASE_URL || 'http://localhost:3000'
+  const sessionCookie = event ? getCookie(event, 'session') : undefined
+  return fetch(`${baseUrl}/api/research/agents-run`, {
+    signal: AbortSignal.timeout(SELF_FETCH_TIMEOUT_MS),
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      ...(sessionCookie ? { cookie: `session=${sessionCookie}` } : {}),
+    },
+    body: JSON.stringify(body),
+  })
+}
+
+/** The snake_case keys are the names shown to the model and in chat. */
 export function makeTools(client: ApiClient, arg?: MakeToolsArg) {
   const options = normalizeOptions(arg)
   return {
@@ -235,23 +267,13 @@ export function makeTools(client: ApiClient, arg?: MakeToolsArg) {
 
     'search_web': tool({
       description:
-        'Search the open web for general information (facts, definitions, recent context). Not market data.',
+        'Search the web for facts and background (kind=web), or recent news on a topic, sector, macro theme or event (kind=news). For grouped news explaining a single stock move, use news_pulse.',
       inputSchema: z.object({
         query: z.string(),
+        kind: z.enum(['web', 'news']).default('web'),
         maxResults: z.number().int().min(1).max(20).default(5),
       }),
-      execute: async ({ query, maxResults }) => ({ results: await searchWithFallback('web', query, maxResults) }),
-    }),
-
-    'search_news': tool({
-      description:
-        'Search recent news for a TOPIC that is not a single stock (a sector, a macro theme, an event). '
-        + 'For news on a specific ticker use news_pulse instead.',
-      inputSchema: z.object({
-        query: z.string(),
-        maxResults: z.number().int().min(1).max(20).default(5),
-      }),
-      execute: async ({ query, maxResults }) => ({ results: await searchWithFallback('news', query, maxResults) }),
+      execute: async ({ query, kind = 'web', maxResults = 5 }) => ({ results: await searchWithFallback(kind, query, maxResults) }),
     }),
 
     'news_pulse': tool({
@@ -796,17 +818,7 @@ export function makeTools(client: ApiClient, arg?: MakeToolsArg) {
         deep_thinking: z.boolean().default(true),
       }),
       execute: async (args) => {
-        const baseUrl = process.env.NUXT_PUBLIC_BASE_URL || 'http://localhost:3000'
-        const sessionCookie = options.event ? getCookie(options.event, 'session') : undefined
-        const res = await fetch(`${baseUrl}/api/research/agents-run`, {
-          signal: AbortSignal.timeout(SELF_FETCH_TIMEOUT_MS),
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            ...(sessionCookie ? { cookie: `session=${sessionCookie}` } : {}),
-          },
-          body: JSON.stringify(args),
-        })
+        const res = await postAgentsRun(options.event, args)
         if (res.status === 409) {
           const body = await res.json().catch(() => ({})) as { data?: { run_id?: string } }
           return { status: 'already_running', runId: body?.data?.run_id ?? null, symbol: args.symbol }
@@ -824,15 +836,24 @@ export function makeTools(client: ApiClient, arg?: MakeToolsArg) {
 
     'research_get': tool({
       description:
-        "Fetch the assessment from a research run so you can cite the agents' actual verdict. Pass runId if you have it (e.g. from an auto-injected recent-run hint or research_start), otherwise pass symbol to get that ticker's latest completed run. Returns the same verdict agents_debate does: rating, owner_verdict (add/hold/trim/do-not-add for the user's own position, or null), rating_cap ({original_rating, reason} when the valuation check lowered the rating), confidence (the probability confidence_measures describes, over 7 trading days, not conviction in the thesis), valuation, bull_case, bear_case, risk_dissent, a shortened rationale, run_url (the page with the full text) and age_days (whole days since the run finished). latest_attempt is a newer run for the symbol that failed or is still running. A run with no decision comes back with rating null and no_verdict_reason, so this is also how to answer \"is it done yet\" after research_start. Use this whenever the user references a ticker that has a recent run, and before agents_debate when you are about to recommend a buy: a complete run with age_days of 7 or less is reused, not re-run.",
-      inputSchema: z.object({
-        runId: z.string().optional(),
-        symbol: z.string().optional(),
-      }),
-      execute: async ({ runId, symbol }) => {
+        "Read stored research without starting a run. Use view=history with symbol only for up to 20 past attempts, confidence trend and thesis staleness after 21 days. History never qualifies for seven-day debate reuse. The default view=verdict returns the assessment. Pass runId if you have it (e.g. from an auto-injected recent-run hint or research_start), otherwise pass symbol to get that ticker's latest completed run. Returns the same verdict agents_debate does: rating, owner_verdict (add/hold/trim/do-not-add for the user's own position, or null), rating_cap ({original_rating, reason} when the valuation check lowered the rating), confidence (the probability confidence_measures describes, over 7 trading days, not conviction in the thesis), valuation, bull_case, bear_case, risk_dissent, a shortened rationale, run_url (the page with the full text) and age_days (whole days since the run finished). latest_attempt is a newer run for the symbol that failed or is still running. A run with no decision comes back with rating null and no_verdict_reason, so this is also how to answer \"is it done yet\" after research_start. Use this whenever the user references a ticker that has a recent run, and before agents_debate when you are about to recommend a buy: a complete run with age_days of 7 or less is reused, not re-run.",
+      inputSchema: researchGetInput,
+      execute: async (input) => {
+        const { view, runId, symbol } = researchGetInput.parse(input)
         const { getOwnerId } = await import('../db/repo')
-        const { getRunVerdict, getLatestRunForSymbol, getLatestAttemptForSymbol } = await import('../lib/agents/runs-query')
         const userId = await getOwnerId()
+        if (view === 'history' && symbol) {
+          const { resolveSymbol } = await import('../lib/yahoo')
+          const { buildThesisSummary } = await import('./research/thesis')
+          const resolution = await resolveSymbol(symbol)
+          const summary = await buildThesisSummary(userId, resolution.status === 'resolved' ? resolution.symbol : symbol)
+          return {
+            ...summary,
+            view: 'history',
+            debate_rule: 'History does not count toward the seven-day debate rule. Call research_get with view=verdict and symbol for the latest verdict.',
+          }
+        }
+        const { getRunVerdict, getLatestRunForSymbol, getLatestAttemptForSymbol } = await import('../lib/agents/runs-query')
         if (runId) return await getRunVerdict(userId, runId) ?? { error: 'run not found', runId }
         if (!symbol) return { error: 'pass runId or symbol' }
 
@@ -850,60 +871,26 @@ export function makeTools(client: ApiClient, arg?: MakeToolsArg) {
 
     'investment_research': tool({
       description:
-        'Produce a deep-research MEMO on a company by aggregating valuation, fundamentals, a price/technicals snapshot (SMAs, RSI, 52w range, trailing returns, trend), contextual news, insider activity, the user\'s current holdings/exposure, and the latest agents verdict. preset controls emphasis: research=standard 7-section memo; team=bull/bear/quant/macro lenses; series=long-form (optional part); management=founder/capital-allocation focus + web bio (pass person). Fast — reuses existing data, does NOT start a fresh agents run. Use for "deep dive / research report / full analysis on X".',
-      inputSchema: z.object({
-        symbol: z.string().describe('Ticker or company name, e.g. NVDA, US.NVDA, 腾讯'),
-        preset: z.enum(['research', 'team', 'series', 'management']).default('research'),
-        person: z.string().optional().describe('For preset=management: the executive/founder to focus on'),
-        part: z.number().int().min(1).optional().describe('For preset=series: which part to continue'),
-      }),
-      execute: async ({ symbol, preset, person, part }) => {
+        'Gather company research without starting an agents debate. Memo presets require symbol. research builds a balanced eight-section memo, team compares four perspectives, series supports part, and management supports person and a biography search. For one pointed investment question use preset=question with question and optional symbol only. This gathers lightweight context and works without a ticker.',
+      inputSchema: investmentResearchInput,
+      execute: async (input) => {
+        const { preset, symbol, question, person, part } = investmentResearchInput.parse(input)
+        const baseUrl = process.env.NUXT_PUBLIC_BASE_URL || 'http://localhost:3000'
+        const cookie = options.event ? getCookie(options.event, 'session') : undefined
+        const sessionCookie = cookie ? `session=${cookie}` : undefined
+        if (preset === 'question') {
+          const { gatherDypContext } = await import('./research/dyp')
+          return gatherDypContext({ question: question!, symbol, baseUrl, sessionCookie })
+        }
         const { getOwnerId } = await import('../db/repo')
         const { buildResearchDossier } = await import('./research/dossier')
-        const baseUrl = process.env.NUXT_PUBLIC_BASE_URL || 'http://localhost:3000'
-        const sessionCookie = options.event ? getCookie(options.event, 'session') : undefined
-        const userId = await getOwnerId()
-        const dossier = await buildResearchDossier(symbol, {
-          preset, person, part, userId, baseUrl,
-          sessionCookie: sessionCookie ? `session=${sessionCookie}` : undefined,
-        })
-        return dossier
-      },
-    }),
-
-    'thesis_tracker': tool({
-      description:
-        "Read-only research history for a symbol: latest agents verdict, run history, confidence trend, and staleness (stale after 21 days). Use for \"how's my thesis on X\", \"thesis tracker\", \"has my research on X aged\". Does not start a run.",
-      inputSchema: z.object({ symbol: z.string() }),
-      execute: async ({ symbol }) => {
-        const { getOwnerId } = await import('../db/repo')
-        const { resolveSymbol } = await import('../lib/yahoo')
-        const { buildThesisSummary } = await import('./research/thesis')
-        const resolution = await resolveSymbol(symbol)
-        const sym = resolution.status === 'resolved' ? resolution.symbol : symbol
-        const userId = await getOwnerId()
-        return buildThesisSummary(userId, sym)
-      },
-    }),
-
-    'dyp_ask': tool({
-      description:
-        'Answer a pointed investment question with first-principles reasoning, grounded in the app\'s data when a ticker is referenced. Use for sharp analytical questions like "where is PDD\'s moat really?" or "is this priced in?". Returns the question plus a light context bundle; compose a structured reasoned answer.',
-      inputSchema: z.object({
-        question: z.string().describe('The investment question to reason about'),
-        symbol: z.string().optional().describe('Optional explicit ticker if the question is about one'),
-      }),
-      execute: async ({ question, symbol }) => {
-        const { gatherDypContext } = await import('./research/dyp')
-        const baseUrl = process.env.NUXT_PUBLIC_BASE_URL || 'http://localhost:3000'
-        const sessionCookie = options.event ? getCookie(options.event, 'session') : undefined
-        return gatherDypContext({ question, symbol, baseUrl, sessionCookie: sessionCookie ? `session=${sessionCookie}` : undefined })
+        return buildResearchDossier(symbol!, { preset, person, part, userId: await getOwnerId(), baseUrl, sessionCookie })
       },
     }),
 
     'agents_debate': tool({
       description:
-        'Run the TradingAgents multi-agent pipeline (analysts → bull/bear debate → trader → risk gate) on a symbol. Streams progress; returns one compact verdict: rating, owner_verdict (add/hold/trim/do-not-add for the user\'s own position, or null when the run had no owner context), rating_cap ({original_rating, reason} when the valuation check lowered the rating), confidence (the probability confidence_measures describes, over 7 trading days, not conviction in the thesis), valuation, bull_case, bear_case, risk_dissent, a shortened rationale and run_url, the page with the full text. rating null with no_verdict_reason means the run reached no decision. A run takes minutes, not seconds, and costs many times a normal reply, so tell the user in one line that it is starting before you call it. Use when the user asks for a comprehensive analysis or wants the agents to deliberate on a ticker. Also call it, without being asked, before recommending that the user buy or add to a specific stock, unless research_get shows a complete run for it with age_days of 7 or less. Never one call per row of a screen: 1 per turn, for your top pick.',
+        'Run the TradingAgents multi-agent pipeline (analysts → bull/bear debate → trader → risk gate) on a symbol. Streams progress; returns one compact verdict: rating, owner_verdict (add/hold/trim/do-not-add for the user\'s own position, or null when the run had no owner context), rating_cap ({original_rating, reason} when the valuation check lowered the rating), confidence (the probability confidence_measures describes, over 7 trading days, not conviction in the thesis), valuation, bull_case, bear_case, risk_dissent, a shortened rationale and run_url, the page with the full text. rating null with no_verdict_reason means the run reached no decision. A run takes minutes, not seconds, and costs many times a normal reply, so tell the user in one line that it is starting before you call it. Use when the user wants the agents to deliberate on a ticker. Also call it, without being asked, before recommending that the user buy or add to a specific stock, unless the research_get verdict view shows a complete run for it with age_days of 7 or less. Never one call per row of a screen: 1 per turn, for your top pick.',
       inputSchema: z.object({
         symbol: z.string().describe('Ticker symbol, e.g. AAPL or US.NVDA'),
         max_debate_rounds: z.number().int().min(1).max(3).default(1),
@@ -920,18 +907,7 @@ export function makeTools(client: ApiClient, arg?: MakeToolsArg) {
         const events: Array<{ type: 'node-start'; node: string }> = []
         yield { events: [...events] }
 
-        const baseUrl = process.env.NUXT_PUBLIC_BASE_URL || 'http://localhost:3000'
-        // Without the session cookie the self-fetch is 401'd by auth middleware.
-        const sessionCookie = options.event ? getCookie(options.event, 'session') : undefined
-        const res = await fetch(`${baseUrl}/api/research/agents-run`, {
-          signal: AbortSignal.timeout(SELF_FETCH_TIMEOUT_MS),
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            ...(sessionCookie ? { cookie: `session=${sessionCookie}` } : {}),
-          },
-          body: JSON.stringify({ ...args, origin: 'chat' }),
-        })
+        const res = await postAgentsRun(options.event, { ...args, origin: 'chat' })
         let runId: string
         if (res.status === 409) {
           // A run is already in flight for this symbol; report on that one.
@@ -1019,7 +995,7 @@ export function makeTools(client: ApiClient, arg?: MakeToolsArg) {
 
     'holdings_context': tool({
       description:
-        "Get the user's current holdings for a symbol with moomoo as broker data and Ghostfolio as tracker/reconciliation data. Returns broker_quantity (moomoo live), paper_quantity (moomoo paper), tracker_quantity (Ghostfolio), owned_quantity, reconciliation status, allocation % of net worth, and cash. Use when the user asks vague questions like 'how many NVDA shares do I have', 'what's my NVDA exposure', 'do I already own X', or before recommending a trade size. Never add tracker_quantity to broker_quantity; if they differ, explain it as a reconciliation mismatch. If Ghostfolio is misconfigured the response will indicate that explicitly via ghostfolio_status — surface it to the user.",
+        "Get the user's current holdings for a symbol with moomoo as broker data and Ghostfolio as tracker/reconciliation data. Returns broker_quantity (moomoo live), paper_quantity (moomoo paper), tracker_quantity (Ghostfolio), owned_quantity, reconciliation status, allocation % of net worth, and cash. Use when the user asks vague questions like 'how many NVDA shares do I have', 'what's my NVDA exposure', 'do I already own X', or before recommending a trade size. Check answer_source before citing owned_quantity. Label a tracker fallback as unverified by the live broker. Never add tracker_quantity to broker_quantity; if they differ, explain it as a reconciliation mismatch. If Ghostfolio is misconfigured the response will indicate that explicitly via ghostfolio_status — surface it to the user.",
       inputSchema: z.object({
         symbol: z.string().describe('moomoo-style symbol like US.NVDA'),
       }),

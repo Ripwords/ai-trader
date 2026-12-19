@@ -40,6 +40,39 @@ describe('holdings summary', () => {
     expect((await getFullPortfolio()).moomoo_status).toBe('partial')
   })
 
+  it('tells a tracker whose holdings failed from one with none', async () => {
+    const answer = (holdings: unknown) => {
+      vi.resetModules()
+      vi.doMock('../../server/llm/mcp', () => ({
+        getGhostfolioStatus: async () => 'ok',
+        callGhostfolioTool: async (name: string) => name === 'get_portfolio_details' ? { summary: { totalValueInBaseCurrency: 900 } } : name === 'get_portfolio_holdings' ? holdings : null,
+      }))
+      vi.doMock('../../server/llm/http', () => ({ getApiClient: () => ({ listAccounts: async () => [] }) }))
+      return import('../../server/lib/holdings').then(m => m.getFullPortfolio())
+    }
+    expect(await answer(null)).toMatchObject({ ghostfolio_status: 'ok', net_worth_total: 900, positions: [], positions_unavailable: true })
+    expect((await answer({ holdings: [] })).positions_unavailable).toBeUndefined()
+  })
+
+  it('identifies tracker-only quantities when the broker has no position', async () => {
+    vi.doMock('../../server/llm/mcp', () => ({
+      getGhostfolioStatus: async () => 'ok',
+      callGhostfolioTool: async (name: string) => name === 'get_portfolio_holdings'
+        ? { holdings: [{ symbol: 'NVDA', quantity: 10, valueInBaseCurrency: 500 }] }
+        : null,
+    }))
+    vi.doMock('../../server/llm/http', () => ({
+      getApiClient: () => ({ listAccounts: async () => [] }),
+    }))
+    vi.doMock('../../server/lib/yahoo', () => ({
+      toYahooSymbol: () => 'NVDA',
+    }))
+    const { getHoldingForSymbol } = await import('../../server/lib/holdings')
+    expect(await getHoldingForSymbol('US.NVDA')).toMatchObject({
+      answer_source: 'ghostfolio_tracker', broker_quantity: 0, tracker_quantity: 10, owned_quantity: 10,
+    })
+  })
+
   it('does not add Ghostfolio tracker quantity to moomoo broker quantity', async () => {
     vi.doMock('../../server/llm/mcp', () => ({
       getGhostfolioStatus: vi.fn(async () => 'ok'),

@@ -35,7 +35,7 @@ export interface Agent {
   backupAgentId: string | null
 }
 
-export const JOBS = ['chat', 'strategy', 'risk', 'debate_deep', 'debate_fast', 'small'] as const
+export const JOBS = ['chat', 'strategy', 'risk', 'debate_deep', 'debate_fast', 'brief', 'small'] as const
 export type Job = typeof JOBS[number]
 export const JOB_META: Record<Job, { label: string; description: string }> = {
   chat: { label: 'Chat', description: 'The chat page. You can switch agents per chat.' },
@@ -43,6 +43,7 @@ export const JOB_META: Record<Job, { label: string; description: string }> = {
   risk: { label: 'Risk report', description: 'The deep risk-score report.' },
   debate_deep: { label: 'Debate: deciding roles', description: 'Research manager, risk judge and the confidence judge.' },
   debate_fast: { label: 'Debate: analysts and debaters', description: 'The four analysts, bull and bear, trader and risk debaters. Needs tools.' },
+  brief: { label: 'Briefs', description: 'The analyst behind the morning and market briefs. Reads with tools, never trades, and does not use the engine\'s own web search.' },
   small: { label: 'Small tasks', description: 'Chat titles, memory from chat, news search angles. A fast, cheap agent works well.' },
 }
 export type JobAssignments = Record<Job, string>
@@ -66,8 +67,10 @@ export const agentInputSchema = z.object({
 })
 export type AgentInput = z.infer<typeof agentInputSchema>
 
-export const jobAssignmentsSchema = z.object(
-  Object.fromEntries(JOBS.map(j => [j, z.string().uuid()])) as Record<Job, z.ZodString>,
+/** Assignments saved before the brief job existed have no entry for it: it then follows the chat agent. */
+export const jobAssignmentsSchema = z.preprocess(
+  v => typeof v === 'object' && v !== null && 'chat' in v && !('brief' in v) ? { ...v, brief: v.chat } : v,
+  z.object(Object.fromEntries(JOBS.map(j => [j, z.string().uuid()])) as Record<Job, z.ZodString>),
 )
 
 /** `<engine or provider kind>/<model>`: the key for pricing and usage rows. */

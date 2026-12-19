@@ -32,10 +32,12 @@ describe('categoryEnabled', () => {
     expect(categoryEnabled({ ...s, researchRuns: false }, 'research_run')).toBe(false)
     expect(categoryEnabled(s, 'chat_reply')).toBe(true)
     expect(categoryEnabled({ ...s, chatReplies: false }, 'chat_reply')).toBe(false)
+    expect(categoryEnabled(s, 'brief')).toBe(true)
+    expect(categoryEnabled({ ...s, briefs: false }, 'brief')).toBe(false)
   })
 
   it('always lets a test notification through', () => {
-    const s = { ...DEFAULT_NOTIFICATION_SETTINGS, priceAlerts: false, reminders: false, researchRuns: false, chatReplies: false }
+    const s = { ...DEFAULT_NOTIFICATION_SETTINGS, priceAlerts: false, reminders: false, researchRuns: false, chatReplies: false, briefs: false }
     expect(categoryEnabled(s, 'test')).toBe(true)
   })
 })
@@ -45,13 +47,14 @@ describe('KIND_CHANNELS', () => {
     for (const kind of NOTIFICATION_KINDS) expect(KIND_CHANNELS[kind].length).toBeGreaterThan(0)
   })
 
-  it('sends price alerts, reminders and tests by email and push, the rest by push only', () => {
+  it('sends briefs, price alerts, reminders and tests by email and push, the rest by push only', () => {
     expect(KIND_CHANNELS).toEqual({
       price_alert: ['email', 'push'],
       reminder: ['email', 'push'],
       test: ['email', 'push'],
       research_run: ['push'],
       chat_reply: ['push'],
+      brief: ['email', 'push'],
     })
   })
 })

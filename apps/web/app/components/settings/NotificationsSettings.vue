@@ -7,6 +7,7 @@ import { currentEndpoint, disablePush, enablePush, isIos, isStandalone, pushSupp
 import { isValidTimeZone, type NotificationSettings } from '../../../types/notifications'
 import type { PushDevice } from '../../../server/lib/push/subscriptions'
 import { KIND_CHANNELS } from '../../../server/lib/notifications-core'
+import { timezoneOptions } from '~/utils/settings-view'
 
 interface SettingsResponse {
   settings: NotificationSettings
@@ -19,11 +20,12 @@ const { data: deviceData, refresh: refreshDevices } = useLazyFetch<{ devices: Pu
 
 const overlay = useOverlay()
 
-const draft = reactive({ email: '', timezone: '', priceAlerts: true, reminders: true, researchRuns: true, chatReplies: true })
+const draft = reactive({ email: '', timezone: '', briefs: true, priceAlerts: true, reminders: true, researchRuns: true, chatReplies: true })
 watch(data, (d) => {
   if (!d) return
   draft.email = d.settings.email ?? ''
   draft.timezone = d.settings.timezone
+  draft.briefs = d.settings.briefs
   draft.priceAlerts = d.settings.priceAlerts
   draft.reminders = d.settings.reminders
   draft.researchRuns = d.settings.researchRuns
@@ -31,6 +33,7 @@ watch(data, (d) => {
 }, { immediate: true })
 
 const CATEGORIES = [
+  { key: 'briefs', kind: 'brief', label: 'Briefs', description: 'Every finished brief: the headline, the calls to decide and what happened.' },
   { key: 'priceAlerts', kind: 'price_alert', label: 'Price alerts', description: 'When an armed alert crosses its threshold.' },
   { key: 'reminders', kind: 'reminder', label: 'Reminders', description: 'At the time you set, from the portfolio page or the copilot.' },
   { key: 'researchRuns', kind: 'research_run', label: 'Research runs', description: 'When an agents debate started from the research page or in the background finishes, fails or is cancelled.' },
@@ -40,10 +43,9 @@ const CATEGORIES = [
 const channelLabel = (kind: typeof CATEGORIES[number]['kind']) =>
   KIND_CHANNELS[kind].includes('email') ? 'email + push' : 'push only'
 
-const timezones = computed(() => {
-  const list = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : []
-  return draft.timezone && !list.includes(draft.timezone) ? [draft.timezone, ...list] : list
-})
+const zoneSearch = ref('')
+const timezones = computed(() =>
+  timezoneOptions(typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : [], draft.timezone, zoneSearch.value))
 
 const emailValid = computed(() => draft.email.trim() === '' || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(draft.email.trim()))
 const dirty = computed(() => {
@@ -51,6 +53,7 @@ const dirty = computed(() => {
   if (!s) return false
   return (draft.email.trim() || null) !== s.email
     || draft.timezone !== s.timezone
+    || draft.briefs !== s.briefs
     || draft.priceAlerts !== s.priceAlerts
     || draft.reminders !== s.reminders
     || draft.researchRuns !== s.researchRuns
@@ -185,7 +188,7 @@ const fmtDate = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : 
 <template>
   <div class="space-y-10">
     <p class="text-sm text-[var(--paper-2)]">
-      Price alerts and reminders are sent by email and as push notifications to the devices below.
+      Briefs, price alerts and reminders are sent by email and as push notifications to the devices below.
       Finished research runs and chat replies are push only. Nothing is emailed until a recipient is saved.
     </p>
 
@@ -196,19 +199,19 @@ const fmtDate = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : 
       <section class="space-y-4">
         <h2 class="font-mono text-xs uppercase tracking-[0.18em] text-[var(--paper-3)]">delivery</h2>
         <div class="surface-1 p-4 space-y-4">
-          <div class="grid gap-3 sm:grid-cols-2">
+          <fieldset :disabled="saving" class="grid gap-3 sm:grid-cols-2 min-w-0">
             <UFormField label="Recipient email" :error="emailValid ? false : 'not a valid email address'" help="Leave blank to send no email.">
               <UInput v-model="draft.email" type="email" placeholder="you@example.com" autocomplete="email" class="w-full" />
             </UFormField>
-            <UFormField label="Timezone" help="Reminder times are entered and shown in this zone.">
+            <UFormField label="Timezone" help="For the morning brief, the times in briefs, and reminders. Type any zone name to find it.">
               <ClientOnly>
-                <USelectMenu v-model="draft.timezone" :items="timezones" class="w-full" />
+                <USelectMenu v-model="draft.timezone" v-model:search-term="zoneSearch" :items="timezones" class="w-full" />
                 <template #fallback>
                   <div class="text-sm text-[var(--paper-1)] py-1.5">{{ draft.timezone }}</div>
                 </template>
               </ClientOnly>
             </UFormField>
-          </div>
+          </fieldset>
           <p v-if="!data.emailConfigured" class="font-mono text-xs text-[var(--tape-down)]">
             email is not configured on the server (RESEND_API_KEY / RESEND_DOMAIN)
           </p>
@@ -217,18 +220,20 @@ const fmtDate = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : 
 
       <section class="space-y-4">
         <h2 class="font-mono text-xs uppercase tracking-[0.18em] text-[var(--paper-3)]">notify me about</h2>
-        <ul class="surface-1 divide-y divide-[var(--ink-line)]">
-          <li v-for="c in CATEGORIES" :key="c.key" class="p-4 flex items-start justify-between gap-4">
-            <div class="min-w-0">
-              <div class="flex flex-wrap items-baseline gap-x-2">
-                <span class="text-[var(--paper-0)]">{{ c.label }}</span>
-                <span class="font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--paper-3)]">{{ channelLabel(c.kind) }}</span>
+        <fieldset :disabled="saving" class="min-w-0">
+          <ul class="surface-1 divide-y divide-[var(--ink-line)]">
+            <li v-for="c in CATEGORIES" :key="c.key" class="p-4 flex items-start justify-between gap-4">
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-baseline gap-x-2">
+                  <span class="text-[var(--paper-0)]">{{ c.label }}</span>
+                  <span class="font-mono text-sm uppercase tracking-[0.08em] text-[var(--paper-3)]">{{ channelLabel(c.kind) }}</span>
+                </div>
+                <p class="text-sm text-[var(--paper-2)] mt-1">{{ c.description }}</p>
               </div>
-              <p class="text-sm text-[var(--paper-2)] mt-1">{{ c.description }}</p>
-            </div>
-            <USwitch v-model="draft[c.key]" :aria-label="c.label" class="shrink-0 mt-1" />
-          </li>
-        </ul>
+              <USwitch v-model="draft[c.key]" :aria-label="c.label" class="shrink-0 mt-1" />
+            </li>
+          </ul>
+        </fieldset>
         <div class="flex flex-wrap items-center justify-end gap-3">
           <span v-if="saveMessage" class="font-mono text-xs" :class="saveMessage.ok ? 'text-[var(--tape-up)]' : 'text-[var(--tape-down)]'">{{ saveMessage.text }}</span>
           <UButton

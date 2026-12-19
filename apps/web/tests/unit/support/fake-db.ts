@@ -42,9 +42,11 @@ export function createFakeDb(selectRows: (table: string) => unknown[] = () => []
     let table = ''
     const chain = {
       from(t: Table) { table = getTableName(t); return chain },
+      leftJoin() { return chain },
       where() { return chain },
       orderBy() { return chain },
       limit() { return chain },
+      for() { return chain },
       then<R>(resolve: (rows: unknown[]) => R) { return Promise.resolve(selectRows(table)).then(resolve) },
     }
     return chain

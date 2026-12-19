@@ -110,6 +110,7 @@ interface RecentFilings {
   filingDate: string[]
   reportDate?: string[]
   items?: string[]
+  primaryDocument?: string[]
 }
 
 export interface Submissions {
@@ -155,6 +156,94 @@ export function findExhibit991(indexHtml: string): string | null {
   return null
 }
 
+function filingFolder(cik: string, accession: string): string {
+  return `https://www.sec.gov/Archives/edgar/data/${Number(cik)}/${accession.replace(/-/g, '')}/`
+}
+
+// ─── material filings ───────────────────────────────────────────────────
+
+const MATERIAL_FORMS: ReadonlySet<string> = new Set(['8-K', '8-K/A', '10-Q', '10-Q/A', '10-K', '10-K/A', '6-K', '6-K/A'])
+
+export interface RecentFiling {
+  accession: string
+  form: string
+  filingDate: string
+  /** 8-K item numbers, such as 2.02 for results. */
+  items: string[]
+  url: string
+}
+
+/** The filings that can move a holding, newest first. Insider, proxy and ownership forms are left out. */
+export function materialFilings(sub: Submissions, cik: string): RecentFiling[] {
+  const r = sub.filings.recent
+  return r.accessionNumber.flatMap((accession, i): RecentFiling[] => {
+    const form = r.form[i] ?? ''
+    if (!MATERIAL_FORMS.has(form)) return []
+    return [{
+      accession,
+      form,
+      filingDate: r.filingDate[i] ?? '',
+      items: (r.items?.[i] ?? '').split(',').map(s => s.trim()).filter(Boolean),
+      url: filingFolder(cik, accession) + (r.primaryDocument?.[i] || `${accession}-index.html`),
+    }]
+  }).sort((a, b) => b.filingDate.localeCompare(a.filingDate))
+}
+
+const FILINGS_KEPT = 40
+
+async function fetchMaterialFilings(symbol: string): Promise<RecentFiling[] | null> {
+  const match = await resolveCik(symbol)
+  if (!match) return null
+  const sub = await secJson<Submissions>(`https://data.sec.gov/submissions/CIK${match.cik}.json`)
+  return materialFilings(sub, match.cik).slice(0, FILINGS_KEPT)
+}
+
+const cachedMaterialFilings = defineCachedFunction(fetchMaterialFilings, {
+  name: 'sec-material-filings',
+  maxAge: 4 * 60,
+  getKey: (symbol: string) => symbol.trim().toUpperCase(),
+  validate: entry => entry.value != null,
+}) as typeof fetchMaterialFilings
+
+/** Material filings on or after `since` (YYYY-MM-DD). Null when the company does not file with the SEC. */
+export async function getRecentFilings(symbol: string, since: string): Promise<RecentFiling[] | null> {
+  const filings = await cachedMaterialFilings(symbol)
+  return filings && filings.filter(f => f.filingDate >= since)
+}
+
+const EDGAR_DOCUMENT = /^https:\/\/www\.sec\.gov\/Archives\/edgar\/data\/(\d+)\/(\d{10})(\d{2})(\d{6})\/[\w.-]+$/
+
+/**
+ * A filing from where its substance starts: the first item of an 8-K, or
+ * management's discussion in a quarterly or annual report. The contents table
+ * names that heading too, but with a page number in the next cell.
+ */
+export function filingSubstance(form: string, text: string): string {
+  const start = form.startsWith('10-')
+    ? /^(?:item\s+\d+[a-z]?\.?[\s|]*)?management['’]s discussion and analysis[^|.\n]*$/im
+    : /^item\s+\d\.\d\d/im
+  const at = text.search(start)
+  return at > 0 ? text.slice(at) : text
+}
+
+/**
+ * A filing as text. An 8-K or 6-K is often a cover page whose news is in the
+ * attached press release, so that exhibit is read when there is one.
+ */
+export async function getFilingText(filing: Pick<RecentFiling, 'form' | 'url'>, maxChars: number): Promise<string> {
+  const m = filing.url.match(EDGAR_DOCUMENT)
+  if (!m) throw new Error('Not an EDGAR document address.')
+  const [, cik = '', ...parts] = m
+  const accession = parts.join('-')
+  const release = /^[86]-K/.test(filing.form)
+    ? findExhibit991(await secText(`${filingFolder(cik, accession)}${accession}-index.html`))
+    : null
+  const text = filingHtmlToText(await secText(release ?? filing.url))
+  return (release ? prioritiseSections(text, maxChars).text : filingSubstance(filing.form, text)).slice(0, maxChars)
+}
+
+// ─── latest earnings release ────────────────────────────────────────────
+
 export type EarningsRelease =
   | {
       status: 'ok'
@@ -187,9 +276,7 @@ async function fetchLatestEarningsRelease(symbol: string): Promise<EarningsRelea
   if (!filing) {
     return { status: 'no_release', ticker: match.ticker, reason: 'no recent 8-K with Item 2.02 (results of operations)', source_url: submissionsUrl }
   }
-  const cikInt = String(Number(match.cik))
-  const accNoDash = filing.accession.replace(/-/g, '')
-  const indexUrl = `https://www.sec.gov/Archives/edgar/data/${cikInt}/${accNoDash}/${filing.accession}-index.html`
+  const indexUrl = `${filingFolder(match.cik, filing.accession)}${filing.accession}-index.html`
   const indexHtml = await secText(indexUrl)
   const exhibitUrl = findExhibit991(indexHtml)
   if (!exhibitUrl) {

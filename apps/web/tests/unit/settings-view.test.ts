@@ -4,6 +4,7 @@ import type { PromptView } from '../../types/prompts'
 
 const view = (id: string, group: PromptView['group']): PromptView => ({
   id, group, label: id, description: '', engine: 'web', placeholders: [], contract: null, default: 'd', override: null, modified: false,
+  retiredToolWarnings: [],
 })
 
 describe('parseSettingsTab', () => {
@@ -12,6 +13,7 @@ describe('parseSettingsTab', () => {
     expect(parseSettingsTab('notifications')).toBe('notifications')
     expect(parseSettingsTab('trading')).toBe('trading')
     expect(parseSettingsTab('memory')).toBe('memory')
+    expect(parseSettingsTab('briefs')).toBe('briefs')
     expect(parseSettingsTab('nope')).toBe('models')
     expect(parseSettingsTab(undefined)).toBe('models')
   })

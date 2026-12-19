@@ -1,6 +1,9 @@
 import { listMemories } from '../chat-memory'
-import { getHoldingForSymbol, type HoldingPosition, type HoldingSummary } from '../holdings'
+import { getHoldingForSymbol, type FullPortfolio, type HoldingPosition, type HoldingSummary } from '../holdings'
+import { buildPlanningSummary, type PlanningSettings } from '../planning'
 import { getPlanningSettings } from '../planning-settings'
+import { getFullPortfolioCached } from '../portfolio-cache'
+import { toYahooSymbol } from '../yahoo'
 
 /**
  * `unknown` means the accounts could not be read, which is not the same as
@@ -33,10 +36,22 @@ export interface OwnerContext {
   notes: string[]
 }
 
-function ownerPosition(h: HoldingSummary): OwnerPosition {
+function investmentSize(symbol: string, portfolio: FullPortfolio, settings: PlanningSettings) {
+  const { investable_total: total, locked } = buildPlanningSummary(portfolio, settings)
+  const ticker = toYahooSymbol(symbol)
+  const value = portfolio.positions
+    .filter(p => p.symbol === ticker)
+    .reduce((sum, p) => sum + p.market_value, 0)
+  const weight = total != null && total > 0 && value > 0 && !locked.holdings.some(p => p.symbol === ticker)
+    ? Math.round(value / total * 10000) / 100
+    : null
+  return { total: total != null && total >= 0 ? total : null, weight }
+}
+
+function ownerPosition(h: HoldingSummary, weight: number | null, moomooOk: boolean): OwnerPosition {
   if (h.answer_source === 'none') {
-    // The tracker aggregates every account, so only it can say "not held".
-    return { status: h.ghostfolio_status === 'ok' ? 'not_held' : 'unknown' }
+    // A holding may exist only in a moomoo account the tracker does not cover.
+    return { status: h.ghostfolio_status === 'ok' && moomooOk ? 'not_held' : 'unknown' }
   }
   // The api rejects a negative size, and a short is not something to add to.
   if (!(h.owned_quantity >= 0) || !(h.owned_market_value >= 0)) return { status: 'unknown' }
@@ -49,7 +64,7 @@ function ownerPosition(h: HoldingSummary): OwnerPosition {
     quantity: h.owned_quantity,
     market_value: h.owned_market_value,
     currency: currency ?? null,
-    weight_pct: h.allocation_pct,
+    weight_pct: weight,
     unrealized_pnl_pct: weightedGainPct(rows),
   }
 }
@@ -70,17 +85,23 @@ function weightedGainPct(rows: HoldingPosition[]): number | null {
  * settings or the memories cannot be read. Each is then left out.
  */
 export async function buildOwnerContext(symbol: string, userId: string): Promise<OwnerContext> {
-  const [holding, planning, memories] = await Promise.allSettled([
+  const [holding, portfolio, planning, memories] = await Promise.allSettled([
     getHoldingForSymbol(symbol),
+    getFullPortfolioCached(),
     getPlanningSettings(),
     listMemories(userId),
   ])
   const h = holding.status === 'fulfilled' ? holding.value : null
+  const moomooOk = portfolio.status === 'fulfilled' && portfolio.value.moomoo_status === 'ok'
+  const assets = portfolio.status === 'fulfilled' && portfolio.value.ghostfolio_status === 'ok' ? portfolio.value : null
+  const size = assets?.net_worth_currency && planning.status === 'fulfilled'
+    ? investmentSize(symbol, assets, planning.value)
+    : null
   const monthly = planning.status === 'fulfilled' ? planning.value.monthly_contribution : 0
   return {
-    base_currency: h?.net_worth_currency ?? null,
-    position: h ? ownerPosition(h) : { status: 'unknown' },
-    investable_total: h?.net_worth_currency ? h.net_worth_total : null,
+    base_currency: assets?.net_worth_currency ?? h?.net_worth_currency ?? null,
+    position: h ? ownerPosition(h, size?.weight ?? null, moomooOk) : { status: 'unknown' },
+    investable_total: size?.total ?? null,
     monthly_contribution: monthly > 0 ? monthly : null,
     notes: memories.status === 'fulfilled' ? memories.value.map(m => m.content) : [],
   }

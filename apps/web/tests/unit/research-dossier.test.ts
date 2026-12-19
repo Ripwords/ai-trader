@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
+vi.mock('../../server/db/repo', () => ({ getOwnerId: async () => 'u1' }))
 vi.mock('../../server/lib/yahoo', () => ({
   resolveSymbol: vi.fn(async (s: string) =>
     s === 'BAD' ? { status: 'not_found' } : { status: 'resolved', symbol: 'US.NVDA', name: 'NVIDIA' }),
@@ -19,8 +20,8 @@ vi.mock('../../server/lib/holdings', () => ({
   getHoldingForSymbol: vi.fn(async () => ({ owned_quantity: 12, allocation_pct: 3.4 })),
 }))
 vi.mock('../../server/lib/agents/runs-query', () => ({
-  getLatestRunForSymbol: vi.fn(async () => ({ runId: 'r1', rating: 'BUY', confidence: 72, finishedAt: '2026-06-27T00:00:00Z' })),
-  getRunAssessment: vi.fn(async () => ({ runId: 'r1', rating: 'BUY', confidence: 72, rationale: 'strong', finishedAt: '2026-06-27T00:00:00Z' })),
+  getLatestRunForSymbol: vi.fn(async () => ({ runId: 'r1', status: 'complete', rating: 'BUY', confidence: 72, finishedAt: '2026-06-27T00:00:00Z' })),
+  getRunAssessment: vi.fn(async () => ({ runId: 'r1', status: 'complete', rating: 'BUY', confidence: 72, rationale: 'strong', finishedAt: '2026-06-27T00:00:00Z' })),
 }))
 vi.mock('../../server/lib/search', () => ({ searchWithFallback: vi.fn(async () => ({ results: [{ title: 'bio' }] })) }))
 
@@ -50,12 +51,52 @@ describe('buildResearchDossier', () => {
     expect(dossier.agentsVerdict.data?.rating).toBe('BUY')
     expect(dossier.dataQuality.missing).toEqual([])
   })
+  it.each([
+    ['2026-07-04T00:00:00Z', 7, true],
+    ['2026-07-04T00:00:00.001Z', 7, false],
+    ['2026-07-05T00:00:00Z', 8, false],
+  ] as const)('reports verdict age and the seven-day cutoff at %s', async (now, age_days, within_7_days) => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(now))
+    try {
+      const d = await buildResearchDossier('NVDA', baseOpts)
+      expect(d).toMatchObject({ agentsVerdict: { ok: true, data: { rating: 'BUY', age_days, within_7_days } } })
+    } finally {
+      clock.mockRestore()
+    }
+  })
+  it('never treats a failed fallback as a completed verdict', async () => {
+    const rq = await import('../../server/lib/agents/runs-query')
+    vi.mocked(rq.getLatestRunForSymbol).mockResolvedValueOnce({
+      runId: 'r2', symbol: 'US.NVDA', status: 'failed', rating: null, confidence: null, originalRating: null,
+      finishedAt: '2026-06-27T00:00:00Z',
+    })
+    const d = await buildResearchDossier('NVDA', baseOpts)
+    expect(d).toMatchObject({ agentsVerdict: { ok: false, data: null } })
+    expect(rq.getRunAssessment).not.toHaveBeenCalled()
+  })
   it('includes a technicals snapshot and holdings context', async () => {
     const d = await buildResearchDossier('NVDA', baseOpts) as Extract<Awaited<ReturnType<typeof buildResearchDossier>>, { technicals: unknown }>
     expect(d.technicals.ok).toBe(true)
     expect((d.technicals.data as { trend?: string })?.trend).toBe('up')
     expect(d.holdings.ok).toBe(true)
     expect((d.holdings.data as { owned_quantity?: number })?.owned_quantity).toBe(12)
+  })
+  it('reports insider data as unavailable in the research tool and keeps a valid empty list', async () => {
+    const { getInsiderTrades } = await import('../../server/lib/yahoo')
+    const { ApiClient } = await import('../../server/llm/http')
+    const { makeTools } = await import('../../server/llm/tools')
+    vi.mocked(getInsiderTrades).mockResolvedValueOnce(null).mockResolvedValueOnce([])
+    const tools = makeTools(new ApiClient({ baseUrl: baseOpts.baseUrl, bearer: 'test' }))
+    const result = await tools.investment_research.execute!(
+      { symbol: 'NVDA', preset: 'research' }, { toolCallId: 'research', messages: [] },
+    )
+    expect(result).toMatchObject({
+      insider: { ok: false, data: null, note: expect.stringMatching(/insider.*unavailable/i) },
+      dataQuality: { full: false, missing: ['insider'] },
+    })
+    expect(await buildResearchDossier('NVDA', baseOpts)).toMatchObject({
+      insider: { ok: true, data: [] }, dataQuality: { full: true, missing: [] },
+    })
   })
   it('degrades a failing source to ok:false with a note instead of throwing', async () => {
     const yahoo = await import('../../server/lib/yahoo')

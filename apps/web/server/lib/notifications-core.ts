@@ -5,7 +5,7 @@
  */
 import type { NotificationSettings } from '../../types/notifications'
 
-export const NOTIFICATION_KINDS = ['price_alert', 'reminder', 'research_run', 'chat_reply', 'test'] as const
+export const NOTIFICATION_KINDS = ['price_alert', 'reminder', 'research_run', 'chat_reply', 'brief', 'test'] as const
 export type NotificationKind = typeof NOTIFICATION_KINDS[number]
 
 export const DELIVERY_STATUSES = ['pending', 'sent', 'failed', 'skipped'] as const
@@ -20,6 +20,7 @@ export const KIND_CHANNELS: Record<NotificationKind, readonly Channel[]> = {
   reminder: ['email', 'push'],
   research_run: ['push'],
   chat_reply: ['push'],
+  brief: ['email', 'push'],
   test: ['email', 'push'],
 }
 
@@ -29,7 +30,7 @@ export const MAX_ATTEMPTS = 5
 const BACKOFF_BASE_MS = 60_000
 const BACKOFF_CAP_MS = 6 * 60 * 60_000
 
-type CategoryToggle = 'priceAlerts' | 'reminders' | 'researchRuns' | 'chatReplies'
+type CategoryToggle = 'priceAlerts' | 'reminders' | 'researchRuns' | 'chatReplies' | 'briefs'
 
 /** The Settings → Notifications toggle that gates each kind; a test notification ignores them. */
 const KIND_TOGGLE: Record<NotificationKind, CategoryToggle | null> = {
@@ -37,6 +38,7 @@ const KIND_TOGGLE: Record<NotificationKind, CategoryToggle | null> = {
   reminder: 'reminders',
   research_run: 'researchRuns',
   chat_reply: 'chatReplies',
+  brief: 'briefs',
   test: null,
 }
 

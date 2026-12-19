@@ -711,11 +711,13 @@ def build_toolkit(
         except (TypeError, ValueError):
             window = 90
         window = max(1, min(365, window))
-        data = await _internal_get(
+        data = await _internal_get_safe(
             "/api/internal/yahoo/insider-transactions",
             {"symbol": ticker, "days": window},
         )
-        rows = data.get("transactions") or []
+        rows = data.get("transactions") if isinstance(data, dict) else None
+        if not isinstance(rows, list) or data.get("error"):
+            return f"Insider transactions unavailable for {_label(ticker)}."
         if not rows:
             return f"No insider transactions in the last {window} days for {_label(ticker)}."
         return (

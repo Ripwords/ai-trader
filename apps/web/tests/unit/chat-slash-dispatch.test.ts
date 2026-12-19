@@ -19,9 +19,18 @@ describe('slashDispatch', () => {
     expect(d.directive).toContain('美团')
     expect(d.directive).toContain('management')
   })
-  it('forces dyp_ask with the question', () => {
+  it('requests only history for the thesis shortcut', () => {
+    const d = slashDispatch('/thesis-tracker NVDA')!
+    expect(d.toolName).toBe('research_get')
+    expect(d.directive).toContain(JSON.stringify({ symbol: 'NVDA', view: 'history' }))
+  })
+  it('preserves quoted multiline questions', () => {
+    const question = 'Is "quality" priced in?\nWhy?'
+    expect(slashDispatch(`/dyp-ask ${question}`)!.directive).toContain(JSON.stringify({ question, preset: 'question' }))
+  })
+  it('forces the question preset', () => {
     const d = slashDispatch('/dyp-ask 拼多多的护城河到底在哪里？')!
-    expect(d.toolName).toBe('dyp_ask')
+    expect(d.toolName).toBe('investment_research')
     expect(d.directive).toContain('拼多多的护城河到底在哪里')
   })
 })
