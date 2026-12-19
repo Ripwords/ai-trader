@@ -952,7 +952,7 @@ class OpendAdapter:
                 order_id=str(r["order_id"]),
                 code=str(r["code"]),
                 side="BUY" if str(r.get("trd_side", "BUY")).upper().startswith("B") else "SELL",
-                qty=int(r.get("qty", 0)),
+                qty=_cell_float(r, "qty"),
                 price=float(r.get("price", 0) or 0),
                 fill_at=datetime.fromisoformat(str(r["create_time"])),
             )
@@ -1029,7 +1029,7 @@ class OpendAdapter:
                 order_id=str(r["order_id"]),
                 code=str(r["code"]),
                 side="BUY" if str(r.get("trd_side", "BUY")).upper().startswith("B") else "SELL",
-                qty=int(r.get("qty", 0)),
+                qty=_cell_float(r, "qty"),
                 price=float(r.get("price", 0) or 0),
                 fill_at=datetime.fromisoformat(str(r["create_time"])),
             )

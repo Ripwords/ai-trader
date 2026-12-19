@@ -51,6 +51,79 @@ describe('validateBrief', () => {
     expect(errors({ symbol: 'GF_KWSP', action: 'no_view', sourceIds: [] })).toEqual([])
   })
 
+  it('refuses a trim smaller than a board lot, even as the only call', async () => {
+    const d = await dossier({ investments: async () => investments([position('HK.00700', { qty: 299 })]) })
+    const input = content({ calls: [call({ symbol: '0700.HK', action: 'trim', sourceIds: ['data-position-HK.00700'] })] })
+    expect(validateBrief(input, d).errors.join()).toMatch(/lot.*hold or sell/i)
+    expect(salvageBrief(input, d)?.calls[0]?.action).toBe('no_view')
+    const errors = validateBrief({ ...input, summary: 'word '.repeat(51) }, d).errors.join()
+    expect(errors).toMatch(/hold or sell/i)
+    expect(errors).toContain('summary')
+  })
+
+  it('requires a later company source after a sale, even when valuation supports the call', async () => {
+    const d = await dossier({ fills: async () => [{ code: 'US.NVDA', side: 'SELL', qty: 5, fill_at: '2026-12-14T10:00:00' }] })
+    const [old, macro, other, undated, news, filing] = await d.book.add([
+      { kind: 'news', title: 'Nvidia loses a contract', url: 'https://a.com/1', excerpt: '', symbols: ['US.NVDA'], publishedAt: '2026-12-13' },
+      { kind: 'news', title: 'Fed holds rates', url: 'https://a.com/2', excerpt: '', symbols: [], macro: true, publishedAt: '2026-12-15' },
+      { kind: 'filing', title: 'Amazon filing', url: 'https://a.com/3', excerpt: '', symbols: ['US.AMZN'], publishedAt: '2026-12-15' },
+      { kind: 'news', title: 'Nvidia sees demand weaken', url: 'https://a.com/4', excerpt: '', symbols: ['US.NVDA'] },
+      { kind: 'news', title: 'Nvidia warns of lower margins', url: 'https://a.com/5', excerpt: '', symbols: [], publishedAt: '2026-12-15' },
+      { kind: 'filing', title: 'Nvidia cuts guidance', url: 'https://a.com/6', excerpt: 'Demand fell.', symbols: ['US.NVDA'], publishedAt: '2026-12-16', read: true },
+    ])
+    for (const action of ['sell', 'trim'] as const) {
+      const errors = (...ids: string[]) => validateBrief(content({ calls: [call({ action, sourceIds: ['data-valuation-US.NVDA', ...ids] })] }), d).errors
+      expect(errors().join()).toMatch(/after.*2026-12-14/)
+      expect(errors(old!.id, macro!.id, other!.id, undated!.id).join()).toMatch(/after.*2026-12-14/)
+      expect(errors(news!.id)).toEqual([])
+      expect(errors(filing!.id)).toEqual([])
+    }
+  })
+
+  it.each(['fill', 'account'])('still blocks another sale when a different %s could not be read', async (missing) => {
+    const d = await dossier({
+      investments: async () => investments([position('US.AAPL', { qty: 4.0138 })], { accounts: ['1', '2'] }),
+      fills: async ({ acc_id }) => {
+        if (acc_id === '1') return [{ code: 'US.AAPL', side: 'SELL', qty: 0.0138, fill_at: '2026-12-14T10:00:00' }]
+        if (missing === 'account') throw new Error('down')
+        return [{ code: 'US.AAPL', side: 'BUY', qty: null, fill_at: '2026-12-15T10:00:00' }]
+      },
+    })
+    expect(d.gaps.join()).toMatch(/trade history/i)
+    expect(d.positions.get('US.AAPL')?.facts).toMatchObject({
+      salesRead: false, trimShares: 1, lastSale: { date: '2026-12-14', shares: 0.0138 },
+    })
+    expect(d.book.get('data-position-US.AAPL')?.excerpt).toContain('sold 0.0138 shares')
+    for (const action of ['trim', 'sell'] as const) {
+      const input = content({ calls: [call({ symbol: 'US.AAPL', sourceIds: ['data-position-US.AAPL'], action })] })
+      expect(validateBrief(input, d).errors.join()).toMatch(/after.*2026-12-14/)
+    }
+  })
+
+  it('checks publication time against the last fill on the sale date', async () => {
+    const d = await dossier({ fills: async () => [
+      { code: 'US.NVDA', side: 'SELL', qty: 2, fill_at: '2026-12-14T11:00:00' },
+      { code: 'US.NVDA', side: 'SELL', qty: 1, fill_at: '2026-12-14T10:00:00' },
+    ] })
+    for (const [hour, allowed] of [[15, false], [16, false], [17, true]] as const) {
+      const [source] = await d.book.add([{
+        kind: 'news', title: `Nvidia changes outlook at ${hour}`, url: `https://a.com/${hour}`, excerpt: '',
+        symbols: ['US.NVDA'], publishedAt: `2026-12-14T${hour}:00:00Z`,
+      }])
+      const input = content({ calls: [call({ action: 'sell', sourceIds: [source!.id] })] })
+      expect(validateBrief(input, d).errors.length === 0).toBe(allowed)
+    }
+  })
+
+  it('permits a trim after 30 days or when history failed', async () => {
+    const input = content({ calls: [call({ action: 'trim' })] })
+    const old = await dossier({ fills: async () => [{ code: 'US.NVDA', side: 'SELL', qty: 3, fill_at: '2026-11-17T12:00:00' }] })
+    expect(validateBrief(input, old).errors).toEqual([])
+    const missing = await dossier({ fills: async () => { throw new Error('limit') } })
+    expect(validateBrief(input, missing).errors).toEqual([])
+    expect(validateBrief(input, missing).content!.gaps.join()).toMatch(/trade history/i)
+  })
+
   it('allows only no_view when the position could not be read', async () => {
     const d = await dossier({ investments: async () => { throw new Error('down') }, netWorth: async () => { throw new Error('down') } })
     d.quotes.set('US.NVDA', { price: 100, previousClose: null, currency: 'USD', changePct: null })
@@ -73,7 +146,7 @@ describe('validateBrief', () => {
   it('rejects a price that contradicts the quote, and leaves other amounts alone', async () => {
     const wrong = ['NVDA last traded at 999 USD.', 'Nvidia shares closed at $150.', 'Nvidia\'s share price is $150.']
     for (const reason of wrong) expect(await errorsFor({ calls: [call({ reason })] }), reason).toEqual([expect.stringMatching(/price/)])
-    const fine = ['NVDA trades at $101.20.', 'Gold was the hedge. It traded at US$2,800 as Nvidia rose 2%.', 'Reassess if NVDA trades at $80.', 'Capex is now $50 billion.', 'It is now $5.5bn a quarter.', 'The offer is $150 a share.', 'It trades at 30 times earnings.',
+    const fine = ['NVDA trades at $101.20.', 'Gold was the hedge and traded at US$2,800 as Nvidia rose 2%.', 'Reassess if NVDA trades at $80.', 'Capex is now $50 billion.', 'It is now $5.5bn a quarter.', 'The offer is $150 a share.', 'It trades at 30 times earnings.',
       'USD/MYR traded at RM4.50.', 'Gold rallied and traded at US$2,800.', 'Gold traded at US$2,800 while Nvidia rose 2%.', 'The stock closed at HK$420 in Hong Kong.', 'AMD stock trades at $210.', 'AMD\'s share price is $210.']
     for (const reason of fine) expect(await errorsFor({ calls: [call({ reason })] }), reason).toEqual([])
   })
@@ -83,20 +156,38 @@ describe('validateBrief', () => {
     expect(await errorsFor({ watch: ['see www.evil.example'] })).toEqual([expect.stringMatching(/link/i)])
   })
 
-  it('cuts text and lists that run over a limit instead of failing the brief', async () => {
-    const meaning = `${'A sentence that says something. '.repeat(40)}`
-    const r = validateBrief(content({ headline: 'word '.repeat(60), watch: Array.from({ length: 9 }, (_, i) => `w${i}`), developments: [development({ meaning })] }), await dossier())
-    expect(r.errors).toEqual([])
-    expect(r.content!.headline.length).toBeLessThanOrEqual(160)
-    expect(r.content!.watch).toHaveLength(6)
-    expect(r.content!.developments[0]!.meaning).toMatch(/something\.$/)
-    expect(r.content!.developments[0]!.meaning.length).toBeLessThanOrEqual(800)
+  it('only clips at the character limit on the last try, preferring complete sentences', async () => {
+    const d = await dossier()
+    const input = content({
+      headline: 'word '.repeat(60), summary: 'One. Two. Three.',
+      developments: [development({ meaning: 'Demand fell. Orders fell too. ' + 'demand '.repeat(40), counterpoint: 'orders '.repeat(30) })],
+      calls: [call({ reason: 'Growth fell from 25% to 12% on $3 billion revenue.', invalidation: 'cut '.repeat(20).trim() })],
+    })
+    expect(validateBrief(input, d).errors.join()).toMatch(/headline/)
+    const out = salvageBrief(input, d)!
+    expect(out.headline).toBe('word '.repeat(20).trim() + '…')
+    expect(out.summary).toBe(input.summary)
+    expect(out.developments[0]!.meaning).toBe('Demand fell. Orders fell too.')
+    expect(out.developments[0]!.counterpoint).toBe('orders '.repeat(28).trim() + '…')
+    expect(out.calls).toEqual(input.calls)
   })
 
-  it('does not publish an unchecked introduction when the first answer exceeds a collection limit', async () => {
-    const developments = Array.from({ length: 9 }, () => development({ title: 'Nvidia holds steady' }))
-    const result = validateBrief(content({ headline: 'Sell NVDA now', developments }), await dossier())
-    expect(result.content?.headline).toBe('Nvidia holds steady')
+  it('allows a quarter extra in words and treats sentences and figures as style', async () => {
+    const input = content({
+      summary: 'a '.repeat(49) + 'end.', headline: 'x '.repeat(12) + 'end',
+      developments: [development({ title: 'a '.repeat(12).trim(), meaning: 'm '.repeat(30).trim(), counterpoint: 'Stop. Wait.' })],
+      calls: [call({ reason: 'Q3 10-Q. FY2027 sales rose 5% ' + 'x '.repeat(19) + 'end.', invalidation: 'i '.repeat(15).trim() })],
+    })
+    expect(validateBrief(input, await dossier())).toEqual({ content: input, errors: [] })
+  })
+
+  it('asks for repair above a quarter extra in words or over the character or list limits', async () => {
+    const errors = await errorsFor({
+      summary: 'a '.repeat(51), headline: 'x '.repeat(14), watch: ['a', 'b', 'c', 'd'], gaps: ['g'.repeat(161)],
+      developments: Array.from({ length: 5 }, () => development({ title: 'a '.repeat(14), meaning: 'm '.repeat(37), counterpoint: 'c '.repeat(24) })),
+      calls: [call({ reason: 'r '.repeat(31), invalidation: 'i '.repeat(18) })],
+    })
+    for (const field of ['summary', 'headline', 'watch', 'gaps', 'developments', 'title', 'meaning', 'counterpoint', 'reason', 'invalidation']) expect(errors.join()).toContain(field)
   })
 
   it('reports a missing or invalid field in words the model can act on', async () => {
@@ -293,14 +384,14 @@ describe('validateBrief', () => {
       it.each(bad)('after %s', async (_, input) => {
         const r = { content: salvageBrief({ ...content(), ...input }, await dossier()) }
         expect(r.content!.headline).toBe('Amazon holds steady')
-        expect(r.content!.summary).toMatch(/Amazon holds steady.*2 holdings/)
+        expect(r.content!.summary).toMatch(/2 holdings/)
         expect(`${r.content!.headline} ${r.content!.summary}`).not.toMatch(/sell|collapse|\$150/i)
       })
     })
 
-    it('names the surviving call first when no development survives', async () => {
+    it('reports the portfolio move when no development survives', async () => {
       const r = await last({ headline: 'NVDA trades at $150', calls: [call()] })
-      expect(r.content).toMatchObject({ headline: 'Hold NVDA', calls: [expect.objectContaining({ action: 'hold' })] })
+      expect(r.content).toMatchObject({ headline: 'Investments +0.00% since the previous close', calls: [expect.objectContaining({ action: 'hold' })] })
     })
 
     it('publishes nothing the model wrote when its only finding was rejected', async () => {
@@ -312,8 +403,8 @@ describe('validateBrief', () => {
     it('survives a list that is too long and whose last item is also too long', async () => {
       const developments = [...Array.from({ length: 8 }, () => development()), development({ meaning: 'x'.repeat(900) })]
       const d = await dossier()
-      expect(validateBrief(content({ developments }), d).content!.developments).toHaveLength(8)
-      expect(salvageBrief(content({ developments }), d)!.developments).toHaveLength(8)
+      expect(validateBrief(content({ developments }), d).errors.join()).toContain('developments')
+      expect(salvageBrief(content({ developments }), d)!.developments).toHaveLength(4)
     })
 
     it('drops an item in the wrong shape without losing the others', async () => {

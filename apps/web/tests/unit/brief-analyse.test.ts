@@ -1,13 +1,14 @@
 import { isDataOnly } from '../../server/lib/briefs/present'
 import type { LanguageModelV2, LanguageModelV2CallOptions, LanguageModelV2Content } from '@ai-sdk/provider'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_BRIEF_SETTINGS, type BriefContent } from '../../types/briefs'
+import { briefContentSchema, DEFAULT_BRIEF_SETTINGS, type BriefContent } from '../../types/briefs'
 import type { RunnerEvent } from '../../server/llm/runner-client'
 import type { ApiClient } from '../../server/llm/http'
 
 const recordUsageSafely = vi.hoisted(() => vi.fn())
 vi.mock('../../server/lib/llm-cost', () => ({ recordUsageSafely }))
-vi.mock('../../server/lib/prompts/store', () => ({ readPromptOverrides: async () => ({}) }))
+const readPromptOverrides = vi.hoisted(() => vi.fn(async (): Promise<Record<string, string>> => ({})))
+vi.mock('../../server/lib/prompts/store', () => ({ readPromptOverrides }))
 const runner = vi.hoisted(() => ({ startTurn: vi.fn(), resumeTurn: vi.fn(), cancelTurn: vi.fn() }))
 vi.mock('../../server/llm/runner-client', async original => ({ ...await original<object>(), ...runner }))
 
@@ -293,6 +294,12 @@ describe('analyst tools', () => {
       expect(r.d.gaps).toEqual([expect.stringMatching(/only partly/)])
     })
 
+    it('identifies just the missing news group alongside the stories the analyst can cite', async () => {
+      const r = await look('news_pulse', { ticker: [hit], macro: [], contextual: [], failed: ['contextual'] })
+      expect(r.out).toMatchObject({ ticker: [{ title: hit.title }], failed: ['contextual'] })
+      expect(r.d.gaps).toEqual([expect.stringMatching(/sector and peer news.*US\.AMD/i)])
+    })
+
     it('tells a symbol that does not exist from a symbol search that failed', async () => {
       const absent = await look('technical_analysis', { error: 'could not resolve symbol "US.AMD" (not_found)' })
       expect([absent.out.nothing_found, absent.d.gaps]).toEqual([true, []])
@@ -486,7 +493,33 @@ describe('analyse', () => {
     const model = scripted([say('n'), write(content())])
     await analyse(await dossier(), { resolve: agentWith(model).resolve, tools })
     const format = model.calls.at(-1)!.responseFormat
-    expect(JSON.stringify(format)).not.toMatch(/minLength|maxLength|minItems|maxItems|"minimum"|"maximum"/)
+    expect(JSON.stringify(format)).not.toMatch(/"figures"|minLength|maxLength|minItems|maxItems|"minimum"|"maximum"/)
+  })
+
+  it('keeps a custom prompt and still explains the limits and recent sales', async () => {
+    readPromptOverrides.mockResolvedValueOnce({ 'briefs.analyst': 'Use British spelling.' })
+    const model = scripted([say('n'), write(content())])
+    await analyse(await dossier(), { resolve: agentWith(model).resolve, tools })
+    const prompt = JSON.stringify(model.calls.at(-1)!.prompt)
+    for (const part of ['Use British spelling.', '30 days', '40 words', 'already decided']) expect(prompt).toContain(part)
+  })
+
+  it('keeps the research guidance alongside the short writing instructions', async () => {
+    const { BRIEF_ANALYST_DEFAULT } = await import('../../server/lib/prompts/defaults')
+    for (const part of [
+      'If the two differ, the difference is the story', 'Twenty copies of one wire story are one source.',
+      'hold a sound one at a fair price', 'Respect a recent sale', 'at most two figures',
+      'Think this through in full, then write only the conclusion.',
+    ]) expect(BRIEF_ANALYST_DEFAULT).toContain(part)
+  })
+
+  it('sends long prose back just once and keeps a repair inside the character limit', async () => {
+    const tooLong = content({ summary: 'x '.repeat(51).trim() })
+    const model = scripted([say('n'), write(tooLong), write(tooLong)])
+    const out = await analyse(await dossier(), { resolve: agentWith(model).resolve, tools })
+    expect(model.calls).toHaveLength(3)
+    expect(JSON.stringify(model.calls[2]!.prompt)).toMatch(/summary.*40 words/)
+    expect(out.summary).toBe(tooLong.summary)
   })
 
   it('gives the mistakes back once, and publishes the repaired brief', async () => {
@@ -603,9 +636,38 @@ describe('produceBrief', () => {
     expect(r.positions).toEqual([{ symbol: 'US.NVDA', price: 100, currency: 'USD', heldQty: 10 }])
   })
 
+  it('supplies its own figures for the market in scope and ignores model figures', async () => {
+    const c = content({ figures: { day: null, movers: [], positions: {} } })
+    const r = await produceBrief(CLOSE, {
+      ...deps({
+        investments: async () => investments([position('US.NVDA', { qty: 4.01 }), position('HK.00700')]),
+        fills: async () => [{ code: 'US.NVDA', side: 'SELL', qty: 6, fill_at: '2026-12-14T11:20:00' }],
+      }),
+      resolve: agentWith(scripted([say('n'), write(c)])).resolve, tools, now: NOW,
+    })
+    expect(r.content.figures).toEqual({
+      day: { change: 0, changePct: 0, currency: 'MYR' }, movers: [],
+      positions: { 'US.NVDA': { held: 4.01, trimShares: 1, salesRead: true, lastSale: { date: '2026-12-14', shares: 6 } } },
+    })
+  })
+
+  it('limits movers to four and event positions to the triggering holding', async () => {
+    const request = { ...MORNING, kind: 'event' as const, trigger: { symbol: 'AAPL', reason: 'a filing' } }
+    const positions = ['US.AAPL', 'US.MSFT', 'US.GOOG', 'US.AMZN', 'US.NVDA'].map((symbol, i) => position(symbol, { day_change_pct: i + 1 }))
+    const r = await produceBrief(request, { ...deps({ investments: async () => investments(positions) }), resolve: async () => { throw new Error('down') }, tools, now: NOW })
+    expect(r.content.figures?.movers.map(m => m.symbol)).toEqual(['US.NVDA', 'US.AMZN', 'US.GOOG', 'US.MSFT'])
+    expect(Object.keys(r.content.figures!.positions)).toEqual(['US.AAPL'])
+    expect(r.content.summary.split(/(?<=[.!?])\s+/)).toHaveLength(2)
+  })
+
   it('publishes a plain data brief when no model can answer, with no_view on every holding in the morning', async () => {
-    const r = await produceBrief(MORNING, { ...deps({ investments: async () => investments([position('US.NVDA', { day_change_pct: -10, last_price: 90 }), position('US.AMZN')]) }), resolve: async () => { throw new Error('No agent is set up.') }, tools, now: NOW })
+    const r = await produceBrief(MORNING, { ...deps({ fills: async () => { throw new Error('limit') }, investments: async () => investments([position('US.NVDA', { day_change_pct: -10, last_price: 90 }), position('US.AMZN')]) }), resolve: async () => { throw new Error('No agent is set up.') }, tools, now: NOW })
     expect(r.analysisError).toMatch(/No agent/)
+    expect(briefContentSchema.safeParse(r.content).success).toBe(true)
+    expect(r.content.figures).toMatchObject({
+      day: { changePct: -5, change: -400, currency: 'MYR' }, movers: [{ symbol: 'US.NVDA', changePct: -10 }],
+      positions: { 'US.NVDA': { salesRead: false, lastSale: null, trimShares: 3 } },
+    })
     expect(r.content.calls.map(c => [c.symbol, c.action])).toEqual([['US.NVDA', 'no_view'], ['US.AMZN', 'no_view']])
     expect(r.content.developments).toEqual([])
     expect(r.content.gaps).toContainEqual(expect.stringMatching(/analysis/i))

@@ -1,4 +1,4 @@
-import type { BriefContent, BriefSource } from '../../../types/briefs'
+import type { BriefContent, BriefFigures, BriefSource } from '../../../types/briefs'
 
 type Call = BriefContent['calls'][number]
 
@@ -24,6 +24,15 @@ export function briefContent(over: Partial<BriefContent> = {}): BriefContent {
     calls: [briefCall('US.AAA', 'trim'), briefCall('US.BBB', 'hold'), briefCall('US.CCC', 'no_view')],
     watch: ['US.BBB reports on Tuesday.'],
     gaps: [],
+    ...over,
+  }
+}
+
+export function briefFigures(over: Partial<BriefFigures> = {}): BriefFigures {
+  return {
+    day: { changePct: -0.84, change: -1234.4, currency: 'USD' },
+    movers: [{ symbol: 'US.AAA', changePct: -5.2 }, { symbol: 'US.BBB', changePct: 1.05 }],
+    positions: { 'US.AAA': { held: 4, trimShares: 1, lastSale: { date: '2026-12-14', shares: 1 }, salesRead: true } },
     ...over,
   }
 }

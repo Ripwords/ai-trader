@@ -345,14 +345,15 @@ def test_list_orders_returns_typed():
     assert o.status == "FILLED_ALL"
 
 
-def test_list_fills_returns_typed():
+@pytest.mark.parametrize(("qty", "expected"), [(5, 5), (1.0138, 1.0138), ("N/A", None)])
+def test_list_fills_returns_typed(qty, expected):
     _set_ctx(FakeTradeCtx(fills_payload=[
         {
             "deal_id": "fill-001",
             "order_id": "ord-001",
             "code": "US.NVDA",
             "trd_side": "SELL",
-            "qty": 5,
+            "qty": qty,
             "price": 115.0,
             "create_time": "2026-05-08 10:00:00",
         }
@@ -365,7 +366,7 @@ def test_list_fills_returns_typed():
     assert f.fill_id == "fill-001"
     assert f.order_id == "ord-001"
     assert f.side == "SELL"
-    assert f.qty == 5
+    assert f.qty == expected
     assert f.price == 115.0
 
 

@@ -172,14 +172,12 @@ Settings → **prompts** lists the instructions each model gets, grouped as Chat
 
 A brief says what changed for your holdings, what it means, and which calls need a decision. `/briefs` shows the newest finished one first, with the earlier ones beside it. On a phone they are below it, and **all briefs** near the top jumps to them. Once there is more than one kind of brief, a menu filters the list.
 
-A brief reads in this order:
+A brief reads in this order.
 
-1. The headline and a short summary. An event brief also says why it was raised.
-2. **Calls for you to decide**: buy, add, trim or sell. Each has its reason, what would prove it wrong ("Wrong if"), the price at the call, and a **review order** link when an order for it is waiting under Orders → Approvals.
-3. **What happened and what it means**: each development with how well it is sourced (confirmed, reported or speculative), whether it is new or already reported in an earlier brief, the strongest argument against the reading, and its sources with publisher and time.
-4. **Holds** with their reason (what would change each one, its price and sources are folded), then **what to watch**.
-5. **What not to rely on** lists missing data and warns when sources disagree.
-6. Holdings with **no view**, folded. No view means the evidence is too thin to judge.
+1. **Headline and summary.** The biggest news comes first. An event brief says **Why now**. The summary explains what moved your money and why. When figures are available, the next line shows the change in your investments since the previous close and up to four holdings that moved the total most.
+2. **What happened** covers up to four developments, new stories first. Each explains the effect on your holdings. Stories marked **Reported** or **Speculative** have weaker evidence. Open **why, and sources** for the counterpoint, affected holdings and sources.
+3. **To decide** lists each buy, add, trim or sell and its reason. Where known, you see how many shares a trim or sale affects and when you last sold. **Review order** opens Orders → Approvals for a pending order. Open **details** for confidence, what would prove the call wrong, the price, grades and sources. If no call needs a decision, the brief says so.
+4. **Holds**, **holdings with no view**, **things to watch** and **things not to rely on** are folded below the decisions. Open a section to see the reasons for holding, where evidence was too thin to judge, upcoming events or gaps in the evidence.
 
 With **Queue orders for approval** on, an order can arrive a few minutes after the brief, especially if a research debate is still running. While the page is visible, it checks each minute for an order on an unanswered buy, add, trim or sell. These checks stop 24 hours after the first call. The **review order** link appears without a reload. The page keeps following an order while it waits for approval or is being submitted.
 
@@ -187,13 +185,17 @@ With **Queue orders for approval** on, an order can arrive a few minutes after t
 
 The analyst checks up to 20 holdings per brief, prioritising larger positions and bigger moves. If that leaves some out, the brief says how many it checked.
 
+The app reads the last 90 days of trades across live moomoo accounts. If you sold shares in the last 30 days, another trim or sale requires a filing or news about that holding published after your sale. Valuation alone is insufficient. If a fill or account could not be read, the brief flags the gap and still applies this check to every sale it could read.
+
+A trim sells a third of the holding rounded down to whole board lots. With four US shares that means selling one. With two, a third is below the minimum sale, so the analyst cannot suggest a trim. A sell means closing the position.
+
 For each company, the analyst weighs the price against trailing and expected earnings, revenue and earnings growth against the same quarter last year, and measures of business quality such as operating margin, net margin and debt relative to equity. For a fund, the valuation evidence is limited to the earnings multiple of its holdings and where its price sits in the past year's range.
 
 Free cash flow covers the year to the latest available reporting date. For US companies the app reads SEC filings. Elsewhere, or if the SEC data is unavailable, it uses reported cash flow statements from Yahoo Finance. The analyst gets no free cash flow figure for banks, other lenders or insurers.
 
 The analyst also gets the latest research debate when available, including its rating, any downgrade on valuation grounds, the verdict for your position and how long ago it finished. A debate over seven days old is background only.
 
-Missing figures are marked **Not available** in the evidence. If the valuation or the latest debate could not be read, **What not to rely on** names the affected holdings. A stock with no debate yet gets no warning for that alone. When the evidence is missing or contradictory, such as when there are no valuation figures at all, the analyst is asked to say **no view** and explain why.
+Missing figures are marked **Not available** in the evidence. If the valuation or the latest debate could not be read, the **not to rely on** section names the affected holdings. A stock with no debate yet gets no warning for that alone. When the evidence is missing or contradictory, such as when there are no valuation figures at all, the analyst is asked to say **no view** and explain why.
 
 ### When briefs are written
 
@@ -210,7 +212,7 @@ Missing figures are marked **Not available** in the evidence. If the valuation o
 - **Closed days.** No session briefs at weekends. If the latest index quote is from another date, the brief is skipped and the page says the market was closed. If the index cannot be read, the brief runs and flags the uncertainty. Early closes are not known, so that day's close brief comes at the usual time.
 - **Late starts.** Briefs are written one at a time. One that cannot start in time is listed as not written: 45 minutes for open and midday, 1 hour for events, 4 hours for the morning and 6 hours for the close. A brief that fails is tried once more, then shown as failed. A failed morning brief is also reported at the top of `/briefs`.
 - **Run one now.** **run morning brief** queues an extra morning brief for the next free minute. Today's scheduled one still comes. While a morning brief is waiting or being written, asking again adds nothing. One that waited past its start limit or stopped responding does not count.
-- **Data only.** If the analyst cannot finish, the brief lists the data that was gathered, and its headline and summary say there is no analysis. It has no calls and no list of holdings without a view.
+- **Data only.** If the analyst cannot finish, the page marks the brief **Data only** and opens the gaps for you. You can expand **sources not judged** when available. There are no decisions or holdings listed as having no view.
 
 **Event briefs.** Every 5 minutes while a market you hold is open, the server compares live quotes without calling a model. It raises a brief when a holding moves at least twice its 60-day daily volatility and moves the investments total by 0.25% or more, or when the investments total is down at least 1.5% on the day and moves in open markets alone account for a drop of at least 1.5%. New 8-K, 10-Q, 10-K and 6-K filings for US holdings are checked every 30 minutes, at any hour. Each trigger fires once per symbol per day, with at most 3 event briefs a day. Stale quotes never trigger one.
 
@@ -251,7 +253,7 @@ A call is buy, add, hold, trim or sell on one symbol. Its confidence is the anal
 - **Markets** for the session briefs: follow your holdings, or choose.
 - **Queue orders for approval**: whether calls may add orders to Orders → Approvals. Turning this or **Write briefs** off expires the brief orders still waiting there at the next five-minute check.
 
-Finished briefs, data-only and event ones included, are sent by email and push. The email has the headline, summary, calls to decide, developments and gaps; the push has the headline and the start of the summary, and opens the brief. The push starts with **Data only.** or **Some data was missing.** when that is so. Failed and skipped briefs are not sent. Turn delivery off with the **Briefs** switch under Settings → **notifications**; the briefs themselves are still written.
+Finished briefs, data-only and event ones included, are sent by email and push. The email gives the headline and summary, the event trigger when relevant, the figures, **What happened** with up to one source per story, then **To decide** with the reasons. It counts gaps and links to the full brief for details. The push shows the headline and the start of the summary and opens the brief. The push starts with **Data only.** or **Some data was missing.** when that is so. Failed and skipped briefs are not sent. Turn delivery off with the **Briefs** switch under Settings → **notifications**; the briefs themselves are still written.
 
 ### What briefs cost
 

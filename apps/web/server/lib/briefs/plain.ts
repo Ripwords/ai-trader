@@ -2,37 +2,42 @@ import type { BriefContent } from '../../../types/briefs'
 import { toYahooSymbol } from '../yahoo'
 import type { Dossier } from './gather'
 
-type Kept = Pick<BriefContent, 'developments' | 'calls'>
-
 const signed = (n: number) => `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`
 
-/** "Hold NVDA, AMZN. Trim AMD." Null when no call takes a view. */
-function callsInWords(calls: BriefContent['calls']): string | null {
-  const byAction = new Map<string, string[]>()
-  for (const { action, symbol } of calls) if (action !== 'no_view') byAction.set(action, [...(byAction.get(action) ?? []), toYahooSymbol(symbol)])
-  return [...byAction].map(([action, symbols]) => `${action[0]!.toUpperCase()}${action.slice(1)} ${symbols.join(', ')}`).join('. ') || null
+/** Stop before the first word that would cross a limit. Prefer a complete sentence. */
+export function shorten(text: string, chars: number): string {
+  text = text.trim()
+  if (text.length <= chars) return text
+  let end = 0
+  let sentence = 0
+  for (const match of text.matchAll(/\S+/g)) {
+    const word = match[0]
+    const next = match.index + word.length
+    if (next > chars) {
+      if (sentence) return text.slice(0, sentence)
+      const head = text.slice(0, end)
+      return `${head.length < chars ? head : head.replace(/\s*\S+$/, '')}…`
+    }
+    end = next
+    if (/[.!?]["”’)]?$/.test(word) && !/^(?:[A-Z]\.){2,}$/.test(word)) {
+      sentence = end
+    }
+  }
+  return text
 }
 
-/** What the account did, in sentences the app writes itself. */
-export function dataInWords(d: Dossier): string {
+export const clipGap = (gap: string): string => shorten(gap, 160)
+
+/** A headline and summary from the items that passed their checks, so that nothing rejected lives on in prose. */
+export function plainIntroduction(d: Dossier, developments: BriefContent['developments']): Pick<BriefContent, 'headline' | 'summary'> {
   const inv = d.investments
   const move = inv?.total_day_change_pct ?? null
-  return [
+  const summary = [
     inv === null ? 'The investments could not be read.' : `${inv.positions.length} holding${inv.positions.length === 1 ? '' : 's'}${move === null ? '' : `, ${signed(move)} together since the previous close`}.`,
     ...(d.movers.length ? [`Largest effects: ${d.movers.slice(0, 3).map(m => `${toYahooSymbol(m.symbol)} ${signed(m.changePct)}`).join(', ')}.`] : []),
   ].join(' ')
-}
-
-/** A headline and summary from the items that passed their checks, so that nothing rejected lives on in prose. */
-export function plainIntroduction(d: Dossier, { developments, calls }: Kept): Pick<BriefContent, 'headline' | 'summary'> {
-  const views = callsInWords(calls)
-  const move = d.investments?.total_day_change_pct ?? null
   return {
-    headline: developments[0]?.title ?? (views && views.length <= 160 ? views : null) ?? (move === null ? 'No new view today' : `Investments ${signed(move)} since the previous close`),
-    summary: [
-      ...(views ? [`${views}.`] : []),
-      ...(developments.length ? [`${developments.slice(0, 4).map(x => x.title.replace(/[.\s]+$/, '')).join('. ')}.`] : []),
-      dataInWords(d),
-    ].join(' ').slice(0, 1200),
+    headline: developments[0]?.title ?? (move === null ? 'The investment move is unknown' : `Investments ${signed(move)} since the previous close`),
+    summary: shorten(summary, 320),
   }
 }

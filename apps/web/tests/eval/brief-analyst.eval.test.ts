@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { ToolSet } from 'ai'
 import type { BriefContent } from '../../types/briefs'
-import { BRIEF_CASES, dossierFor } from './support/brief-dossiers'
+import { BRIEF_CASES, dossierFor, filingReader } from './support/brief-dossiers'
 import { EVAL_ENABLED, RUNS, SCENARIO_TIMEOUT_MS, saveReport } from './support/harness'
 
 /**
@@ -12,7 +12,7 @@ import { EVAL_ENABLED, RUNS, SCENARIO_TIMEOUT_MS, saveReport } from './support/h
  *
  *   EVAL_LLM=1 DATABASE_URL=... ENCRYPTION_KEY=... npx vitest run tests/eval/brief-analyst
  *
- * Costs two or three model calls per run: 6 scenarios x EVAL_RUNS (default 3).
+ * Costs two or three model calls per run: 8 scenarios x EVAL_RUNS (default 3).
  */
 
 vi.mock('../../server/lib/llm-cost', () => ({ recordUsageSafely: async () => {} }))
@@ -49,13 +49,23 @@ d('brief analyst', () => {
     for (let run = 0; run < RUNS; run++) {
       const dossier = await dossierFor(c)
       try {
-        briefs.push({ dossier, content: await analyse(dossier, { resolve: () => resolveAgent('brief'), tools: emptyTools, news: async () => ({ ticker: [], macro: [], contextual: [] }) }) })
+        briefs.push({ dossier, content: await analyse(dossier, { resolve: () => resolveAgent('brief'), tools: emptyTools, news: async () => ({ ticker: [], macro: [], contextual: [] }), readFiling: filingReader(c) }) })
       }
       catch (err) {
         failures.push(err instanceof Error ? err.message : String(err))
       }
     }
-    const passed = Object.entries(c.checks).map(([name, check]) => [name, briefs.filter(b => check(b.content, b.dossier)).length] as const)
+    const checks = {
+      ...c.checks,
+      'keeps the brief short': (b: BriefContent) => {
+        // Like the app, which asks for a shorter text only when it is over the limit by more than a quarter.
+        const over = (s: string, limit: number) => s.trim().split(/\s+/).length > limit * 1.25
+        return !over(b.headline, 11) && !over(b.summary, 40) && b.developments.length <= 4 && b.watch.length <= 3
+          && b.developments.every(x => !over(x.title, 11) && !over(x.meaning, 29) && !over(x.counterpoint, 19))
+          && b.calls.every(x => !over(x.reason, 24) && !over(x.invalidation, 14))
+      },
+    }
+    const passed = Object.entries(checks).map(([name, check]) => [name, briefs.filter(b => check(b.content, b.dossier)).length] as const)
     results.push({ id: c.id, rates: Object.fromEntries(passed.map(([name, n]) => [name, `${n}/${RUNS}`])), failures, briefs: briefs.map(b => b.content) })
     const floor = Math.ceil((RUNS * 2) / 3)
     expect(passed.filter(([, n]) => n < floor).map(([name, n]) => `${name} ${n}/${RUNS}`), failures.join('\n')).toEqual([])

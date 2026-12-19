@@ -81,14 +81,15 @@ def test_list_history_orders_raises_on_error():
         adapter.list_history_orders(acc_id="12345", trd_env="SIMULATE")
 
 
-def test_list_history_fills_returns_typed_and_forwards_range():
+@pytest.mark.parametrize(("qty", "expected"), [(5, 5), (0.0138, 0.0138), ("N/A", None)])
+def test_list_history_fills_returns_typed_and_forwards_range(qty, expected):
     ctx = FakeHistoryTradeCtx(fills_payload=[
         {
             "deal_id": "fill-h1",
             "order_id": "ord-h1",
             "code": "US.NVDA",
             "trd_side": "SELL",
-            "qty": 5,
+            "qty": qty,
             "price": 115.0,
             "create_time": "2026-06-21 10:00:00",
         }
@@ -103,6 +104,7 @@ def test_list_history_fills_returns_typed_and_forwards_range():
     assert f.fill_id == "fill-h1"
     assert f.order_id == "ord-h1"
     assert f.side == "SELL"
+    assert f.qty == expected
     assert ctx.history_deal_kwargs["start"] == "2026-06-18"
     assert ctx.history_deal_kwargs["end"] == "2026-07-18"
     assert ctx.history_deal_kwargs["acc_id"] == 12345

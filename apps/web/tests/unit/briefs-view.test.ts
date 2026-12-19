@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { callPriceLine, detailPollMs, gradeLine, listPollMs, parseBriefsTab, proposalLine, statusNote, verdictNote } from '../../app/utils/briefs-view'
+import { callPriceLine, detailPollMs, gradeLine, listPollMs, parseBriefsTab, proposalLine, reviewLabel, statusNote, TEXT_LIMITS, verdictNote } from '../../app/utils/briefs-view'
 import { timezoneOptions } from '../../app/utils/settings-view'
 
 const tally = { total: 0, right: 0, wrong: 0, flat: 0, ratePct: null }
@@ -53,6 +53,14 @@ describe('proposalLine', () => {
     expect(proposalLine({ ...p, error })).toBe(`An order to sell 10 may or may not have been placed. Check Orders → Active before trying again. Details: ${error}`)
     expect(proposalLine({ ...p, error: null })).toBe('An order to sell 10 may or may not have been placed. Check Orders → Active before trying again.')
   })
+})
+
+it('names the order behind the review button', () => {
+  expect(reviewLabel({ side: 'BUY', qty: 1200 })).toBe('review order to buy 1,200')
+})
+
+it('clamps only what is longer than a brief may be today', () => {
+  for (const limit of Object.values(TEXT_LIMITS)) expect(limit).toBeLessThan(400)
 })
 
 it('marks grades before the last as progress, not a verdict', () => {

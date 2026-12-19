@@ -100,7 +100,7 @@ class Fill(BaseModel):
     order_id: str
     code: str
     side: Literal["BUY", "SELL"]
-    qty: int
+    qty: float | None
     price: float
     fill_at: datetime
 

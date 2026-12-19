@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { briefMessage, type BriefToSend } from '../../server/lib/briefs/message'
 import { DATA_ONLY_GAP } from '../../server/lib/briefs/present'
 import { pushPayload } from '../../server/lib/notifications-messages'
-import { briefCall, briefContent, briefSource } from './support/brief-fixtures'
+import { briefCall, briefContent, briefFigures, briefSource } from './support/brief-fixtures'
 
 const brief: BriefToSend = {
   id: 'b1', kind: 'morning', market: null, localDate: '2026-12-19', trigger: null, content: briefContent(), sources: [briefSource('s1')],
@@ -16,15 +16,43 @@ describe('briefMessage', () => {
     expect(pushPayload(m)).toEqual({ title: m.subject, body: 'Two holdings are exposed.', url: '/briefs/b1', tag: 'brief:b1' })
   })
 
-  it('carries the summary, decisions, developments and link in both bodies', () => {
+  it('pushes only the first sentence of the summary, and emails all of it', () => {
+    const m = briefMessage({ ...brief, content: briefContent({ summary: 'Two holdings are exposed. Nothing else moved.', gaps: ['x'] }) }, APP)
+    expect(pushPayload(m).body).toBe('Some data was missing. Two holdings are exposed.')
+    for (const body of [m.bodyText, m.bodyHtml]) expect(body).toContain('Nothing else moved.')
+  })
+
+  it('reads headline, summary, figures, what happened, to decide, then the link, in both bodies', () => {
+    const m = briefMessage({ ...brief, content: briefContent({ figures: briefFigures() }) }, APP)
+    for (const body of [m.bodyText, m.bodyHtml]) {
+      const order = [
+        'Two holdings are exposed.', 'Investments -0.84% (-USD 1,234) · US.AAA -5.20% · US.BBB +1.05%',
+        'New export licence rule', 'Sales to one region need a licence.', 'https://news.example.com/s1',
+        'Trim US.AAA', 'sell 1 of 4 shares · you sold 1 on 14 Dec', 'reason for US.AAA', `${APP}/briefs/b1`,
+      ].map(t => body.indexOf(t))
+      expect(order).not.toContain(-1)
+      expect(order).toEqual([...order].sort((x, y) => x - y))
+    }
+  })
+
+  it('leaves the rest to the page', () => {
     const m = briefMessage(brief, APP)
     for (const body of [m.bodyText, m.bodyHtml]) {
-      for (const text of [
-        'Two holdings are exposed.', 'Trim US.AAA', 'confidence 60%', 'reason for US.AAA', 'limit for US.AAA',
-        'New export licence rule', 'Confirmed', 'Sales to one region need a licence.', 'The rule was expected.', 'Example News',
-        'https://news.example.com/s1', `${APP}/briefs/b1`,
-      ]) expect(body).toContain(text)
-      expect(body).not.toContain('reason for US.BBB')
+      for (const text of ['US.BBB', 'US.CCC', 'The rule was expected.', 'limit for US.AAA', 'confidence', 'Confirmed', 'Investments', 'not to rely on']) {
+        expect(body).not.toContain(text)
+      }
+    }
+  })
+
+  it('marks thin evidence, and puts what was already reported last', () => {
+    const [first] = briefContent().developments
+    const m = briefMessage({ ...brief, content: briefContent({ developments: [
+      { ...first!, title: 'Old story', isNew: false }, { ...first!, title: 'Rumoured deal', evidence: 'speculative' },
+    ] }) }, APP)
+    for (const body of [m.bodyText, m.bodyHtml]) {
+      expect(body).toContain('Speculative')
+      expect(body).toContain('already reported')
+      expect(body.indexOf('Rumoured deal')).toBeLessThan(body.indexOf('Old story'))
     }
   })
 
@@ -52,13 +80,18 @@ describe('briefMessage', () => {
     expect(m.subject).not.toMatch(/[\r\n]/)
   })
 
-  it('labels warnings in both bodies and says when nothing needs a decision', () => {
-    const m = briefMessage({ ...brief, content: briefContent({ calls: [], gaps: ['Filings could not be read.'] }) }, null)
-    expect(m.bodyText).toContain('No call needs a decision.')
-    expect(m.bodyText).toContain('WHAT NOT TO RELY ON')
-    expect(m.bodyHtml).toContain('What not to rely on')
-    expect(m.bodyText).toContain('Filings could not be read.')
-    expect(m.bodyHtml).not.toContain('href="/briefs')
+  it('counts what not to rely on in one line that opens the page, and says when nothing needs a decision', () => {
+    const send = (gaps: string[], app: string | null) => briefMessage({ ...brief, content: briefContent({ calls: [], gaps }) }, app)
+    const m = send(['Filings could not be read.', 'News was late.'], APP)
+    for (const body of [m.bodyText, m.bodyHtml]) {
+      expect(body).toContain('No call needs a decision.')
+      expect(body).toContain('2 things not to rely on')
+      expect(body).not.toContain('Filings could not be read.')
+    }
+    expect(m.bodyHtml).toMatch(/<a href="https:\/\/t\.example\.com\/briefs\/b1"[^>]*>2 things not to rely on<\/a>/)
+    const unlinked = send(['Filings could not be read.'], null)
+    expect(unlinked.bodyHtml).toContain('1 thing not to rely on')
+    expect(unlinked.bodyHtml).not.toContain('href="/briefs')
   })
 
   it('leaves it to the headline and summary to say a brief is data only, and never calls it quiet', () => {
@@ -68,12 +101,9 @@ describe('briefMessage', () => {
     const bare = send([DATA_ONLY_GAP])
     expect(bare.bodyHtml).not.toContain('Data only')
     for (const body of [bare.bodyText, bare.bodyHtml]) {
-      for (const repeat of ['No call needs a decision.', 'could not be completed', 'US.AAA']) expect(body).not.toContain(repeat)
-      expect(body).not.toMatch(/what not to rely on/i)
+      for (const absent of ['No call needs a decision.', 'could not be completed', 'US.AAA', 'not to rely on']) expect(body).not.toContain(absent)
     }
-    const partial = send(['Filings could not be read.', DATA_ONLY_GAP])
-    expect(partial.bodyText).toContain('- Filings could not be read.')
-    expect(partial.bodyText).not.toContain('could not be completed')
+    expect(send(['Filings could not be read.', DATA_ONLY_GAP]).bodyText).toContain('1 thing not to rely on')
   })
 
   it('opens the push with a warning when the brief is data only or has gaps, and not the email', () => {
@@ -87,14 +117,15 @@ describe('briefMessage', () => {
     expect(push(['Filings could not be read.', DATA_ONLY_GAP])).toBe('Data only. Two holdings are exposed.')
   })
 
-  it('links each source by its title and names the publisher after it', () => {
+  it('gives each item one source, the first with a safe link, with its publisher', () => {
     const content = briefContent()
     content.developments[0]!.sourceIds = ['s1', 's2', 's3']
-    const m = briefMessage({ ...brief, content, sources: [briefSource('s1'), briefSource('s2'), briefSource('s3', { publisher: null, kind: 'filing' })] }, null)
-    for (const [id, publisher] of [['s1', 'Example News'], ['s2', 'Example News'], ['s3', 'filing']]) {
-      expect(m.bodyHtml).toMatch(new RegExp(`<a href="https://news.example.com/${id}"[^>]*>story ${id}</a> · ${publisher}`))
-      expect(m.bodyText).toContain(`story ${id} · ${publisher}: https://news.example.com/${id}`)
-    }
+    const m = briefMessage({
+      ...brief, content, sources: [briefSource('s1', { url: 'javascript:alert(1)' }), briefSource('s2', { publisher: null, kind: 'filing' }), briefSource('s3')],
+    }, null)
+    expect(m.bodyHtml).toMatch(/<a href="https:\/\/news\.example\.com\/s2"[^>]*>story s2<\/a> · filing/)
+    expect(m.bodyText).toContain('story s2 · filing: https://news.example.com/s2')
+    for (const body of [m.bodyText, m.bodyHtml]) expect(body).not.toMatch(/story s[13]/)
   })
 
   it('names the market of a session brief and the reason for an event brief', () => {

@@ -1,10 +1,10 @@
-import type { BriefKind, BriefView, CallAction, Market } from '../../../types/briefs'
+import type { BriefFigures, BriefKind, BriefView, CallAction, Market } from '../../../types/briefs'
 import type { TtmCashflow } from '../cashflow-series'
 import type { ContextualNews, MacroNews } from '../contextual-news'
 import type { EarningsSurprise } from '../earnings-surprise'
 import type { FedRelease } from '../fed-releases'
 import type { FullPortfolio } from '../holdings'
-import type { InvestmentPortfolio, InvestmentPosition } from '../investment-portfolio'
+import type { BrokerSnapshot, InvestmentPortfolio, InvestmentPosition } from '../investment-portfolio'
 import { buildPlanningSummary, type PlanningSettings, type PlanningSummary } from '../planning'
 import type { NewsResult } from '../search'
 import type { RecentFiling } from '../sec-edgar'
@@ -12,6 +12,7 @@ import { untilAborted, within } from '../within'
 import { toYahooSymbol, type FinancialMetrics } from '../yahoo'
 import { EvidenceBook, parseWhen, type EvidenceStore, type RawEvidence } from './evidence'
 import { symbolKey } from './listing'
+import { boardLot, describeTrades, tradesBySymbol, type PositionEvidence, type Trade } from './positions'
 import { mentionsSymbol } from './subjects'
 import { describeDebate, describeValuation, type LatestDebate } from './valuation'
 
@@ -55,6 +56,8 @@ export interface BriefHistory {
 /** Every outside read a brief makes. Each throws, or never answers, when it fails. */
 export interface GatherSources {
   investments(): Promise<InvestmentPortfolio>
+  fills(args: { acc_id: string; trd_env: 'REAL'; start: string; end: string }): Promise<Trade[]>
+  lotSize(symbol: string): Promise<number | null>
   netWorth(): Promise<FullPortfolio>
   planSettings(): Promise<PlanningSettings>
   memories(): Promise<string[]>
@@ -109,6 +112,7 @@ export interface Dossier {
   monthlyContribution: number | null
   /** Null when the settings could not be read: then nothing may be traded. */
   lockedSymbols: readonly string[] | null
+  positions: Map<string, PositionEvidence>
   movers: Mover[]
   upcoming: Array<{ symbol: string; date: string }>
   memories: string[]
@@ -273,6 +277,18 @@ function moversOf(inv: InvestmentPortfolio | null): Mover[] {
     .slice(0, 5)
 }
 
+export function figuresOf(d: Dossier): BriefFigures {
+  const inv = d.investments
+  const scope = new Set(inScope(d.brief, inv?.positions ?? []))
+  return {
+    day: inv ? { changePct: inv.total_day_change_pct, change: inv.total_day_change_reporting, currency: inv.reporting_currency } : null,
+    movers: d.movers.slice(0, 4).map(({ symbol, changePct }) => ({ symbol, changePct })),
+    positions: Object.fromEntries([...d.positions]
+      .filter(([symbol, p]) => scope.has(symbol) && p.facts.held > 0)
+      .map(([symbol, p]) => [symbol, p.facts])),
+  }
+}
+
 /** The story each earlier brief put in front of the owner, not everything it had read. */
 function citedBefore(previous: readonly PreviousBrief[]) {
   return previous.flatMap((b) => {
@@ -328,11 +344,34 @@ export async function gather(request: BriefRequest, deps: GatherDeps): Promise<D
   if (netWorth?.positions_unavailable) gaps.push('Ghostfolio\'s holdings could not be read, so your allocation against its targets is missing.')
   const plan = netWorth && settings && !netWorth.positions_unavailable ? buildPlanningSummary(netWorth, settings) : null
   const quotes = new Map<string, Quote>()
+  const positions = new Map<string, PositionEvidence>()
   if (investments) {
+    const start = isoDay(new Date(now.getTime() - 90 * DAY_MS))
+    const end = isoDay(now)
+    // Both lists come from the portfolio's REAL, non-IPO filter.
+    const accounts = [...new Set([...investments.accounts, ...investments.unread_accounts])]
+    const lots = new Map<string, number>()
+    const missingLots: string[] = []
+    const [historyReads] = await Promise.all([
+      Promise.all(accounts.map(acc_id => attempt(() => sources.fills({ acc_id, trd_env: 'REAL', start, end }), ACCOUNTS_MS))),
+      eachLimited(investments.positions, PARALLEL_READS, async ({ symbol }) => {
+        const lot = boardLot(symbol) ?? (await attempt(() => sources.lotSize(symbol), ACCOUNTS_MS))?.value
+        if (lot && lot > 0 && Number.isSafeInteger(lot)) lots.set(symbol, lot)
+        else missingLots.push(symbol)
+      }),
+    ])
+    const complete = accounts.length > 0 && historyReads.every(r => Array.isArray(r?.value))
+    if (!complete) gaps.push('Recent trade history could not be read for every account, so a call may repeat a sale.')
+    if (missingLots.length) gaps.push(`The lot size could not be read for ${nameList(missingLots)}, so a trim cannot be sized.`)
+    const { daily, incomplete } = tradesBySymbol(historyReads.flatMap(r => Array.isArray(r?.value) ? r.value : []), start, end)
     book.addData({ id: 'data-investments', title: 'Your investments (moomoo)', url: '/portfolio', excerpt: describeInvestments(investments), withoutAmounts: null, symbols: [] })
     for (const p of investments.positions) {
       if (p.last_price > 0) quotes.set(p.symbol, { price: p.last_price, previousClose: p.prev_close, currency: p.currency, changePct: p.day_change_pct })
-      book.addData({ id: `data-position-${p.symbol}`, title: `${ticker(p.symbol)} position and price`, url: `/research/${p.symbol}`, excerpt: describePosition(p), withoutAmounts: describeWeight(p), symbols: [p.symbol] })
+      const unreadable = incomplete.has(p.symbol)
+      if (unreadable) gaps.push(`Trade history for ${ticker(p.symbol)} includes an unreadable quantity, so a call may repeat a sale.`)
+      const position = describeTrades(p.qty, lots.get(p.symbol) ?? null, daily.get(p.symbol) ?? [], complete && !unreadable)
+      positions.set(p.symbol, position)
+      book.addData({ id: `data-position-${p.symbol}`, title: `${ticker(p.symbol)} position and price`, url: `/research/${p.symbol}`, excerpt: `${describePosition(p)}; ${position.text}`, withoutAmounts: describeWeight(p), symbols: [p.symbol] })
     }
   }
   if (netWorth) {
@@ -485,7 +524,7 @@ export async function gather(request: BriefRequest, deps: GatherDeps): Promise<D
     brief, now, investments, netWorth, plan,
     monthlyContribution: settings && settings.monthly_contribution > 0 ? settings.monthly_contribution : null,
     lockedSymbols: settings ? settings.locked_symbols.map(symbolKey) : null,
-    movers: moversOf(investments),
+    positions, movers: moversOf(investments),
     upcoming: upcoming.sort((a, b) => a.date.localeCompare(b.date)),
     memories: memories ?? [],
     previous: previous ?? [],
@@ -502,6 +541,11 @@ const FILING_EXCERPT_CHARS = 5_000
 export function liveSources(): GatherSources {
   return {
     investments: async () => (await import('../investment-portfolio')).getInvestmentPortfolio(),
+    fills: async args => (await import('../../llm/http')).getApiClient().listHistoryFills(args),
+    lotSize: async (code) => {
+      const snap: BrokerSnapshot = await (await import('../../llm/http')).getApiClient().getSnapshot({ code })
+      return snap.lotSize ?? null
+    },
     netWorth: async () => (await import('../portfolio-cache')).getFullPortfolioCached(),
     planSettings: async () => (await import('../planning-settings')).getPlanningSettings(),
     memories: async () => {

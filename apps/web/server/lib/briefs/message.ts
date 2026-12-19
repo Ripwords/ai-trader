@@ -1,11 +1,13 @@
 /**
- * The notification for a finished brief. Model and source text is untrusted:
+ * The notification for a finished brief: the news and what to decide. The
+ * page holds the rest. Model and source text is untrusted:
  * every piece goes through escapeHtml, and links through safeHref.
  */
 import type { BriefContent, BriefSource } from '../../../types/briefs'
 import { absolute, clip, emailShell, escapeHtml, type NotificationMessage } from '../notifications-messages'
 import {
-  ACTION_LABELS, briefTitle, callGroups, describeTrigger, EVIDENCE_LABELS, formatLocalDate, isDataOnly, publisherOf, readGaps, safeHref,
+  ACTION_LABELS, briefTitle, callGroups, countOf, describeTrigger, EVIDENCE_LABELS, figureItems, firstSentence, formatLocalDate, isDataOnly,
+  newestFirst, positionNotes, publisherOf, readGaps, safeHref,
 } from './present'
 import type { ClaimedBrief } from './store'
 
@@ -42,8 +44,10 @@ export function briefMessage(brief: BriefToSend, appUrl: string | null): Notific
   const reason = describeTrigger(brief.trigger)
 
   const gaps = readGaps(content)
-  // The push shows only the first paragraph, so what is missing goes ahead of the summary.
-  const text: string[] = [`${dataOnly ? 'Data only. ' : gaps.length ? 'Some data was missing. ' : ''}${summary}`]
+  // The push shows only the first paragraph, so what is missing goes ahead of the summary and the rest after it.
+  const lead = firstSentence(summary)
+  const text: string[] = [`${dataOnly ? 'Data only. ' : gaps.length ? 'Some data was missing. ' : ''}${lead}`]
+  if (lead !== summary) text.push(summary.slice(lead.length).trim())
   const html: string[] = [
     p(escapeHtml(`${title} · ${formatLocalDate(brief.localDate)}`), MUTED),
     `<h1 style="margin:0 0 14px;font-size:21px;line-height:1.3;color:${INK};overflow-wrap:anywhere">${escapeHtml(headline)}</h1>`,
@@ -54,39 +58,50 @@ export function briefMessage(brief: BriefToSend, appUrl: string | null): Notific
     html.push(labelled('Why now:', reason))
   }
 
-  if (decisions.length) {
-    text.push('CALLS FOR YOU TO DECIDE')
-    html.push(h2('Calls for you to decide'))
-    for (const call of decisions) {
-      const heading = `${ACTION_LABELS[call.action]} ${call.symbol}, confidence ${call.confidence}%`
-      text.push(`${heading}\n${call.reason}\nWrong if: ${call.invalidation}`)
-      html.push(h3(heading), p(escapeHtml(call.reason)), labelled('Wrong if:', call.invalidation))
-    }
-  }
-  else if (!dataOnly) {
-    text.push('No call needs a decision.')
-    html.push(p('No call needs a decision.'))
+  const figures = figureItems(content.figures).map(f => `${f.label} ${f.value}`).join(' · ')
+  if (figures) {
+    text.push(figures)
+    html.push(p(escapeHtml(figures), INK))
   }
 
   if (content.developments.length) {
-    text.push('WHAT HAPPENED AND WHAT IT MEANS')
-    html.push(h2('What happened and what it means'))
-    for (const d of content.developments) {
-      const status = `${EVIDENCE_LABELS[d.evidence]} · ${d.isNew ? 'new' : 'already reported'}${d.symbols.length ? ` · ${d.symbols.join(', ')}` : ''}`
-      const cited = d.sourceIds.flatMap((id) => {
+    text.push('WHAT HAPPENED')
+    html.push(h2('What happened'))
+    for (const d of newestFirst(content.developments)) {
+      const status = [d.evidence === 'confirmed' ? '' : EVIDENCE_LABELS[d.evidence], d.isNew ? '' : 'already reported'].filter(Boolean)
+      const [cited] = d.sourceIds.flatMap((id) => {
         const source = sources.get(id)
         const at = source && safeHref(source.url)
         return source && at ? [{ at, title: source.title, publisher: publisherOf(source) }] : []
       })
-      text.push([d.title, status, d.meaning, `On the other hand: ${d.counterpoint}`, ...cited.map(c => `${c.title} · ${c.publisher}: ${c.at}`)].join('\n'))
-      html.push(h3(d.title), p(escapeHtml(status), MUTED), p(escapeHtml(d.meaning)), labelled('On the other hand:', d.counterpoint))
-      for (const c of cited) html.push(p(`${link(c.at, c.title)} · ${escapeHtml(c.publisher)}`, MUTED))
+      text.push([
+        d.title, d.meaning, ...(status.length ? [status.join(' · ')] : []), ...(cited ? [`${cited.title} · ${cited.publisher}: ${cited.at}`] : []),
+      ].join('\n'))
+      html.push(h3(d.title), p(escapeHtml(d.meaning)))
+      const foot = [...status.map(escapeHtml), ...(cited ? [link(cited.at, cited.title), escapeHtml(cited.publisher)] : [])]
+      if (foot.length) html.push(p(foot.join(' · '), MUTED))
     }
   }
 
+  if (decisions.length) {
+    text.push('TO DECIDE')
+    html.push(h2('To decide'))
+    for (const call of decisions) {
+      const heading = `${ACTION_LABELS[call.action]} ${call.symbol}`
+      const notes = positionNotes(call, content.figures).join(' · ')
+      text.push([heading, ...(notes ? [notes] : []), call.reason].join('\n'))
+      html.push(h3(heading), ...(notes ? [p(escapeHtml(notes), MUTED)] : []), p(escapeHtml(call.reason)))
+    }
+  }
+  else if (!dataOnly) {
+    text.push('No call needs a decision.')
+    html.push(p('No call needs a decision.', MUTED))
+  }
+
   if (gaps.length) {
-    text.push(['WHAT NOT TO RELY ON', ...gaps.map(g => `- ${g}`)].join('\n'))
-    html.push(h2('What not to rely on'), ...gaps.map(g => p(escapeHtml(g))))
+    const line = `${countOf(gaps.length, 'thing', 'things')} not to rely on`
+    text.push(line)
+    html.push(p(href ? link(href, line) : line, MUTED))
   }
 
   if (href) {

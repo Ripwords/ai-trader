@@ -1,9 +1,9 @@
-import type { SafeParseReturnType, ZodIssue, ZodType } from 'zod'
+import { z, type ZodString, type ZodType } from 'zod'
 import { briefContentSchema, type BriefContent } from '../../../types/briefs'
 import type { EvidenceItem } from './evidence'
 import type { Dossier } from './gather'
 import { parseListing, symbolKey } from './listing'
-import { plainIntroduction } from './plain'
+import { clipGap, plainIntroduction, shorten } from './plain'
 import { wrongPrice } from './prices'
 import { mentionsSymbol } from './subjects'
 
@@ -44,37 +44,6 @@ function knownSymbol(d: Dossier, raw: string): string | null {
   return known ? key : null
 }
 
-/** Cut at the end of a sentence when there is one late enough, else at a word. */
-function clip(text: string, max: number): string {
-  const head = text.slice(0, max)
-  const sentence = Math.max(head.lastIndexOf('. '), head.lastIndexOf('! '), head.lastIndexOf('? '))
-  if (sentence > max * 0.6) return head.slice(0, sentence + 1)
-  return `${head.slice(0, max - 1).replace(/\s+\S*$/, '')}…`
-}
-
-/**
- * Models cannot count characters, and a long paragraph is not worth a second
- * call, so whatever is over a limit of the schema is cut to it.
- */
-function cutToLimits(input: unknown, issues: readonly ZodIssue[]): unknown {
-  const out: unknown = structuredClone(input)
-  for (const issue of issues) {
-    if (issue.code !== 'too_big' || issue.type !== 'string') continue
-    const max = Number(issue.maximum)
-    const last = issue.path.at(-1)
-    const parent = issue.path.slice(0, -1).reduce<unknown>((node, key) => (node as Record<string | number, unknown>)[key], out) as Record<string | number, unknown>
-    const value = last === undefined ? undefined : parent[last]
-    if (typeof value === 'string') parent[last!] = clip(value, max)
-  }
-  return out
-}
-
-function fitted<T>(schema: ZodType<T>, input: unknown): SafeParseReturnType<unknown, T> {
-  const parsed = schema.safeParse(input)
-  // Wrapped, because a bare string has no parent to be cut in.
-  return parsed.success ? parsed : schema.safeParse((cutToLimits({ it: input }, parsed.error.issues.map(i => ({ ...i, path: ['it', ...i.path] }))) as { it: unknown }).it)
-}
-
 const LINK = /https?:\/\/|\bwww\.|\]\(/i
 const LINK_ERROR = 'contains a link. Never write one; cite the source id and the app adds the link.'
 
@@ -87,21 +56,41 @@ function positionError({ symbol, action }: Call, d: Dossier): string | null {
   switch (stake) {
     case 'unknown': return `${symbol}: whether the owner holds it and may trade it could not be read, so the only allowed action is no_view.`
     case 'locked': return `${symbol} is locked: the owner cannot trade it. Use no_view or leave it out.`
-    case 'held': return action === 'buy' ? `${symbol} is already held, so buying more is "add", not "buy".` : null
+    case 'held':
+      if (action === 'buy') return `${symbol} is already held, so buying more is "add", not "buy".`
+      if (action === 'trim' && !d.positions.get(symbol)?.facts.trimShares) {
+        return `${symbol}: a third of this holding cannot be sold in whole lots. Choose hold or sell.`
+      }
+      return null
     case 'not_held':
       if (action !== 'buy') return `${symbol} is not held, so "${action}" makes no sense. Only buy or no_view is possible.`
       return d.quotes.has(symbol) ? null : `${symbol}: a buy needs a quote read for this brief, and there is none. Leave it out.`
   }
 }
 
-/** Whether a source is about this symbol, or about the whole market it trades in. Totals and the plan are context. */
-const concerns = (s: EvidenceItem, symbol: string, d: Dossier): boolean =>
-  s.macro || (s.kind === 'news' ? mentionsSymbol(`${s.title} ${s.excerpt}`, symbol, d.names) : s.symbols.includes(symbol))
+const aboutCompany = (s: EvidenceItem, symbol: string, d: Dossier): boolean =>
+  s.kind === 'news' ? mentionsSymbol(`${s.title} ${s.excerpt}`, symbol, d.names) : s.symbols.includes(symbol)
+
+const concerns = (s: EvidenceItem, symbol: string, d: Dossier): boolean => s.macro || aboutCompany(s, symbol, d)
 
 function supportError({ symbol, action, sourceIds }: Call, d: Dossier): string | null {
   if (action === 'no_view') return null
-  if (sourceIds.length === 0) return `${symbol}: "${action}" cites no source. Cite the evidence behind it, or use no_view.`
   const support = sourceIds.flatMap(id => d.book.get(id) ?? []).filter(s => concerns(s, symbol, d))
+  const position = d.positions.get(symbol)
+  const sale = position?.facts.lastSale
+  const cutoff = new Date(d.now.getTime() - 30 * 86_400_000).toISOString().slice(0, 10)
+  if ((action === 'trim' || action === 'sell') && position && sale && sale.date >= cutoff) {
+    const later = support.some((s) => {
+      if (s.kind === 'data' || !s.publishedAt || !aboutCompany(s, symbol, d)) return false
+      const published = Date.parse(s.publishedAt)
+      if (published > d.now.getTime()) return false
+      // SEC filing dates carry no time of day.
+      if (position.lastSaleAt === null || s.publishedAt.endsWith('T00:00:00.000Z')) return s.publishedAt.slice(0, 10) > sale.date
+      return published > position.lastSaleAt
+    })
+    if (!later) return `${symbol}: the owner already sold shares. To ${action}, cite a filing or news about ${symbol} published after the sale on ${sale.date}. Valuation alone is insufficient.`
+  }
+  if (sourceIds.length === 0) return `${symbol}: "${action}" cites no source. Cite the evidence behind it, or use no_view.`
   if (support.length === 0) return `${symbol}: "${action}" cites nothing about ${symbol}. Cite a source about it, or use no_view.`
   if ((action === 'buy' || action === 'add') && support.every(s => s.id === `data-position-${symbol}`)) {
     return `${symbol}: "${action}" rests only on the owner's own position. Cite a reason to own more, or use no_view.`
@@ -178,12 +167,47 @@ function introProblem(text: string, d: Dossier): string | null {
   return null
 }
 
-const shape = briefContentSchema.shape
-const beforeLimits = briefContentSchema.extend({
-  developments: shape.developments.element.array(),
-  calls: shape.calls.element.array(),
-  watch: shape.watch.element.array(),
-})
+const MAX_DEVELOPMENTS = 4
+const MAX_WATCH = 3
+const MAX_CALLS = 60
+
+function briefFields(lastTry: boolean) {
+  const shape = briefContentSchema.shape
+  const prose = (field: ZodString, words = Infinity) =>
+    z.string().trim().transform((text, ctx) => {
+      const chars = field.maxLength!
+      if (lastTry) {
+        const short = shorten(text, chars)
+        return short === '…' ? '' : short
+      }
+      if (text.length > chars || (words < Infinity && text.split(/\s+/).length > words * 1.25)) {
+        const limits = [`${chars} characters`]
+        if (words < Infinity) limits.push(`${words} words`)
+        ctx.addIssue({ code: 'custom', message: `Shorten to at most ${limits.join(', ')}.` })
+      }
+      return text
+    }).pipe(field)
+  const dev = shape.developments.element
+  const call = shape.calls.element
+  return {
+    headline: prose(shape.headline, 11),
+    summary: prose(shape.summary, 40),
+    developments: dev.extend({
+      title: prose(dev.shape.title, 11),
+      meaning: prose(dev.shape.meaning, 29),
+      counterpoint: prose(dev.shape.counterpoint, 19),
+    }).array().max(MAX_DEVELOPMENTS),
+    calls: call.extend({
+      reason: prose(call.shape.reason, 24),
+      invalidation: prose(call.shape.invalidation, 14),
+    }).array().max(MAX_CALLS),
+    watch: prose(shape.watch.element).array().max(MAX_WATCH),
+    gaps: prose(shape.gaps.element).array(),
+  }
+}
+
+const firstAnswer = z.object(briefFields(false))
+const shape = briefFields(true)
 
 interface Salvaged {
   developments: Development[]
@@ -208,7 +232,7 @@ function salvage(input: unknown): Salvaged | null {
       return []
     }
     return raw.flatMap((item) => {
-      const parsed = fitted(schema, item)
+      const parsed = schema.safeParse(item)
       if (!parsed.success) unreadable += 1
       return parsed.success ? [parsed.data] : []
     })
@@ -218,8 +242,8 @@ function salvage(input: unknown): Salvaged | null {
     calls: each(given.calls, shape.calls.element),
     watch: each(given.watch, shape.watch.element),
     gaps: each(given.gaps, shape.gaps.element),
-    headline: fitted(shape.headline, given.headline).data ?? null,
-    summary: fitted(shape.summary, given.summary).data ?? null,
+    headline: shape.headline.safeParse(given.headline).data ?? null,
+    summary: shape.summary.safeParse(given.summary).data ?? null,
     unreadable,
   }
 }
@@ -241,23 +265,23 @@ function check(d: Dossier, answer: Pick<BriefContent, 'developments' | 'calls'>)
 
 /** Checks an answer against what was gathered. Anything that needs judgement is returned as an error. */
 export function validateBrief(input: unknown, d: Dossier): ValidatedBrief {
-  const parsed = fitted(beforeLimits, input)
-  if (!parsed.success) return { content: null, errors: parsed.error.issues.map(i => `${i.path.join('.') || 'answer'}: ${i.message}`) }
-  const answer = parsed.data
+  const parsed = firstAnswer.safeParse(input)
+  // There is only one repair. Report unsafe calls even if another field ran long.
+  const answer = parsed.success ? parsed.data : salvage(input)
+  const issues = parsed.success ? [] : parsed.error.issues.map(i => `${i.path.join('.') || 'answer'}: ${i.message}`)
+  if (!answer) return { content: null, errors: issues }
   const { developments, calls, missing, gathered } = check(d, answer)
-  const errors = [...new Set([...developments, ...calls].flatMap(x => x.problems))]
+  const errors = [...issues, ...new Set([...developments, ...calls].flatMap(x => x.problems))]
   for (const part of ['headline', 'summary'] as const) {
-    const problem = introProblem(answer[part], d)
+    const problem = introProblem(answer[part] ?? '', d)
     if (problem) errors.push(`The ${part} ${problem}`)
   }
   if ([...answer.watch, ...answer.gaps].some(t => LINK.test(t))) errors.push(`A watch item or gap ${LINK_ERROR}`)
   if (missing.length > 0) errors.push(`The morning brief needs a call or no_view on every holding. Missing: ${missing.join(', ')}.`)
-  if (developments.length > MAX_DEVELOPMENTS || calls.length > MAX_CALLS || answer.watch.length > MAX_WATCH) {
-    return { errors, content: salvageBrief(answer, d) }
-  }
+  if (!parsed.success) return { content: null, errors }
   return {
     errors,
-    content: { ...answer, developments: developments.map(x => x.value), calls: calls.map(x => x.value), gaps: [...new Set([...gathered, ...answer.gaps])] },
+    content: { ...parsed.data, developments: developments.map(x => x.value), calls: calls.map(x => x.value), gaps: [...new Set([...gathered, ...answer.gaps])] },
   }
 }
 
@@ -286,31 +310,26 @@ export function salvageBrief(input: unknown, d: Dossier): BriefContent | null {
     ...count(answer.unreadable, 'unreadable item'),
     ...(introIsSound ? [] : ['the headline and summary']),
   ]
-  if (rejected.length > 0 && kept.developments.length + kept.calls.length === 0) return null
-
   const failed = new Set(calls.filter(x => x.problems.length > 0).map(x => x.value.symbol))
+  const refused = held.filter(s => failed.has(s))
+  if (rejected.length > 0 && kept.developments.length + kept.calls.length + refused.length === 0) return null
+
   return {
-    ...(rejected.length === 0 && headline !== null && summary !== null ? { headline, summary } : plainIntroduction(d, kept)),
+    ...(rejected.length === 0 && headline !== null && summary !== null ? { headline, summary } : plainIntroduction(d, kept.developments)),
     developments: kept.developments,
     calls: [
       ...kept.calls,
-      ...held.filter(s => failed.has(s)).map(s => noView(s, 'The call suggested here failed a check against the evidence.')),
+      ...refused.map(s => noView(s, 'The call suggested here failed a check against the evidence.')),
       ...missing.map(s => noView(s, 'The analyst gave no view on this holding.')),
     ].slice(0, MAX_CALLS),
     watch,
     gaps: [...new Set([
       ...gathered,
       ...gaps,
-      ...(rejected.length ? [`Part of the analysis was left out because it failed a check against the evidence: ${rejected.join(', ')}.`] : []),
+      ...(rejected.length ? [clipGap(`Checks failed. Items left out: ${rejected.join(', ')}.`)] : []),
     ])],
   }
 }
-
-const MAX_DEVELOPMENTS = 8
-const MAX_WATCH = 6
-const MAX_CALLS = 60
-const GAP_CHARS = 240
-const clipGap = (gap: string): string => gap.length > GAP_CHARS ? clip(gap, GAP_CHARS) : gap
 
 export function noView(symbol: string, reason: string): Call {
   return { symbol, action: 'no_view', confidence: 0, reason, sourceIds: [], invalidation: 'Nothing to prove wrong: no view was given.' }

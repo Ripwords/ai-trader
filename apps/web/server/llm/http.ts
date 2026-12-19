@@ -139,7 +139,7 @@ export interface Fill {
   order_id: string
   code: string
   side: 'BUY' | 'SELL'
-  qty: number
+  qty: number | null
   price: number
   fill_at: string
 }

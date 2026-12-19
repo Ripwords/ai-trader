@@ -1,5 +1,5 @@
 import type { BriefCallView, BriefListItem, ScorecardView } from '../../server/lib/briefs/read'
-import { CALL_HORIZONS, MIN_GRADED_FOR_RATE, type BriefStatus } from '../../types/briefs'
+import { briefContentSchema, CALL_HORIZONS, MIN_GRADED_FOR_RATE, type BriefStatus } from '../../types/briefs'
 
 export const BRIEFS_TABS = [
   { value: 'briefs', label: 'briefs' },
@@ -50,6 +50,19 @@ export function proposalLine({ status, side, qty, reason, error }: NonNullable<B
     // Failed means moomoo never confirmed it either way, so the order may exist.
     case 'failed': return `An ${order} may or may not have been placed. Check Orders → Active before trying again.${error ? ` Details: ${error}` : ''}`
   }
+}
+
+/** The button to an order waiting for approval. The amount is the order's own, so a buy can show it too. */
+export function reviewLabel({ side, qty }: Pick<NonNullable<BriefCallView['proposal']>, 'side' | 'qty'>): string {
+  return `review order to ${side.toLowerCase()} ${qty.toLocaleString('en-US')}`
+}
+
+const shape = briefContentSchema.shape
+/** Anything longer was written before the limits were tightened, and starts clamped. */
+export const TEXT_LIMITS = {
+  summary: shape.summary.maxLength ?? Infinity,
+  meaning: shape.developments.element.shape.meaning.maxLength ?? Infinity,
+  reason: shape.calls.element.shape.reason.maxLength ?? Infinity,
 }
 
 /** New briefs arrive on a schedule, so the list is worth a slow look even when nothing is being written. */

@@ -2,6 +2,7 @@ import type { Market } from '../../types/briefs'
 import type { NewsResult } from './search'
 import { searchWithFallback } from './search'
 import { deriveAngles } from './contextual-news-angles'
+import { within } from './within'
 
 export interface ContextualNews {
   ticker: NewsResult[]
@@ -37,19 +38,26 @@ const MACRO_QUERIES: Record<Market, readonly string[]> = {
 
 const MACRO_CAP = 4
 const CONTEXTUAL_CAP = 6
+// The brief allows 25 seconds for the whole lookup, including searches after the model answers.
+const SEARCH_MS = 22_000
+const ANGLES_MS = 8_000
+const PEER_SEARCH_MS = 10_000
 
 interface SafeSearchResult {
   results: NewsResult[]
   failed: boolean
 }
 
-async function safeSearch(query: string, max: number): Promise<SafeSearchResult> {
-  try {
-    const results = await searchWithFallback('news', query, max)
-    return { results, failed: false }
-  } catch {
-    return { results: [], failed: true }
-  }
+async function safeSearch(query: string, max: number, ms = SEARCH_MS): Promise<SafeSearchResult> {
+  const results = await within(searchWithFallback('news', query, max), ms, null)
+  return { results: results ?? [], failed: results === null }
+}
+
+async function angleNews({ symbol, companyName, angles }: GetContextualNewsArgs) {
+  if (angles === false) return { results: [], failed: false }
+  const derived = await within(deriveAngles({ symbol, companyName }), ANGLES_MS, { queries: [], failed: true })
+  const results = await Promise.all(derived.queries.map(q => safeSearch(q, 4, PEER_SEARCH_MS)))
+  return { results, failed: derived.failed }
 }
 
 export async function getContextualNews(
@@ -63,14 +71,11 @@ export async function getContextualNews(
   const [tickerRes, macroRes, angleRes] = await Promise.all([
     safeSearch(tickerQuery, maxResults),
     getMacroNews('US', args.forBrief ? maxResults : MACRO_CAP),
-    args.angles === false
-      ? { queries: [], failed: false }
-      : deriveAngles({ symbol: args.symbol, companyName: args.companyName }),
+    angleNews(args),
   ])
 
-  const contextualResults = await Promise.all(angleRes.queries.map(q => safeSearch(q, 4)))
-  const contextualRaw = contextualResults.flatMap(r => r.results)
-  const contextualFailed = contextualResults.some(r => r.failed)
+  const contextualRaw = angleRes.results.flatMap(r => r.results)
+  const contextualFailed = angleRes.results.some(r => r.failed)
 
   const seen = new Set<string>()
   const take = (items: NewsResult[], cap: number): NewsResult[] => {

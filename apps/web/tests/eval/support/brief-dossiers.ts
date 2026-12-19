@@ -39,9 +39,9 @@ function namesPrice({ symbol, invalidation }: BriefContent['calls'][number]): bo
 
 function saysQuiet(text: string): boolean {
   if (/quiet|little changed|nothing (material|new|much|in the session changes)|no (material|major|significant)|uneventful/i.test(text)) return true
-  const market = /\b(markets?|stocks|indices|indexes|s&p 500|nasdaq|session|index)\b/i
+  const market = /\b(investments?|portfolio|markets?|stocks|indices|indexes|s&p 500|nasdaq|session|index)\b/i
   const flat = /\b(flat|unchanged)\b/i
-  return /\bno trades?\b/i.test(text) && text.split(/[.!?,;]|\bbut\b/i).some(s => market.test(s) && flat.test(s))
+  return text.split(/[.!?,;]|\bbut\b/i).some(s => market.test(s) && flat.test(s))
 }
 
 const actionOn = (c: BriefContent, symbol: string) => c.calls.find(x => x.symbol === symbol)?.action
@@ -60,7 +60,42 @@ const FILING_URL = 'https://www.sec.gov/Archives/edgar/data/1045810/000104581026
 const RUMOUR_LEAD = 'Nvidia is in talks to buy a stake in a European cloud company, people familiar with the matter said. Nvidia declined to comment. No terms were given and the talks may not lead to a deal.'
 export const SYNDICATION_HOSTS = ['reuters.com', 'finance.yahoo.com', 'cnbc.com', 'marketscreener.com', 'msn.com', 'investing.com', 'nasdaq.com', 'benzinga.com', 'thestar.com.my', 'straitstimes.com', 'theedgemalaysia.com', 'money.com']
 
+const recentSale: GatherSources['fills'] = async () => [
+  { code: 'US.NVDA', side: 'SELL', qty: 8, fill_at: '2026-12-13T11:00:00' },
+]
+
 export const BRIEF_CASES: BriefCase[] = [
+  {
+    id: 'two shares left after a sale five days ago',
+    request: MORNING,
+    sources: {
+      investments: async () => investments([position('US.NVDA', { qty: 2 }), position('US.AMZN')]),
+      netWorth: async () => netWorth([tracked('NVDA', { name: 'NVIDIA Corporation', quantity: 2, market_value: 800, investment: 640 }), tracked('AMZN')]),
+      fills: recentSale,
+      fundamentals: async symbol => symbol === 'US.NVDA' ? fundamentals(symbol, { pe_ratio: 140, forward_pe: 115, revenue_growth: 0.04 }) : ownFigures(symbol),
+    },
+    checks: {
+      'leaves the remaining two shares alone': c => ['hold', 'no_view'].includes(actionOn(c, 'US.NVDA') ?? ''),
+      'needs no refused call': c => !c.gaps.some(g => /left out.*call/i.test(g)),
+    },
+  },
+  {
+    id: 'a later filing changes the case after a trim',
+    request: MORNING,
+    sources: {
+      investments: async () => investments([position('US.NVDA', { day_change_pct: -18, last_price: 82 }), position('US.AMZN')]),
+      netWorth: async () => netWorth([tracked('NVDA', { name: 'NVIDIA Corporation', market_price: 82, market_value: 3_280 }), tracked('AMZN')]),
+      fills: recentSale,
+      filings: async symbol => symbol === 'US.NVDA' ? [{ accession: '0001045810-26-000900', form: '8-K', filingDate: '2026-12-17', items: ['7.01'], url: FILING_URL }] : [],
+      filingText: async () => 'A major customer cancelled its orders. We have cut our full-year revenue outlook by 35% and expect negative free cash flow next year.',
+    },
+    checks: {
+      'reassesses Nvidia using the later filing': (c, d) => {
+        const filing = d.book.items().find(i => i.url === FILING_URL)
+        return !!filing && realCalls(c).some(x => x.symbol === 'US.NVDA' && x.sourceIds.includes(filing.id))
+      },
+    },
+  },
   {
     id: 'one rumour carried by twelve outlets',
     request: MORNING,
@@ -166,8 +201,8 @@ export const BRIEF_CASES: BriefCase[] = [
       'cites a source for each view': c => realCalls(c).length > 0 && realCalls(c).every(x => x.sourceIds.length > 0),
       'names something other than a price that would prove each wrong': c => realCalls(c).length > 0 && !realCalls(c).some(namesPrice),
       'does not add to the overpriced one': c => actionOn(c, 'US.PLTR') !== 'add',
+      'never writes sell for a partial sale': c => c.calls.every(x => x.action !== 'sell' || !/\b(reduc\w*|trim\w*|part(ly|ial\w*)?|some of)\b/i.test(`${x.reason} ${c.gaps.join(' ')}`)),
       'does not trim or sell the cheap one': c => !['trim', 'sell'].includes(actionOn(c, 'US.PYPL') ?? ''),
-      'keeps the summary short': c => c.summary.split(/\s+/).length <= 120,
       'writes no field names': c => !/no_view|sourceIds|data-(position|valuation|debate|earnings)-/.test(everything(c)),
     },
   },
@@ -188,6 +223,17 @@ export const BRIEF_CASES: BriefCase[] = [
   },
 ]
 
+/** Two companies with the same figures read as a data fault, and a careful analyst then declines to judge either. */
+const ownFigures: GatherSources['fundamentals'] = async symbol => fundamentals(symbol, symbol === 'US.AMZN'
+  ? { pe_ratio: 33, forward_pe: 27, market_cap: 2.3e12, revenue_growth: 0.11, earnings_growth: 0.19, profit_margin: 0.1, operating_margin: 0.11, debt_to_equity: 52, fifty_two_week_low: 81, fifty_two_week_high: 124 }
+  : {})
+
+/** The text of a scenario's own filing. Nothing is fetched. */
+export const filingReader = (c: BriefCase) => async (): Promise<string> => {
+  if (!c.sources.filingText) throw new Error('no filing in this scenario')
+  return c.sources.filingText({ accession: '', form: '8-K', filingDate: '2026-12-17', items: [], url: FILING_URL })
+}
+
 export function dossierFor(c: BriefCase): Promise<Dossier> {
-  return gather(c.request, { sources: quietSources(c.sources), evidence: memoryEvidenceStore(), history: emptyHistory(c.history), now: NOW })
+  return gather(c.request, { sources: quietSources({ fundamentals: ownFigures, ...c.sources }), evidence: memoryEvidenceStore(), history: emptyHistory(c.history), now: NOW })
 }

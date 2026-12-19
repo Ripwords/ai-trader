@@ -36,12 +36,13 @@ const CURRENCY_OF_PREFIX: Record<string, string> = { US: 'USD', HK: 'HKD', SG: '
 
 const searchHit = z.object({ title: z.string(), url: z.string(), content: z.string().catch(''), published_date: z.string().nullish() })
 const searchOutput = z.object({ results: z.array(searchHit) })
-const pulseOutput = z.object({ ticker: z.array(searchHit), macro: z.array(searchHit), contextual: z.array(searchHit), failed: z.array(z.string()).optional() })
+const newsGroups = { ticker: 'company news', macro: 'market news', contextual: 'sector and peer news' }
+const pulseOutput = z.object({ ticker: z.array(searchHit), macro: z.array(searchHit), contextual: z.array(searchHit), failed: z.array(z.enum(['ticker', 'macro', 'contextual'])).optional() })
 const releaseOutput = z.object({ status: z.literal('ok'), ticker: z.string(), form: z.string(), filing_date: z.string(), exhibit_url: z.string(), text: z.string() })
 const quoteOutput = z.object({ code: z.string().trim().min(1), name: z.string().nullish(), lastPrice: z.number().positive(), prevClosePrice: z.number().nullish(), changeRate: z.number().nullish(), currency: z.string().nullish() })
 
 type Hit = z.infer<typeof searchHit>
-type Outcome = 'success' | 'empty' | 'partial' | 'failed'
+type Outcome = 'success' | 'empty' | 'failed' | { partial: string[] }
 
 /** Each tool says "failed" and "nothing there" in its own words. Anything not recognised as either is a result. */
 function outcomeOf(name: string, output: unknown): Outcome {
@@ -49,7 +50,7 @@ function outcomeOf(name: string, output: unknown): Outcome {
   const pulse = pulseOutput.safeParse(output)
   if (pulse.success) {
     const found = pulse.data.ticker.length + pulse.data.macro.length + pulse.data.contextual.length > 0
-    if (pulse.data.failed?.length) return found ? 'partial' : 'failed'
+    if (pulse.data.failed?.length) return found ? { partial: pulse.data.failed.map(group => newsGroups[group]) } : 'failed'
     return found ? 'success' : 'empty'
   }
   const o = output as Record<string, unknown>
@@ -97,9 +98,9 @@ async function register(name: string, listing: Listing | null, output: unknown, 
   }
   const pulse = pulseOutput.safeParse(output)
   if (pulse.success) {
-    const { ticker, macro, contextual } = pulse.data
+    const { ticker, macro, contextual, failed } = pulse.data
     const cited = { ticker: await cite(ticker, about), macro: await cite(macro, [], true), contextual: await cite(contextual, []) }
-    return { ...cited, ...omitted() }
+    return { ...cited, ...(failed ? { failed } : {}), ...omitted() }
   }
   const release = releaseOutput.safeParse(output)
   if (release.success) {
@@ -189,7 +190,7 @@ export function analystTools(chatTools: ToolSet, d: Dossier, { readFiling = live
       return { error: 'This lookup failed. That says nothing about whether there was anything to find.' }
     }
     if (outcome === 'empty') return { nothing_found: true, note: 'The lookup worked and had nothing to return.' }
-    if (outcome === 'partial') gap(`A follow-up lookup (${label}) was only partly read.`)
+    if (typeof outcome === 'object') gap(`The follow-up check of ${outcome.partial.join(', ')} (${label}) was only partly read.`)
     return keep(answer!.value)
   }
 

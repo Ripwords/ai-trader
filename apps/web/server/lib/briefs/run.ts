@@ -1,11 +1,11 @@
 import type { BriefContent, BriefSource, CallAction, Market } from '../../../types/briefs'
 import { analyse, type AnalyseDeps } from './analyse'
 import { toBriefSource, type EvidenceStore } from './evidence'
-import { gather, liveSources, type BriefHistory, type BriefRequest, type Dossier, type GatherDeps } from './gather'
-import { DATA_ONLY_GAP } from './present'
+import { figuresOf, gather, liveSources, type BriefHistory, type BriefRequest, type Dossier, type GatherDeps } from './gather'
+import { DATA_ONLY_GAP, firstSentence } from './present'
 import type { BriefTransaction, ClaimedBrief, NewCall, RunBriefDeps } from './store'
 import { untilAborted, within } from '../within'
-import { dataInWords, plainIntroduction } from './plain'
+import { clipGap, plainIntroduction, shorten } from './plain'
 import { noView } from './validate'
 import { whyNoAnalysis } from './why-no-analysis'
 
@@ -26,26 +26,20 @@ function plainBrief(d: Dossier, why: string): { content: BriefContent; cited: st
   const inv = d.investments
   const move = inv?.total_day_change_pct ?? null
   const unread = d.book.items().filter(i => i.kind === 'filing' && !i.reported).slice(0, 4)
-  const headline = move === null
-    ? 'Data only: the analysis was not available'
-    : `${plainIntroduction(d, { developments: [], calls: [] }).headline}; analysis not available`
-  const summary = [
-    why,
-    dataInWords(d),
-    ...(unread.length ? [`New and not yet judged: ${unread.map(i => i.title).join('; ')}.`] : []),
-    'This brief lists data only. Nothing here is a view on what to do.',
-  ].join(' ')
+  const intro = plainIntroduction(d, [])
+  const headline = move === null ? 'Data only: the analysis was not available' : intro.headline
+  const summary = shorten(`${why} ${firstSentence(intro.summary)}`, 320)
   const holdings = d.brief.kind === 'morning' ? (inv?.positions ?? []).filter(p => p.qty > 0).slice(0, 60) : []
   return {
     content: {
       headline,
-      summary: summary.slice(0, 1200),
+      summary,
       developments: [],
       calls: holdings.map(p => noView(p.symbol, 'The analysis was not available for this brief.')),
-      watch: d.upcoming.slice(0, 6).map(u => `${u.symbol} reports earnings on ${u.date}.`),
-      gaps: [...d.gaps.map(g => g.slice(0, 240)), DATA_ONLY_GAP],
+      watch: d.upcoming.slice(0, 3).map(u => `${u.symbol} reports earnings on ${u.date}.`),
+      gaps: [...d.gaps.map(clipGap), DATA_ONLY_GAP],
     },
-    cited: [...unread.map(i => i.id), ...d.upcoming.slice(0, 6).map(u => `data-earnings-${u.symbol}`)],
+    cited: [...unread.map(i => i.id), ...d.upcoming.slice(0, 3).map(u => `data-earnings-${u.symbol}`)],
   }
 }
 
@@ -66,7 +60,7 @@ export async function produceBrief(request: BriefRequest, deps: ProduceDeps): Pr
     ;({ content, cited } = plainBrief(d, whyNoAnalysis(err, request.timezone)))
   }
   return {
-    content,
+    content: { ...content, figures: figuresOf(d) },
     sources: [...new Set(cited)].flatMap(id => d.book.get(id) ?? []).map(toBriefSource),
     positions: content.calls.map(({ symbol }) => {
       const quote = d.quotes.get(symbol)
