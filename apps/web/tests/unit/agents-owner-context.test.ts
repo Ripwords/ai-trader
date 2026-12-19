@@ -33,7 +33,7 @@ const TRACKER = position({ source: 'ghostfolio', quantity: 10.01, market_value: 
 beforeEach(() => {
   holding.mockReset()
   portfolio.mockReset().mockResolvedValue({
-    ghostfolio_status: 'ok', net_worth_total: 520000, net_worth_currency: 'MYR',
+    ghostfolio_status: 'ok', moomoo_status: 'ok', net_worth_total: 520000, net_worth_currency: 'MYR',
     positions: [
       { symbol: 'NVDA', market_value: 5300, asset_class: 'EQUITY' },
       { symbol: 'PENSION', market_value: 420000, asset_class: 'OTHER' },
@@ -134,12 +134,26 @@ describe('buildOwnerContext', () => {
     expect(owner.investable_total).toBeNull()
   })
 
-  it('says not held only when the tracker could be read', async () => {
+  it('requires a tracker answer even when moomoo could be read', async () => {
     const none = { answer_source: 'none' as const, owned_quantity: 0, owned_market_value: 0, positions: [], allocation_pct: null }
     holding.mockResolvedValueOnce({ ...none, net_worth_total: 520000, net_worth_currency: 'MYR', ghostfolio_status: 'ok' })
     holding.mockResolvedValueOnce({ ...none, net_worth_total: null, net_worth_currency: null, ghostfolio_status: 'failing' })
 
     expect((await buildOwnerContext('US.NVDA', 'user-1')).position).toEqual({ status: 'not_held' })
+    expect((await buildOwnerContext('US.NVDA', 'user-1')).position).toEqual({ status: 'unknown' })
+  })
+
+  it.each(['failing', 'partial'])('leaves a tracker miss unknown when moomoo is %s', async (status) => {
+    holding.mockResolvedValue({ answer_source: 'none', ghostfolio_status: 'ok' })
+    portfolio.mockResolvedValue({ ghostfolio_status: 'ok', moomoo_status: status })
+
+    expect((await buildOwnerContext('US.NVDA', 'user-1')).position).toEqual({ status: 'unknown' })
+  })
+
+  it('leaves a tracker miss unknown when the full portfolio cannot be read', async () => {
+    holding.mockResolvedValue({ answer_source: 'none', ghostfolio_status: 'ok' })
+    portfolio.mockRejectedValue(new Error('portfolio unavailable'))
+
     expect((await buildOwnerContext('US.NVDA', 'user-1')).position).toEqual({ status: 'unknown' })
   })
 
