@@ -16,12 +16,22 @@ export function dayInZone(iso: string, timeZone: string): string {
   return new Intl.DateTimeFormat('en-GB', { timeZone, day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(iso))
 }
 
+/** How many recommendations the agents have to check, and how many are settled. */
+interface CheckProgress { total: number, done: number }
+
+function checkingNote(checking: CheckProgress | null | undefined): string {
+  if (!checking) return 'The agents are checking the recommendations.'
+  if (checking.total === 0) return 'Written. It is published at its set time.'
+  return `The agents are checking ${plural(checking.total, 'recommendation', 'recommendations')}, ${checking.done} done.`
+}
+
 /** What to say about a brief that has no content. Null for a finished one. */
-export function statusNote({ status, error }: Pick<BriefListItem, 'status' | 'error'>): string | null {
+export function statusNote({ status, error, checking }: Pick<BriefListItem, 'status' | 'error'> & { checking?: CheckProgress | null }): string | null {
   switch (status) {
     case 'complete': return null
     case 'pending': return error ? `The first try failed (${error}). It is tried once more within a minute.` : 'Waiting to start, usually within a minute.'
     case 'running': return 'Being written now. This can take several minutes.'
+    case 'checking': return checkingNote(checking)
     case 'failed': return `Failed: ${error ?? 'it stopped twice without finishing.'}`
     case 'skipped': return `Not written: ${error ?? 'it could not start in time.'}`
   }
@@ -80,7 +90,7 @@ export function detailPollMs(
   errorStatus: number | undefined, queueOrders = true, now = Date.now(),
 ): number | null {
   if (errorStatus === 404) return null
-  if (!brief || brief.status === 'pending' || brief.status === 'running') return 30_000
+  if (!brief || brief.status === 'pending' || brief.status === 'running' || brief.status === 'checking') return 30_000
   if (brief.calls.some(c => c.proposal?.status === 'pending' || c.proposal?.status === 'submitting')) return 30_000
   if (!queueOrders || brief.status !== 'complete' || !brief.finishedAt) return null
 

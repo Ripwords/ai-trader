@@ -4,7 +4,7 @@ import BriefCall from './BriefCall.vue'
 import BriefSources from './BriefSources.vue'
 import BriefText from './BriefText.vue'
 import {
-  briefTitle, callGroups, countOf, EVIDENCE_LABELS, figureItems, formatLocalDate, isDataOnly, newestFirst, readGaps,
+  briefTitle, callGroups, countOf, EVIDENCE_LABELS, figureItems, formatLocalDate, ideasNote, isDataOnly, newestFirst, readGaps,
 } from '../../../server/lib/briefs/present'
 import type { BriefDetail } from '../../../server/lib/briefs/read'
 import { formatInZone } from '../../../types/zoned-time'
@@ -13,8 +13,9 @@ import { statusNote, TEXT_LIMITS } from '~/utils/briefs-view'
 const props = defineProps<{ brief: BriefDetail & { timezone: string } }>()
 
 const content = computed(() => props.brief.content)
-const groups = computed(() => callGroups(props.brief.calls))
+const groups = computed(() => callGroups(props.brief.calls, content.value?.ideas))
 const dataOnly = computed(() => !!content.value && isDataOnly(content.value))
+const noIdea = computed(() => content.value && ideasNote(props.brief.kind, content.value))
 const gaps = computed(() => content.value ? readGaps(content.value) : [])
 const figures = computed(() => figureItems(content.value?.figures))
 const developments = computed(() => newestFirst(content.value?.developments ?? []))
@@ -71,10 +72,18 @@ const moveTone = (direction: number) => direction > 0 ? 'text-[var(--tape-up)]' 
       <section v-if="groups.decisions.length > 0" class="space-y-3">
         <h2 class="brief-heading">to decide</h2>
         <ul class="surface-1 divide-y divide-[var(--ink-line)]">
-          <BriefCall v-for="c in groups.decisions" :key="c.symbol" :call="c" :figures="content.figures" :sources="brief.sources" :timezone="brief.timezone" />
+          <BriefCall v-for="c in groups.decisions" :key="c.symbol" :call="c" :content="content" :sources="brief.sources" :timezone="brief.timezone" />
         </ul>
       </section>
-      <p v-else-if="!dataOnly" class="text-sm text-[var(--paper-2)]">No call needs a decision.</p>
+      <p v-else-if="!dataOnly && groups.ideas.length === 0" class="text-sm text-[var(--paper-2)]">No call needs a decision.</p>
+
+      <section v-if="groups.ideas.length > 0" class="space-y-3">
+        <h2 class="brief-heading">new idea</h2>
+        <ul class="surface-1 divide-y divide-[var(--ink-line)]">
+          <BriefCall v-for="c in groups.ideas" :key="c.symbol" :call="c" :content="content" :sources="brief.sources" :timezone="brief.timezone" />
+        </ul>
+      </section>
+      <p v-else-if="noIdea" class="text-sm text-[var(--paper-2)]">{{ noIdea }}</p>
 
       <div v-if="hasFolds" class="surface-1 divide-y divide-[var(--ink-line)]">
         <details v-if="dataOnly && gaps.length > 0" open class="px-4">

@@ -24,7 +24,7 @@ function load(s: BriefSettings) {
 watch(data, (d) => { if (d) load(d.settings) }, { immediate: true })
 
 const KINDS = [
-  { key: 'morning', label: 'Morning', description: 'Every day at the time you set. Covers every holding.' },
+  { key: 'morning', label: 'Morning', description: 'Every day at the time you set. Covers every holding, and may bring one new idea.' },
   { key: 'market_open', label: 'Market open', description: '20 minutes after each market opens.' },
   { key: 'midday', label: 'Midday', description: 'At the lunch break, or halfway through the session.' },
   { key: 'market_close', label: 'Market close', description: '20 minutes after each market closes.' },
@@ -96,7 +96,7 @@ async function save() {
           <div class="min-w-0">
             <h2 class="text-[var(--paper-0)]">Write briefs</h2>
             <p class="text-sm leading-relaxed text-[var(--paper-2)] mt-1">
-              An analyst reads your holdings, prices, news and filings, and says what matters. Each brief uses the agent set for the Briefs job.
+              An analyst reads your holdings, prices, news and filings, and says what matters. A buy, add, trim or sell is shown only when a research debate agrees, so briefs can start up to 5 debates a day. Each brief uses the agent set for the Briefs job.
             </p>
           </div>
           <USwitch v-model="draft.enabled" aria-label="Write briefs" class="shrink-0 mt-1" />
@@ -144,7 +144,7 @@ async function save() {
               <div class="min-w-0">
                 <span class="text-[var(--paper-0)]">Queue orders for approval</span>
                 <p class="text-sm leading-relaxed text-[var(--paper-2)] mt-1">
-                  A call to buy, add, trim or sell may put an order under Orders → Approvals. Nothing is placed until you approve it. A buy also needs a research debate that agrees, so this can start one debate a day.
+                  A call to buy, add, trim or sell may put an order under Orders → Approvals. Nothing is placed until you approve it.
                 </p>
               </div>
               <USwitch v-model="draft.queueOrders" aria-label="Queue orders for approval" class="shrink-0 mt-1" />

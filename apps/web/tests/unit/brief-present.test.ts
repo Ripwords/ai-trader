@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { briefTitle, callGroups, DATA_ONLY_GAP, describeTrigger, figureItems, firstSentence, isDataOnly, newestFirst, positionNotes, safeHref } from '../../server/lib/briefs/present'
+import { agentsLine, briefTitle, callGroups, callNotes, DATA_ONLY_GAP, describeTrigger, figureItems, firstSentence, ideasNote, isDataOnly, newestFirst, positionNotes, safeHref } from '../../server/lib/briefs/present'
 import type { PositionFacts } from '../../types/briefs'
-import { briefCall, briefContent, briefFigures } from './support/brief-fixtures'
+import { briefCall, briefContent, briefFigures, briefIdeas, callResearch } from './support/brief-fixtures'
 
 describe('briefTitle', () => {
   it('names each kind', () => {
@@ -20,6 +20,14 @@ describe('callGroups', () => {
     expect(g.decisions.map(c => c.action)).toEqual(['sell', 'buy', 'trim', 'add'])
     expect(g.holds.map(c => c.action)).toEqual(['hold'])
     expect(g.noView.map(c => c.action)).toEqual(['no_view'])
+    expect(g.ideas).toEqual([])
+  })
+  it('moves a new idea out of the decisions, and nothing else', () => {
+    const calls = [briefCall('US.AAA', 'buy'), briefCall('US.NEW', 'buy'), briefCall('US.BBB', 'trim')]
+    const g = callGroups(calls, briefIdeas())
+    expect(g.ideas.map(c => c.symbol)).toEqual(['US.NEW'])
+    expect(g.decisions.map(c => c.symbol)).toEqual(['US.AAA', 'US.BBB'])
+    expect(callGroups([briefCall('US.NEW', 'sell')], briefIdeas()).decisions).toHaveLength(1)
   })
 })
 
@@ -95,6 +103,43 @@ describe('positionNotes', () => {
     const lastSale = { date: '2026-12-14', shares: 1 }
     expect(notes('trim', { lastSale })).toEqual(['sell 1 of 4 shares', 'you sold 1 on 14 Dec'])
     expect(notes('add', { lastSale })).toEqual(['you sold 1 on 14 Dec'])
+  })
+})
+
+describe('agentsLine', () => {
+  const research = { 'US.AAA': callResearch(), 'US.BBB': callResearch({ runId: 'a&b', rating: 'strong-buy' }) }
+  it('gives the rating, the day in the owner\'s zone and the run\'s page', () => {
+    expect(agentsLine('US.AAA', research, 'Asia/Kuala_Lumpur')).toEqual({ text: 'Agents agree: buy, 20 Dec', path: '/research/US.AAA?run=run-1' })
+    expect(agentsLine('US.AAA', research, 'UTC')!.text).toBe('Agents agree: buy, 19 Dec')
+    expect(agentsLine('US.BBB', research, 'UTC')).toEqual({ text: 'Agents agree: strong buy, 19 Dec', path: '/research/US.BBB?run=a%26b' })
+  })
+  it('says nothing without a debate', () => {
+    expect(agentsLine('US.CCC', research, 'UTC')).toBeNull()
+    expect(agentsLine('toString', research, 'UTC')).toBeNull()
+    expect(agentsLine('US.AAA', undefined, 'UTC')).toBeNull()
+  })
+})
+
+it('callNotes introduces a new idea, and leaves other calls to their position', () => {
+  const [shown] = briefIdeas().shown
+  const buy = briefCall('US.NEW', 'buy')
+  expect(callNotes(buy, undefined, briefIdeas())).toEqual(['Newcomer Inc.', 'not in your portfolio'])
+  expect(callNotes(buy, undefined, briefIdeas({ shown: [{ ...shown!, watched: true }] }))).toEqual(['Newcomer Inc.', 'on your watchlist'])
+  expect(callNotes(briefCall('US.AAA', 'sell'), briefFigures(), briefIdeas())).toEqual(['closes the position of 4 shares', 'you sold 1 on 14 Dec'])
+})
+
+describe('ideasNote', () => {
+  const none = briefIdeas({ shown: [] })
+  it('tells an empty result from a screen that could not be read', () => {
+    expect(ideasNote('morning', briefContent({ ideas: none }))).toBe('No new idea passed today.')
+    expect(ideasNote('morning', briefContent({ ideas: { ...none, screened: 0 } }))).toBe('No new idea passed today.')
+    expect(ideasNote('morning', briefContent({ ideas: { ...none, screened: null } }))).toBe('New ideas could not be looked for today.')
+  })
+  it('is silent when there is an idea, in other briefs, in old ones, and when nothing was analysed', () => {
+    expect(ideasNote('morning', briefContent({ ideas: briefIdeas({ screened: null }) }))).toBeNull()
+    expect(ideasNote('event', briefContent({ ideas: none }))).toBeNull()
+    expect(ideasNote('morning', briefContent())).toBeNull()
+    expect(ideasNote('morning', briefContent({ ideas: none, gaps: [DATA_ONLY_GAP] }))).toBeNull()
   })
 })
 

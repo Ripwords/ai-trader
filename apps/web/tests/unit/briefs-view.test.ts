@@ -22,6 +22,14 @@ describe('statusNote', () => {
     expect(statusNote({ status: 'skipped', error: null })).toMatch(/could not start in time/)
     expect(statusNote({ status: 'complete', error: null })).toBeNull()
   })
+  it('counts what the agents are checking', () => {
+    const note = (checking?: { total: number, done: number } | null) => statusNote({ status: 'checking', error: null, checking })
+    expect(note({ total: 3, done: 1 })).toBe('The agents are checking 3 recommendations, 1 done.')
+    expect(note({ total: 1, done: 0 })).toBe('The agents are checking 1 recommendation, 0 done.')
+    expect(note({ total: 0, done: 0 })).toBe('Written. It is published at its set time.')
+    expect(note(null)).toBe('The agents are checking the recommendations.')
+    expect(note()).toBe('The agents are checking the recommendations.')
+  })
 })
 
 describe('callPriceLine', () => {
@@ -124,6 +132,7 @@ describe('polling', () => {
     const order = (status: 'pending' | 'submitting' | 'submitted') => ({ ...call, proposal: { status, side: 'BUY' as const, qty: 1, reason: null, error: null } })
     expect(detailPollMs({ status: 'running', finishedAt: null, calls: [] }, undefined)).toBeGreaterThan(0)
     expect(detailPollMs({ status: 'pending', finishedAt: null, calls: [] }, undefined)).toBeGreaterThan(0)
+    expect(detailPollMs({ status: 'checking', finishedAt: null, calls: [] }, undefined)).toBe(detailPollMs({ status: 'running', finishedAt: null, calls: [] }, undefined))
     expect(detailPollMs({ ...finished, calls: [order('submitted'), order('pending')] }, undefined)).toBeGreaterThan(0)
     expect(detailPollMs({ ...finished, calls: [order('submitting')] }, undefined)).toBeGreaterThan(0)
     expect(detailPollMs({ ...finished, calls: [order('submitted'), { ...call, action: 'hold' }] }, undefined, true, +now)).toBeNull()

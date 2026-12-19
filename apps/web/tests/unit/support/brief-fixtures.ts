@@ -1,4 +1,4 @@
-import type { BriefContent, BriefFigures, BriefSource } from '../../../types/briefs'
+import type { BriefContent, BriefFigures, BriefIdeas, BriefSource, CallResearch } from '../../../types/briefs'
 
 type Call = BriefContent['calls'][number]
 
@@ -26,6 +26,15 @@ export function briefContent(over: Partial<BriefContent> = {}): BriefContent {
     gaps: [],
     ...over,
   }
+}
+
+/** Finished on 20 Dec in Kuala Lumpur and 19 Dec in UTC. */
+export function callResearch(over: Partial<CallResearch> = {}): CallResearch {
+  return { runId: 'run-1', rating: 'buy', ownerVerdict: 'add', finishedAt: '2026-12-19T22:00:00.000Z', ...over }
+}
+
+export function briefIdeas(over: Partial<BriefIdeas> = {}): BriefIdeas {
+  return { screened: 15, shown: [{ symbol: 'US.NEW', name: 'Newcomer Inc.', watched: false }], ...over }
 }
 
 export function briefFigures(over: Partial<BriefFigures> = {}): BriefFigures {
