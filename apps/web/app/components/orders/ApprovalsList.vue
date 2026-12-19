@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import ConfirmModal from '~/components/settings/ConfirmModal.vue'
 import OrderTicketModal from '~/components/orders/OrderTicketModal.vue'
+import RejectReasonModal from '~/components/orders/RejectReasonModal.vue'
 import { askConfirm } from '~/lib/confirm'
 import { apiErrorMessage } from '~/lib/api-error'
 import { paperAccountFor, type AccountSummary } from '../../../server/lib/open-orders'
@@ -27,6 +28,7 @@ const SOURCE_LABELS: Record<Proposal['source'], string> = {
   chat: 'from the chat',
   ticket: 'from the order ticket',
   algo: 'from an algo strategy',
+  brief: 'from a brief',
 }
 
 /** A null account means the paper account for the symbol's market, picked when it is approved. */
@@ -146,8 +148,15 @@ async function resolve(p: Proposal) {
   }
 }
 
-function reject(p: Proposal) {
-  return act(p, () => $fetch(`/api/orders/proposals/${p.id}/reject`, { method: 'POST' }), 'could not reject')
+function reject(p: Proposal, reason = '') {
+  return act(p, () => $fetch(`/api/orders/proposals/${p.id}/reject`, { method: 'POST', body: reason ? { reason } : {} }), 'could not reject')
+}
+
+async function rejectWithReason(p: Proposal) {
+  const reason: string | null | undefined = await overlay.create(RejectReasonModal, { destroyOnClose: true })
+    .open({ order: `${p.side} ${p.qty} ${p.symbol}` }).result
+  // Esc resolves with undefined, cancel with null.
+  if (typeof reason === 'string') await reject(p, reason)
 }
 
 async function edit(p: Proposal) {
@@ -164,7 +173,7 @@ async function edit(p: Proposal) {
 
     <section v-else class="space-y-3" aria-labelledby="waiting-title">
       <h2 id="waiting-title" class="label-eyebrow">waiting for you</h2>
-      <PageState v-if="waiting.length === 0" kind="empty" message="nothing to approve. debates, the chat, algo strategies and the order ticket can queue orders here." />
+      <PageState v-if="waiting.length === 0" kind="empty" message="nothing to approve. briefs, debates, the chat, algo strategies and the order ticket can queue orders here." />
       <ul v-else class="space-y-3">
         <li v-for="p in waiting" :key="p.id" class="surface-1 p-4 space-y-3">
           <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
@@ -191,6 +200,7 @@ async function edit(p: Proposal) {
             />
             <UButton label="edit" color="neutral" variant="outline" size="md" :disabled="!!busy" @click="edit(p)" />
             <UButton label="reject" color="neutral" variant="ghost" size="md" :disabled="!!busy" @click="reject(p)" />
+            <UButton label="reject with a reason" color="neutral" variant="ghost" size="md" :disabled="!!busy" @click="rejectWithReason(p)" />
           </div>
           <div v-if="isStuck(p)" class="flex flex-wrap items-center gap-2">
             <UButton
@@ -216,12 +226,13 @@ async function edit(p: Proposal) {
           <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
             <span class="text-sm">
               <span class="font-mono" :class="p.side === 'BUY' ? 'text-[var(--tape-up)]' : 'text-[var(--tape-down)]'">{{ p.side }}</span>
-              <span class="font-mono text-[var(--paper-0)]"> {{ p.qty }} {{ p.symbol }}</span>
+              <span class="ml-2 font-mono text-[var(--paper-0)]">{{ p.qty }} {{ p.symbol }}</span>
               <span class="text-[var(--paper-2)]"> · {{ orderLine(p) }}</span>
             </span>
             <span class="font-mono text-sm" :class="STATUS_TONE[p.status]">{{ p.status }}</span>
           </div>
           <p class="text-sm text-[var(--paper-2)]">{{ accountLabel(p) }} · {{ SOURCE_LABELS[p.source] }} · {{ when(p.decidedAt ?? p.createdAt) }}</p>
+          <p v-if="p.decisionReason" class="text-sm text-[var(--paper-1)] break-words">Your reason: {{ p.decisionReason }}</p>
           <p v-if="p.error" class="text-sm text-[var(--tape-down)] break-words">{{ p.error }}</p>
           <TechnicalDetails :rows="techRows(p)" />
         </li>

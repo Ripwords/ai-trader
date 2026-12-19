@@ -12,7 +12,7 @@ import { test, expect, type Page } from '@playwright/test'
  */
 
 const PHONE = { width: 390, height: 844 }
-const ROUTES = ['/', '/research', '/research/runs', '/portfolio', '/algo', '/usage']
+const ROUTES = ['/', '/briefs', '/research', '/research/runs', '/portfolio', '/algo', '/usage']
 
 async function login(page: Page): Promise<void> {
   await page.goto('/login')

@@ -2,6 +2,8 @@ import { and, asc, desc, eq, gt, gte, isNull, lt, lte, not, notExists, or, sql }
 import { getDb } from '../../../db/client'
 import { adviceCalls, appSettings, briefs } from '../../../db/schema'
 import type { BriefContent, BriefSettings, BriefSlot, BriefSource, BriefView } from '../../../types/briefs'
+import { appPublicUrl, enqueueNotification } from '../notifications'
+import { briefMessage } from './message'
 import { EXPIRY_MINUTES, type SlotPlan } from './slots'
 
 export type ClaimedBrief = typeof briefs.$inferSelect
@@ -107,6 +109,7 @@ export async function finishBrief(brief: ClaimedBrief, result: BriefResult, publ
     }).where(ownsLease(brief, now)).returning({ id: briefs.id })
     if (!rows.length) return false
     await publish(tx)
+    await enqueueNotification(briefMessage({ ...brief, ...result }, appPublicUrl()), tx)
     return true
   })
 }

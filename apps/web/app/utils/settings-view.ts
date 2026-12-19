@@ -1,7 +1,9 @@
+import { isValidTimeZone } from '../../types/notifications'
 import { PROMPT_GROUP_LABELS, type PromptGroup, type PromptView } from '../../types/prompts'
 
 export const SETTINGS_TABS = [
   { value: 'models', label: 'models' },
+  { value: 'briefs', label: 'briefs' },
   { value: 'notifications', label: 'notifications' },
   { value: 'trading', label: 'trading' },
   { value: 'memory', label: 'memory' },
@@ -27,4 +29,17 @@ export function groupPrompts(prompts: PromptView[]): PromptGroupView[] {
   return GROUP_ORDER
     .map(group => ({ group, label: PROMPT_GROUP_LABELS[group], prompts: prompts.filter(p => p.group === group) }))
     .filter(g => g.prompts.length > 0)
+}
+
+/**
+ * Zones for the picker. Browsers list one name per zone and leave out the
+ * others (Asia/Kolkata, UTC), so a valid name that is typed is offered too.
+ */
+export function timezoneOptions(supported: string[], current: string, typed: string): string[] {
+  const list = supported.includes('UTC') ? [...supported] : ['UTC', ...supported]
+  const wanted = typed.trim()
+  for (const zone of [current, /^[a-z]/i.test(wanted) && isValidTimeZone(wanted) ? wanted : '']) {
+    if (zone && !list.some(z => z.toLowerCase() === zone.toLowerCase())) list.unshift(zone)
+  }
+  return list
 }

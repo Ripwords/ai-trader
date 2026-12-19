@@ -3,10 +3,12 @@ import { readMigrationFiles } from 'drizzle-orm/migrator'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { Pool } from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { adviceCalls, agentDecisions, agentRuns, appSettings, notifications, orderProposals, users } from '../../db/schema'
+import { adviceCalls, adviceGrades, agentDecisions, agentRuns, appSettings, notifications, orderProposals, users } from '../../db/schema'
 import { queueBriefOrders, reserveDebate, sweepResponses, type OrderFacts } from '../../server/lib/briefs/orders'
 import { createProposal, drizzleProposalStore } from '../../server/lib/order-proposals'
 import { claimFilingCheck } from '../../server/lib/briefs/events'
+import { BRIEFS_PER_PAGE } from '../../server/lib/briefs/present'
+import { getBriefDetail, getScorecardView, listBriefPage, requestMorningBrief } from '../../server/lib/briefs/read'
 import type { BriefContent, BriefSlot } from '../../types/briefs'
 import {
   claimBrief, insertEvent, failBrief, finishBrief, getBrief, latestCompletedBrief, listBriefs, openCalls,
@@ -194,5 +196,119 @@ describe.skipIf(!url)('brief store on Postgres', () => {
     })))
     expect(await fromTee()).toMatchObject({ source: 'brief', qty: 3 })
     expect(await db.select().from(orderProposals)).toHaveLength(1)
+  })
+
+  it('commits the notification with the brief, once, and never for a lost lease', async () => {
+    await planBriefs({ due: [slot], expired: [] }, now)
+    const brief = (await claimBrief(now))!
+    expect(await finishBrief(brief, result, async () => {}, brief.leaseUntil!)).toBe(false)
+    expect(await db.select().from(notifications)).toEqual([])
+    expect(await finishBrief(brief, result, async () => {}, now)).toBe(true)
+    expect(await finishBrief(brief, result, async () => {}, now)).toBe(false)
+    expect(await db.select().from(notifications)).toMatchObject([
+      { kind: 'brief', dedupeKey: `brief:${brief.id}`, subject: 'US open: Test', status: 'pending', url: `/briefs/${brief.id}` },
+    ])
+  })
+
+  it('publishes nothing when the notification cannot be written, and no notification when publishing fails', async () => {
+    await planBriefs({ due: [slot], expired: [] }, now)
+    const brief = (await claimBrief(now))!
+    const publish = async (tx: Parameters<typeof recordCalls>[0]) => {
+      await recordCalls(tx, brief.id, [call])
+    }
+    await pool.query(`alter table notifications add constraint no_briefs check (kind <> 'brief')`)
+    try {
+      await expect(finishBrief(brief, result, publish, now)).rejects.toMatchObject({ cause: { constraint: 'no_briefs' } })
+    } finally {
+      await pool.query('alter table notifications drop constraint no_briefs')
+    }
+    expect(await getBrief(brief.id)).toMatchObject({ status: 'running', content: null })
+    expect(await db.select().from(adviceCalls)).toEqual([])
+    await expect(finishBrief(brief, result, async () => { throw new Error('crash') }, now)).rejects.toThrow('crash')
+    expect(await db.select().from(notifications)).toEqual([])
+    expect(await finishBrief(brief, result, publish, now)).toBe(true)
+    expect(await db.select().from(notifications)).toHaveLength(1)
+  })
+
+  it('does not notify for skipped or failed briefs', async () => {
+    await planBriefs({ due: [slot, { ...slot, slotKey: 'other' }], expired: [] }, now)
+    await skipBrief((await claimBrief(now))!, 'holiday', now)
+    await failBrief((await claimBrief(now))!, 'first', now)
+    await failBrief((await claimBrief(now))!, 'second', now)
+    expect(await db.select().from(notifications)).toEqual([])
+  })
+
+  it('adds one run-now brief under concurrent clicks and leaves the scheduled slot free', async () => {
+    const asked = await Promise.all(Array.from({ length: 5 }, () => requestMorningBrief('Pacific/Auckland', now)))
+    expect(asked.filter(a => a.added)).toHaveLength(1)
+    expect(new Set(asked.map(a => a.id)).size).toBe(1)
+    const scheduled = { ...slot, kind: 'morning' as const, market: null, localDate: '2026-03-10', slotKey: 'morning:ALL:2026-03-10', dueAt: new Date(+now + 60_000) }
+    expect(await planBriefs({ due: [scheduled], expired: [] }, now)).toBe(1)
+    const claimed = (await claimBrief(now))!
+    expect(claimed).toMatchObject({ id: asked[0]!.id, kind: 'morning', market: null, localDate: '2026-03-10' })
+    expect(await claimBrief(now)).toBeNull()
+    expect(await requestMorningBrief('Pacific/Auckland', now)).toMatchObject({ added: false })
+    await finishBrief(claimed, result, async () => {}, now)
+    expect(await claimBrief(new Date(+now + 60_000))).toMatchObject({ slotKey: scheduled.slotKey })
+  })
+
+  it('pages briefs newest first and reports what is active, latest and failed', async () => {
+    expect(await listBriefPage(1, null)).toEqual({ briefs: [], total: 0, kinds: [], latestId: null, active: [], failedMorning: null })
+    const due = Array.from({ length: BRIEFS_PER_PAGE + 1 }, (_, i) => ({ ...slot, slotKey: `s${i}`, dueAt: new Date(+now - i * 1000) }))
+    await planBriefs({ due, expired: [] }, now)
+    const oldest = (await claimBrief(now))!
+    await finishBrief(oldest, { ...result, content: { ...result.content, calls: [
+      { ...call, sourceIds: [] }, { ...call, symbol: 'US.Y', action: 'hold', sourceIds: [] },
+    ] } }, async () => {}, now)
+    const first = await listBriefPage(1, null)
+    expect(first).toMatchObject({ total: BRIEFS_PER_PAGE + 1, kinds: ['market_open'], latestId: oldest.id, failedMorning: null })
+    expect(first.briefs).toHaveLength(BRIEFS_PER_PAGE)
+    expect(first.briefs[0]!.dueAt).toBe(now.toISOString())
+    expect(first.active[0]).toMatchObject({ status: 'pending' })
+    expect((await listBriefPage(2, null)).briefs).toMatchObject([{ id: oldest.id, headline: 'Test', decisions: 1 }])
+    expect((await listBriefPage(1, 'event')).briefs).toEqual([])
+
+    const asked = await requestMorningBrief('UTC', new Date(+now - 3_600_000))
+    await failBrief((await claimBrief(now))!, 'first', now)
+    await failBrief((await claimBrief(now))!, 'no agent is set up', now)
+    expect((await listBriefPage(1, null)).failedMorning).toMatchObject({ id: asked.id, error: 'no agent is set up' })
+  })
+
+  it('joins calls with their price, proposal and grades, including a call that still stands', async () => {
+    await planBriefs({ due: [slot], expired: [] }, now)
+    const content = { ...result.content, calls: [{ ...call, sourceIds: [] }, { ...call, symbol: 'US.Z', action: 'no_view' as const, sourceIds: [] }] }
+    const brief = (await claimBrief(now))!
+    await finishBrief(brief, { ...result, content }, async (tx) => {
+      await recordCalls(tx, brief.id, [{ ...call, priceAtCall: 12.5, currency: 'USD', qty: 4 }], now)
+    }, now)
+    const proposal = await createProposal({
+      source: 'brief', symbol: call.symbol, side: 'BUY', qty: 4, price: 12, trdEnv: 'SIMULATE', accId: null,
+    }, drizzleProposalStore())
+    const [row] = await db.update(adviceCalls).set({ proposalId: proposal.id }).returning()
+    await db.insert(adviceGrades).values({
+      callId: row!.id, horizon: 126, gradedOn: '2026-09-09', symbolReturnPct: 10, benchmarkReturnPct: 2, outcome: 'right',
+    })
+    const detail = (await getBriefDetail(brief.id))!
+    expect(detail.calls).toMatchObject([
+      { symbol: 'US.X', priceAtCall: 12.5, currency: 'USD', standingSince: null, proposal: { status: 'pending', side: 'BUY', qty: 4 }, grades: [{ horizon: 126, outcome: 'right' }] },
+      { symbol: 'US.Z', priceAtCall: null, proposal: null, grades: [] },
+    ])
+    const tomorrow = new Date(Date.now() + 25 * 3_600_000)
+    expect((await getBriefDetail(brief.id, tomorrow))!.calls[0]!.proposal!.status).toBe('expired')
+
+    const later = new Date(+now + 60_000)
+    await planBriefs({ due: [{ ...slot, slotKey: 'next', dueAt: later }], expired: [] }, later)
+    const next = (await claimBrief(later))!
+    await finishBrief(next, { ...result, content }, async (tx) => {
+      await recordCalls(tx, next.id, [call], later)
+    }, later)
+    expect((await getBriefDetail(next.id))!.calls[0]).toMatchObject({ priceAtCall: 12.5, standingSince: now.toISOString() })
+    expect(await getBriefDetail(randomUUID())).toBeNull()
+
+    expect(await getScorecardView(later)).toMatchObject({
+      total: 1, right: 1, ratePct: null, waiting: 0, nextVerdictAt: null, worth: [{ currency: 'USD', value: 5, calls: 1 }],
+    })
+    await db.delete(adviceGrades)
+    expect(await getScorecardView(later)).toMatchObject({ total: 0, waiting: 1, nextVerdictAt: '2026-09-08T13:50:00.000Z', worth: [] })
   })
 })

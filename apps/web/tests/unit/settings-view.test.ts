@@ -13,6 +13,7 @@ describe('parseSettingsTab', () => {
     expect(parseSettingsTab('notifications')).toBe('notifications')
     expect(parseSettingsTab('trading')).toBe('trading')
     expect(parseSettingsTab('memory')).toBe('memory')
+    expect(parseSettingsTab('briefs')).toBe('briefs')
     expect(parseSettingsTab('nope')).toBe('models')
     expect(parseSettingsTab(undefined)).toBe('models')
   })

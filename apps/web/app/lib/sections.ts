@@ -1,5 +1,5 @@
 export interface Section {
-  key: 'chat' | 'research' | 'portfolio' | 'orders' | 'algo' | 'usage' | 'settings'
+  key: 'chat' | 'briefs' | 'research' | 'portfolio' | 'orders' | 'algo' | 'usage' | 'settings'
   to: string
   label: string
   // One-line blurb shown in the mobile drawer; never on desktop.
@@ -8,6 +8,7 @@ export interface Section {
 
 export const SECTIONS: readonly Section[] = [
   { key: 'chat',      to: '/',          label: 'chat',      blurb: 'copilot — charts, news, paper writes' },
+  { key: 'briefs',    to: '/briefs',    label: 'briefs',    blurb: 'what changed and what to decide' },
   { key: 'research',  to: '/research',  label: 'research',  blurb: 'multi-agent debate · per-symbol verdict' },
   { key: 'portfolio', to: '/portfolio', label: 'portfolio', blurb: 'cross-broker net worth' },
   { key: 'orders',    to: '/orders',    label: 'orders',    blurb: 'open orders · approval queue' },

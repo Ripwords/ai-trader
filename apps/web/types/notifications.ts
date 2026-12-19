@@ -1,14 +1,15 @@
 import { z } from 'zod'
 
 export const notificationSettingsSchema = z.object({
-  /** Recipient for reminder emails. Null: nothing is emailed. */
+  /** Recipient of every email. Null: nothing is emailed. */
   email: z.string().email().nullable(),
-  /** IANA zone used to read and show reminder times. */
+  /** IANA zone for reminder times, the morning brief and the day a brief belongs to. */
   timezone: z.string().min(1).refine(isValidTimeZone, 'unknown time zone'),
   priceAlerts: z.boolean(),
   reminders: z.boolean(),
   researchRuns: z.boolean(),
   chatReplies: z.boolean(),
+  briefs: z.boolean(),
 })
 
 export type NotificationSettings = z.infer<typeof notificationSettingsSchema>
@@ -20,6 +21,7 @@ export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = {
   reminders: true,
   researchRuns: true,
   chatReplies: true,
+  briefs: true,
 }
 
 export function isValidTimeZone(tz: string): boolean {

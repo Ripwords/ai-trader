@@ -164,7 +164,7 @@ export function testMessage(appUrl: string | null): NotificationMessage {
     'test',
     `test:${randomUUID()}`,
     'ai·trader test notification',
-    ['Notifications are set up. Price alerts, reminders and finished research runs will arrive like this.'],
+    ['Notifications are set up. Briefs, price alerts, reminders and finished research runs will arrive like this.'],
     '/settings',
     appUrl,
     'open settings',
