@@ -308,12 +308,10 @@ export const CHAT_TITLE_DEFAULT = [
 ].join(' ')
 
 export const CONTEXTUAL_ANGLES_DEFAULT = [
-  'You generate short web-search queries that surface the MACRO, SECTOR,',
-  'and PEER/GEOPOLITICAL news that could explain why a given stock moved.',
-  'Do NOT include the company itself — ticker-specific news is fetched',
-  'separately. Focus on: the sector and close competitors, supply-chain',
-  'or regulatory exposure, and commodities/geopolitics relevant to this',
-  'company. Return 2-4 concise queries (3-7 words each).',
+  'Return up to four Yahoo Finance news queries that could explain why this stock moved.',
+  'Each must be a peer’s Yahoo symbol (AMD, 0700.HK) or a topic of at most three words',
+  'such as memory chip prices or export controls. Consider competitors, sector trends,',
+  'suppliers, regulation, commodities and geopolitics. The company itself is covered separately.',
 ].join(' ')
 
 export const ALGO_CODEGEN_DEFAULT = [

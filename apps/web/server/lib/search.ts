@@ -109,3 +109,21 @@ async function tavilySearch(apiKey: string, kind: SearchKind, query: string, max
     published_date: x.published_date,
   }))
 }
+
+export async function searchInOrder(
+  order: readonly ('brave' | 'tavily')[], query: string, maxResults: number, deadline: number,
+): Promise<NewsResult[]> {
+  for (const provider of order) {
+    const key = provider === 'brave' ? process.env.BRAVE_API_KEY : process.env.TAVILY_API_KEY
+    if (Date.now() >= deadline) break
+    if (!key?.trim()) continue
+    try {
+      return await (provider === 'brave'
+        ? braveSearch(key, 'news', query, maxResults)
+        : tavilySearch(key, 'news', query, maxResults))
+    } catch {
+      continue
+    }
+  }
+  throw new Error('News search failed')
+}

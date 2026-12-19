@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const searchMock = vi.fn()
-vi.mock('../../server/lib/search', () => ({ searchWithFallback: searchMock }))
+vi.mock('../../server/lib/yahoo-news', () => ({
+  yahooNews: (query: string) => searchMock(query),
+  stockNews: async (symbol: string) => ({ results: await searchMock(symbol), failed: false }),
+}))
 
-// Stub the LLM layer so Task 1 only exercises ticker + macro.
 const deriveMock = vi.fn()
 vi.mock('../../server/lib/contextual-news-angles', () => ({ deriveAngles: deriveMock }))
 
@@ -13,7 +15,7 @@ beforeEach(async () => {
   vi.resetModules()
   searchMock.mockReset()
   deriveMock.mockReset()
-  deriveMock.mockResolvedValue({ queries: [], failed: false }) // no contextual queries in this task
+  deriveMock.mockResolvedValue({ queries: [], failed: false })
   ;({ getContextualNews } = await import('../../server/lib/contextual-news'))
 })
 
@@ -23,7 +25,7 @@ function news(title: string, url: string) {
 
 describe('getContextualNews — ticker + macro', () => {
   it('returns ticker and macro groups from separate searches', async () => {
-    searchMock.mockImplementation(async (_kind: string, q: string) => {
+    searchMock.mockImplementation(async (q: string) => {
       if (q.includes('NVDA')) return [news('nvidia earnings', 'https://a/1')]
       return [news('fed holds rates', 'https://b/1')]
     })
@@ -52,7 +54,7 @@ describe('getContextualNews — ticker + macro', () => {
   })
 
   it('survives a failing search group', async () => {
-    searchMock.mockImplementation(async (_k: string, q: string) => {
+    searchMock.mockImplementation(async (q: string) => {
       if (q.includes('NVDA')) return [news('ok', 'https://a/1')]
       throw new Error('macro provider down')
     })
@@ -68,7 +70,7 @@ describe('getContextualNews — ticker + macro', () => {
       const ticker = news('Nvidia earnings', 'https://a/1')
       const macro = news('Rates unchanged', 'https://b/1')
       const never = new Promise<never>(() => {})
-      searchMock.mockImplementation(async (_kind: string, query: string) =>
+      searchMock.mockImplementation(async (query: string) =>
         query === 'peers' ? never : [query === 'NVDA' ? ticker : macro])
       if (outage === 'rejection') deriveMock.mockRejectedValue(new Error('unavailable'))
       else deriveMock.mockReturnValue(outage === 'model' ? never : Promise.resolve({ queries: ['peers'], failed: false }))
@@ -95,7 +97,7 @@ describe('getContextualNews — ticker + macro', () => {
   it('omits error when everything succeeds', async () => {
     // Use distinct URLs per query so contextual results are not deduped away
     // (ticker claims 'https://a/1'; contextual angle query 'x' gets 'https://ctx/1').
-    searchMock.mockImplementation(async (_k: string, q: string) =>
+    searchMock.mockImplementation(async (q: string) =>
       [news('ok', q.includes('x') ? 'https://ctx/1' : 'https://a/1')],
     )
     deriveMock.mockResolvedValue({ queries: ['x'], failed: false })
@@ -104,20 +106,10 @@ describe('getContextualNews — ticker + macro', () => {
     expect(res.contextual.length).toBeGreaterThan(0)
   })
 
-  it('serves macro from cache within TTL (no repeat provider calls)', async () => {
-    searchMock.mockImplementation(async (_k: string, q: string) => {
-      if (q.includes('NVDA') || q.includes('TSLA')) return [news('t', 'https://t/1')]
-      return [news('macro', `https://m/${Math.random()}`)]
-    })
-
-    await getContextualNews({ symbol: 'NVDA', maxResults: 5 })
-    const callsAfterFirst = searchMock.mock.calls.filter(c => c[1].includes('Federal Reserve')).length
-
-    await getContextualNews({ symbol: 'TSLA', maxResults: 5 })
-    const callsAfterSecond = searchMock.mock.calls.filter(c => c[1].includes('Federal Reserve')).length
-
-    expect(callsAfterFirst).toBe(1)
-    expect(callsAfterSecond).toBe(1) // second call reused the cache
+  it('uses the listing market for stock context', async () => {
+    searchMock.mockResolvedValue([])
+    await getContextualNews({ symbol: '0700.HK' })
+    expect(searchMock.mock.calls.flat()).toEqual(['0700.HK', '^HSI', 'Hang Seng'])
   })
 })
 
@@ -131,7 +123,7 @@ describe('getContextualNews, narrowed', () => {
   })
 
   it('names each failed group, so a caller can say which read is missing', async () => {
-    searchMock.mockImplementation(async (_k: string, q: string) => {
+    searchMock.mockImplementation(async (q: string) => {
       if (q.includes('NVDA')) throw new Error('down')
       return [news('fed', 'https://b/1')]
     })
@@ -141,20 +133,30 @@ describe('getContextualNews, narrowed', () => {
 })
 
 describe('getMacroNews', () => {
-  it('searches the market asked for, and caches each market on its own', async () => {
-    searchMock.mockImplementation(async (_k: string, q: string) => [news(q, `https://m/${encodeURIComponent(q)}`)])
+  it.each([
+    ['US', ['^GSPC', '^TNX', 'Federal Reserve']],
+    ['HK', ['^HSI', 'Hang Seng']],
+    ['JP', ['^N225', 'Bank of Japan']],
+    ['CN', ['000001.SS', 'China stocks']],
+    ['SG', ['Singapore stocks']],
+  ] as const)('uses the %s sources and accepts an empty day', async (market, queries) => {
+    searchMock.mockResolvedValue([])
     const { getMacroNews } = await import('../../server/lib/contextual-news')
-    const us = await getMacroNews('US')
-    const hk = await getMacroNews('HK')
-    expect(us.results.map(r => r.title).join(' ')).toContain('Federal Reserve')
-    expect(hk.results.map(r => r.title).join(' ')).toContain('Hang Seng')
-    const calls = searchMock.mock.calls.length
-    await getMacroNews('HK')
-    expect(searchMock.mock.calls.length).toBe(calls)
+    expect(await getMacroNews(market)).toEqual({ results: [], failed: false })
+    expect(searchMock.mock.calls.flat()).toEqual(queries)
+  })
+
+  it('uses only Malaysian Money headlines for Malaysia', async () => {
+    const headlines = await import('../../server/lib/headlines')
+    const got = { results: [news('Ringgit gains', 'https://malaymail.com/a')], failed: false }
+    vi.spyOn(headlines, 'getMalaysiaMarketNews').mockResolvedValue(got)
+    const { getMacroNews } = await import('../../server/lib/contextual-news')
+    expect(await getMacroNews('MY')).toEqual(got)
+    expect(searchMock).not.toHaveBeenCalled()
   })
 
   it('says when only some of its searches answered', async () => {
-    searchMock.mockImplementation(async (_k: string, q: string) => {
+    searchMock.mockImplementation(async (q: string) => {
       if (q.includes('Federal Reserve')) throw new Error('down')
       return [news('stocks', 'https://m/1')]
     })

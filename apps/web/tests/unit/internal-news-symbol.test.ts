@@ -2,8 +2,8 @@ import type { H3Event } from 'h3'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const searchMock = vi.fn()
-vi.mock('../../server/lib/search', () => ({
-  searchWithFallback: searchMock,
+vi.mock('../../server/lib/yahoo-news', () => ({
+  stockNews: searchMock,
 }))
 
 type Handler = (event: H3Event) => unknown
@@ -28,7 +28,7 @@ describe('/internal/news/symbol', () => {
   })
 
   it('returns results on bearer match', async () => {
-    searchMock.mockResolvedValueOnce([{ title: 'NVDA up', url: 'https://x', content: 'body' }])
+    searchMock.mockResolvedValueOnce({ failed: false, results: [{ title: 'NVDA up', url: 'https://x', content: 'body' }] })
     const event = makeEvent({ authorization: 'Bearer test-bearer-0123456789abcdef0123456789' }, { symbol: 'NVDA' })
     const result = (await handler(event)) as { symbol: string; results: { title: string }[] }
     expect(result.symbol).toBe('NVDA')
@@ -37,10 +37,10 @@ describe('/internal/news/symbol', () => {
   })
 
   it('returns empty results + error string when search fails (no throw)', async () => {
-    searchMock.mockRejectedValueOnce(new Error('no key'))
+    searchMock.mockResolvedValueOnce({ failed: true, results: [] })
     const event = makeEvent({ authorization: 'Bearer test-bearer-0123456789abcdef0123456789' }, { symbol: 'NVDA' })
     const result = (await handler(event)) as { symbol: string; results: unknown[]; error?: string }
     expect(result.results).toEqual([])
-    expect(result.error).toBe('no key')
+    expect(result.error).toMatch(/failed/)
   })
 })

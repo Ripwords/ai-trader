@@ -182,3 +182,20 @@ describe('weekend headlines', () => {
     expect(request).toHaveBeenCalledTimes(20)
   })
 })
+
+it('reads only Malaysia-related Money stories for the market, including ones outside the weekend window', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(NOW)
+  const { getMalaysiaMarketNews } = await import('../../server/lib/headlines')
+  feeds[MONEY] = rss(
+    item('Bursa rises', 'https://www.malaymail.com/news/money/a', '2026-12-15T00:00:00Z'),
+    item('Overseas rates', 'https://www.malaymail.com/news/money/b'),
+    item('Trade', 'https://www.malaymail.com/news/money/c', undefined, '<dc:subject>Malaysia</dc:subject>'),
+    item('Ringgit', 'https://evil.test/d'),
+    item('KLCI', 'https://www.malaymail.com/news/money/e', '2026-11-01T00:00:00Z'),
+  )
+  const got = await getMalaysiaMarketNews(10)
+  expect(got.failed).toBe(false)
+  expect(got.results.map(r => r.title)).toEqual(['Trade', 'Bursa rises'])
+  expect(request.mock.calls.map(([url]) => url)).toEqual([MONEY])
+})

@@ -303,7 +303,7 @@ async def test_get_news_handles_search_failure(monkeypatch):
     with patch("httpx.AsyncClient.get", new=fake_get):
         toolkit = build_toolkit(opend_client=None)
         result = await toolkit.get_news.ainvoke({"ticker": "NVDA", "start_date": "2026-05-01", "end_date": "2026-05-10"})
-    assert result == "News search not configured. Skipping news analysis."
+    assert result == "News unavailable. Skipping news analysis."
 
 
 @pytest.mark.asyncio
@@ -343,7 +343,7 @@ async def test_get_news_renders_partial_data_with_error_note(monkeypatch):
     assert "nv earnings" in result
     assert "News for NVDA" in result
     assert "partially failed" in result and "angle LLM failed" in result
-    assert "News search not configured" not in result
+    assert "News unavailable" not in result
 
 
 class _SyntheticOpend:

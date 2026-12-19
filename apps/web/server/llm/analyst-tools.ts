@@ -7,6 +7,7 @@ import type { ContextualNews, GetContextualNewsArgs } from '../lib/contextual-ne
 import { parseListing, symbolKey, type Listing } from '../lib/briefs/listing'
 import { ownerAmounts, refuseToSend } from '../lib/briefs/privacy'
 import { mentionsSymbol } from '../lib/briefs/subjects'
+import { yahooNews } from '../lib/yahoo-news'
 import { untilAborted, within } from '../lib/within'
 
 /**
@@ -148,6 +149,7 @@ function listingIn(input: Record<string, unknown>): { field: 'symbol' | 'code'; 
   return null
 }
 
+const newsQuery = z.string().trim().regex(/^\S+(?:\s+\S+){0,2}$/)
 const SYMBOL = /^[A-Z0-9.^=_-]{1,32}$/
 
 function revealsOwnership(text: string): boolean {
@@ -212,6 +214,11 @@ export function analystTools(chatTools: ToolSet, d: Dossier, { readFiling = live
       inputSchema: z.object({ symbol: z.string() }),
       run: ({ symbol }, original) => original({ view: 'history', symbol }),
     },
+    search_web: {
+      description: 'Find recent news on Yahoo Finance using a Yahoo symbol or a topic of up to three words.',
+      inputSchema: z.object({ query: newsQuery }),
+      run: async ({ query }) => ({ results: await yahooNews(String(query).trim(), NEWS_RESULTS) }),
+    },
     news_pulse: {
       description: 'Recent news about one company, and the market news beside it.',
       inputSchema: z.object({ symbol: z.string(), companyName: z.string().optional() }),
@@ -238,6 +245,9 @@ export function analystTools(chatTools: ToolSet, d: Dossier, { readFiling = live
           if (revealsOwnership(text) || [...holdings].filter(s => mentionsSymbol(text, s, d.names)).length > 3) {
             return { error: 'Search for public facts. Keep ownership and lists of holdings private.' }
           }
+        }
+        if (name === 'search_web' && !newsQuery.safeParse(given.query).success) {
+          return { error: 'Give a Yahoo symbol or a topic of up to three words.' }
         }
         const named = listingIn(given)
         if (named && (named.listing.kind === 'invalid' || !SYMBOL.test(named.listing.symbol))) {
