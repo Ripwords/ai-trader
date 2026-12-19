@@ -2,8 +2,9 @@ import { z, type ZodString, type ZodType } from 'zod'
 import { briefContentSchema, type BriefContent } from '../../../types/briefs'
 import type { EvidenceItem } from './evidence'
 import type { Dossier } from './gather'
+import { candidateFor } from './ideas'
 import { parseListing, symbolKey } from './listing'
-import { clipGap, plainIntroduction, shorten } from './plain'
+import { clipGap, namesCompany, plainIntroduction, shorten, tradeAdvice } from './plain'
 import { wrongPrice } from './prices'
 import { mentionsSymbol } from './subjects'
 
@@ -44,6 +45,7 @@ function knownSymbol(d: Dossier, raw: string): string | null {
   return known ? key : null
 }
 
+const ADVICE_ERROR = 'contains trade advice. Put recommendations only in calls.'
 const LINK = /https?:\/\/|\bwww\.|\]\(/i
 const LINK_ERROR = 'contains a link. Never write one; cite the source id and the app adds the link.'
 
@@ -64,7 +66,14 @@ function positionError({ symbol, action }: Call, d: Dossier): string | null {
       return null
     case 'not_held':
       if (action !== 'buy') return `${symbol} is not held, so "${action}" makes no sense. Only buy or no_view is possible.`
-      return d.quotes.has(symbol) ? null : `${symbol}: a buy needs a quote read for this brief, and there is none. Leave it out.`
+      const quote = d.quotes.get(symbol)
+      if (!quote) return `${symbol}: a buy needs a quote read for this brief, and there is none. Leave it out.`
+      if (d.brief.kind !== 'morning') return `${symbol}: a buy is possible only in a morning brief.`
+      const facts = d.ideas?.candidates.get(symbol)?.facts
+      if (!facts || candidateFor({ ...facts, regularMarketPrice: quote.price, currency: quote.currency }, facts, d.now)?.symbol !== symbol) {
+        return `${symbol}: the figures do not pass the hard filters for a new idea. Leave it out.`
+      }
+      return null
   }
 }
 
@@ -76,6 +85,9 @@ const concerns = (s: EvidenceItem, symbol: string, d: Dossier): boolean => s.mac
 function supportError({ symbol, action, sourceIds }: Call, d: Dossier): string | null {
   if (action === 'no_view') return null
   const support = sourceIds.flatMap(id => d.book.get(id) ?? []).filter(s => concerns(s, symbol, d))
+  if (action === 'buy' && !support.some(s => s.kind === 'data' && s.id === `data-valuation-${symbol}` && s.symbols.includes(symbol))) {
+    return `${symbol}: a buy must cite its own valuation evidence, data-valuation-${symbol}.`
+  }
   const position = d.positions.get(symbol)
   const sale = position?.facts.lastSale
   const cutoff = new Date(d.now.getTime() - 30 * 86_400_000).toISOString().slice(0, 10)
@@ -129,6 +141,7 @@ function checkDevelopment(dev: Development, d: Dossier): Checked<Development> {
     if (claim) problems.push(`${where}: ${claim}`)
   }
   if (texts.some(t => LINK.test(t))) problems.push(`${where} ${LINK_ERROR}`)
+  if (texts.some(t => tradeAdvice(t, namesCompany(d)))) problems.push(`${where} ${ADVICE_ERROR}`)
   const claimed = LEVELS.indexOf(dev.evidence)
   return {
     problems,
@@ -144,6 +157,9 @@ function checkCall(raw: Call, d: Dossier): Checked<Call> {
   const known = knownSymbol(d, raw.symbol)
   const call = { ...raw, symbol: known ?? raw.symbol, sourceIds: [...new Set(raw.sourceIds)] }
   const problems = call.sourceIds.filter(id => !d.book.get(id)).map(id => `call on ${raw.symbol}: ${id} is not a source id in the evidence.`)
+  if (call.action !== 'hold' && call.action !== 'no_view' && call.confidence <= 50) {
+    problems.push(`${call.symbol}: not strong enough: use hold or no view`)
+  }
   if (!known) {
     problems.push(`call: ${raw.symbol} is not a symbol in the evidence. Look it up first, or name the company in the text instead.`)
     return { value: call, problems }
@@ -160,6 +176,7 @@ function checkCall(raw: Call, d: Dossier): Checked<Call> {
 /** What is wrong with the headline or the summary. */
 function introProblem(text: string, d: Dossier): string | null {
   if (LINK.test(text)) return LINK_ERROR
+  if (tradeAdvice(text, namesCompany(d))) return ADVICE_ERROR
   for (const symbol of d.quotes.keys()) {
     const claim = wrongPrice(text, symbol, d)
     if (claim) return `: ${claim}`
@@ -254,6 +271,8 @@ const count = (n: number, what: string): string[] => n > 0 ? [`${n} ${what}${n =
 function check(d: Dossier, answer: Pick<BriefContent, 'developments' | 'calls'>) {
   const developments = answer.developments.map(x => checkDevelopment(x, d))
   const calls = answer.calls.map(x => checkCall(x, d))
+  const buys = calls.filter(c => c.value.action === 'buy')
+  if (buys.length > 1) for (const c of buys) c.problems.push('Give at most one buy, and only in a morning brief.')
   const uses = new Map<string, number>()
   for (const { value } of calls) uses.set(value.symbol, (uses.get(value.symbol) ?? 0) + 1)
   for (const c of calls) if (uses.get(c.value.symbol)! > 1) c.problems.push(`${c.value.symbol} has more than one call. Give one.`)
@@ -277,6 +296,7 @@ export function validateBrief(input: unknown, d: Dossier): ValidatedBrief {
     if (problem) errors.push(`The ${part} ${problem}`)
   }
   if ([...answer.watch, ...answer.gaps].some(t => LINK.test(t))) errors.push(`A watch item or gap ${LINK_ERROR}`)
+  if ([...answer.watch, ...answer.gaps].some(t => tradeAdvice(t, namesCompany(d)))) errors.push(`A watch item or gap ${ADVICE_ERROR}`)
   if (missing.length > 0) errors.push(`The morning brief needs a call or no_view on every holding. Missing: ${missing.join(', ')}.`)
   if (!parsed.success) return { content: null, errors }
   return {
@@ -297,8 +317,8 @@ export function salvageBrief(input: unknown, d: Dossier): BriefContent | null {
   const { developments, calls, held, missing, gathered } = check(d, answer)
   const sound = <T>(items: Array<Checked<T>>): T[] => items.filter(x => x.problems.length === 0).map(x => x.value)
   const kept = { developments: sound(developments).slice(0, MAX_DEVELOPMENTS), calls: sound(calls).slice(0, MAX_CALLS) }
-  const watch = answer.watch.filter(t => !LINK.test(t)).slice(0, MAX_WATCH)
-  const gaps = answer.gaps.filter(t => !LINK.test(t))
+  const watch = answer.watch.filter(t => !LINK.test(t) && !tradeAdvice(t, namesCompany(d))).slice(0, MAX_WATCH)
+  const gaps = answer.gaps.filter(t => !LINK.test(t) && !tradeAdvice(t, namesCompany(d)))
 
   const { headline, summary } = answer
   const introIsSound = headline !== null && summary !== null && !introProblem(headline, d) && !introProblem(summary, d)

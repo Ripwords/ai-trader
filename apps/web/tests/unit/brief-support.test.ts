@@ -126,8 +126,13 @@ it('redacts advice on a short ticker and keeps unrelated news and its sources', 
 
 it('does not discard factual coverage of a holding when its advice is dropped', () => {
   const made = draft('sell')
-  made.content.developments[0]!.title = 'AAA reported a lower profit'
-  expect(filterDraft(made, new Map()).content.developments).toEqual(made.content.developments)
+  made.content.headline = 'AAA falls as regulators let rivals sell chips abroad'
+  made.content.summary = 'AAA lost a tenth of its value.'
+  made.content.developments[0]!.title = 'Newcomer to buy a rival and add two plants'
+  made.content.watch = ['AAA reports on Tuesday']
+  const { content } = filterDraft(made, new Map())
+  expect(content).toMatchObject({ headline: made.content.headline, summary: made.content.summary, watch: made.content.watch })
+  expect(content.developments).toEqual(made.content.developments)
 })
 
 it('uses a decision that finished while a session brief was being written', () => {

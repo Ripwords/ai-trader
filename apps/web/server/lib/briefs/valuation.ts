@@ -1,6 +1,8 @@
+import type { OwnerVerdict } from '../../../types/agents'
 import type { TtmCashflow } from '../cashflow-series'
 import type { EarningsSurprise } from '../earnings-surprise'
 import type { FinancialMetrics } from '../yahoo'
+import { revision, type Candidate } from './ideas'
 
 /** What the app's own research agents last concluded about a symbol. */
 export interface LatestDebate {
@@ -8,7 +10,7 @@ export interface LatestDebate {
   rating: string
   /** The agents' own rating, when the valuation check lowered it to `rating`. */
   cappedFrom: string | null
-  ownerVerdict: 'add' | 'hold' | 'trim' | 'do-not-add' | null
+  ownerVerdict: OwnerVerdict | null
   finishedAt: string
 }
 
@@ -111,5 +113,23 @@ export function describeDebate(debate: LatestDebate, now: Date): string {
     ...(debate.ownerVerdict ? [`For the owner's position they said "${debate.ownerVerdict}".`] : []),
     `Finished ${debate.finishedAt.slice(0, 10)}, ${age === 1 ? '1 day' : `${age} days`} ago.`,
     ...(ageMs > DEBATE_FRESH_DAYS * DAY_MS ? ['OLDER THAN SEVEN DAYS: use it as background, and say what has changed since.'] : []),
+  ].join(' ')
+}
+
+export function describeIdea({ facts: f, score }: Candidate, at: Date): string {
+  const estimate = (then: number | null) => {
+    const change = revision(f.current, then)
+    return change === null ? 'unknown' : signed(change * 100)
+  }
+  return [
+    `New idea as of ${at.toISOString().slice(0, 10)}.`,
+    ...(score === null ? [] : [`Screen score ${score.toFixed(1)} out of 100 against peers for quality, value and estimate changes.`]),
+    `${f.sector}, ${f.industry}, ${f.country}. Listed on ${f.exchange} since ${new Date(f.firstTradeDateMilliseconds).toISOString().slice(0, 10)}.`,
+    `Market value USD ${short.format(f.marketCap)}, average daily turnover about USD ${short.format(f.averageDailyVolume3Month * f.regularMarketPrice)}.`,
+    `Price is ${times(f.regularMarketPrice / f.epsTrailingTwelveMonths)} times trailing earnings${f.forwardPE ? `, ${times(f.forwardPE)} forward` : ''}.`,
+    `Annual free cash flow ${f.financialCurrency} ${short.format(f.freeCashFlow)}${f.financialCurrency === 'USD' ? `, ${share(f.freeCashFlow / f.marketCap)} of market value` : ''}.`,
+    `Return on assets ${f.returnOnAssets === null ? 'unknown' : share(f.returnOnAssets)}, operating margin ${f.operatingMargin === null ? 'unknown' : share(f.operatingMargin)}.`,
+    `Revenue growth ${f.revenueGrowth === null ? 'unknown' : share(f.revenueGrowth)}, debt to equity ${f.debtToEquity === null ? 'unknown' : times(f.debtToEquity) + '%'}.`,
+    `This year's profit estimate changed by ${estimate(f.d30)} in 30 days and ${estimate(f.d90)} in 90 days.`,
   ].join(' ')
 }

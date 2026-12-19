@@ -1,9 +1,40 @@
 import YahooFinance from 'yahoo-finance2'
+import { z } from 'zod'
+import type { Screen } from './briefs/ideas'
 import type { SymbolResolution } from '../../types/symbol'
 import { getSecQuarterlyOperatingIncome } from './sec-edgar'
 
 export const yahooClient = new YahooFinance({ suppressNotices: ['yahooSurvey'] })
 const yahoo = yahooClient
+
+const screenPage = z.object({ start: z.number().int(), total: z.number().int().nonnegative(), quotes: z.array(z.unknown()) })
+
+export async function getScreenPage(scrIds: Screen, start: number) {
+  const page = screenPage.parse(await yahoo.screener({ scrIds, count: 25, start }, undefined, { validateResult: false }))
+  if (page.start !== start) throw new Error('Yahoo returned the wrong screen page')
+  return page
+}
+
+// A single request keeps the screen paced and lets it see throttling before a cache or fallback masks it.
+export async function getScreenDetails(symbol: string) {
+  const { shapeEarningsSurprise } = await import('./earnings-surprise')
+  const ticker = toYahooSymbol(symbol)
+  const result = await yahoo.quoteSummary(ticker, { modules: ['price', 'assetProfile', 'financialData', 'earningsTrend'] }, { validateResult: false })
+  const raw = z.object({
+    price: z.object({ symbol: z.literal(ticker) }),
+    assetProfile: z.record(z.unknown()), financialData: z.record(z.unknown()),
+  }).safeParse(result).data
+  if (!raw) return null
+  const fd = raw.financialData
+  const trend = shapeEarningsSurprise(symbol, result, Date.now()).current_year?.eps_trend
+  return {
+    sector: raw.assetProfile.sector, industry: raw.assetProfile.industry, country: raw.assetProfile.country,
+    freeCashFlow: fd?.freeCashflow, financialCurrency: fd?.financialCurrency,
+    returnOnAssets: fd?.returnOnAssets, operatingMargin: fd?.operatingMargins,
+    debtToEquity: fd?.debtToEquity, revenueGrowth: fd?.revenueGrowth,
+    current: trend?.current, d30: trend?.d30, d90: trend?.d90,
+  }
+}
 
 export interface FinancialMetrics {
   symbol: string

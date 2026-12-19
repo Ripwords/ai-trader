@@ -1,6 +1,7 @@
 import type { BriefContent, BriefDraft, BriefSlot, CallAction, CallResearch } from '../../../types/briefs'
 import { MORNING_LEAD_MS } from './slots'
 import { mentionsSymbol } from './subjects'
+import { tradeAdvice } from './plain'
 import { noView } from './validate'
 
 const LATE_CHECK_MS = 25 * 60_000
@@ -56,7 +57,6 @@ export function filterDraft(draft: WrittenBrief, decisions: ReadonlyMap<string, 
   const { content } = draft
   const research: Record<string, CallResearch> = {}
   const changed: string[] = []
-  const removedIdeas = new Set<string>()
   const kept: Call[] = []
   for (const call of content.calls) {
     const { symbol, action } = call
@@ -72,9 +72,7 @@ export function filterDraft(draft: WrittenBrief, decisions: ReadonlyMap<string, 
       kept.push(backed === action ? call : {
         ...call, action: backed, reason: 'The agents back selling part of it, not all.',
       })
-    } else if (action === 'buy') {
-      removedIdeas.add(symbol)
-    } else {
+    } else if (action !== 'buy') {
       kept.push(noView(symbol, !needsCheck(call) ? 'Not sure enough to suggest a change.'
         : debate ? 'A change was considered, but the agents did not back it.' : 'A change was considered, but the agents could not check it in time.'))
     }
@@ -82,20 +80,19 @@ export function filterDraft(draft: WrittenBrief, decisions: ReadonlyMap<string, 
 
   const names = new Map(Object.entries(draft.names ?? {}))
   for (const idea of content.ideas?.shown ?? []) names.set(idea.symbol, idea.name)
-  const namesListing = (text: string, symbol: string) => mentionsSymbol(text, symbol, names)
-    || text.split(/[^A-Za-z0-9]+/).includes(symbol.slice(symbol.indexOf('.') + 1))
-  const mentions = (text: string) => changed.some(symbol => namesListing(text, symbol))
-  const leaks = (text: string, symbols: string[] = []) => {
-    const advice = /\b(buy|add|trim|sell|exit|reduce|accumulate|unload)\b/i.test(text)
-    return changed.some(s => (advice || removedIdeas.has(s)) && (symbols.includes(s) || namesListing(text, s)))
-  }
-  const developments = content.developments.filter(d => !leaks([d.title, d.meaning, d.counterpoint].join(' '), d.symbols))
+  const mentions = (text: string) => changed.some(s => mentionsSymbol(text, s, names)
+    || text.split(/[^A-Za-z0-9]+/).includes(s.slice(s.indexOf('.') + 1)))
+  // News about the company stays. Only advice on a dropped call goes.
+  const advises = (text: string) => mentions(text) && tradeAdvice(text, mentions)
+  // Another call's reasoning is not news, so any word of advice on a dropped one is enough.
+  const leaks = (text: string) => mentions(text) && /\b(buy|add|trim|sell|exit|reduce|accumulate|unload)\b/i.test(text)
+  const developments = content.developments.filter(d => ![d.title, d.meaning, d.counterpoint].some(advises))
   const calls = kept.map(c => ({
     ...c,
     reason: leaks(c.reason) ? 'The original explanation relied on another call that did not pass its checks.' : c.reason,
     invalidation: leaks(c.invalidation) ? 'No separate test was given for this call.' : c.invalidation,
   }))
-  const intro = mentions(content.headline) || mentions(content.summary)
+  const intro = advises(content.headline) || advises(content.summary)
     ? draft.intro ?? { headline: 'Portfolio update', summary: 'Only calls supported by a recent debate are included.' }
     : {}
   const used = new Set([...developments, ...calls].flatMap(c => c.sourceIds))
@@ -107,7 +104,7 @@ export function filterDraft(draft: WrittenBrief, decisions: ReadonlyMap<string, 
   })
   return {
     content: {
-      ...content, ...intro, calls, research, developments, gaps: content.gaps.filter(t => !leaks(t)), watch: content.watch.filter(t => !mentions(t)),
+      ...content, ...intro, calls, research, developments, gaps: content.gaps.filter(t => !leaks(t)), watch: content.watch.filter(t => !advises(t)),
       ...(ideas && { ideas: { ...ideas, shown: ideas.shown.filter(i => research[i.symbol]) } }),
     },
     calls: recorded,

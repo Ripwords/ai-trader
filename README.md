@@ -201,19 +201,19 @@ The rating is the one after the valuation check. A sell whose debate supports on
 - A debate that finished in the last 7 days is reused. Only the newest finished one for the stock counts, even if an older one agrees. A run already in progress for the stock is used too, whoever started it.
 - New debates per brief: 3 for a morning brief, with one kept for a new idea when there is one, 1 for an event brief and 0 for open, midday and close briefs, which only reuse.
 - At most 5 new debates a day across all briefs, counted in your timezone. The highest confidence goes first.
-- One debate runs at a time across the whole app, so one you start yourself can delay a brief.
+- One debate runs at a time across the whole app, and a brief waits for one you started. One you start while a brief's debate is running waits its turn.
 
 A debate started for a brief sends no push of its own and queues no order by itself. Briefs written before this rule show no **Agents agree** line.
 
 ### New ideas
 
-Once a day after the US close, the app screens US-listed common stocks outside your portfolio with three Yahoo Finance screens: undervalued large caps, undervalued growth and growth technology. It keeps the best 15. The morning analyst may propose one of them, or a stock it followed up from the news, if it passes the same filters and a debate agrees. No idea is a normal result.
+Once a day after the US close, the app screens US-listed common stocks outside your portfolio. The names come from four Yahoo Finance lists: undervalued large caps, undervalued growth, growth technology and most active. It keeps the best 15, at most three from one sector. The morning analyst may propose one of them, or a stock it followed up from the news, if it passes the same filters and a debate agrees. No idea is a normal result.
 
 - **Filters.** Market value of at least US$5bn, a price of at least US$5, average daily turnover of at least US$20m, listed for at least 24 months on a main US exchange, positive earnings and free cash flow over the past year, and usable valuation figures.
-- **Ranking.** Business quality counts for 40%, valuation for 30% and changes in earnings estimates over 30 and 90 days for 30%. Day gainers, trending stocks and 52-week lows are not signals.
-- **Left out.** Anything held in any account, another share class of a holding, ADRs of banks, a stock recommended in the last 30 days, one whose debate in the last 60 days did not end in a buy, and one whose order you rejected in the last 180 days. Funds and other markets are not screened.
+- **Ranking.** Each stock is compared with others in its sector. Business quality counts for 40%, valuation for 30% and changes in earnings estimates over 30 and 90 days for 30%. Trading activity, the day's move and 52-week lows do not count.
+- **Left out.** Anything held in any account, another share class of a holding, ADRs of banks, energy and basic materials companies (one good year of commodity prices makes them look both cheap and excellent), a stock recommended in the last 30 days, one whose debate in the last 60 days did not end in a buy, and one whose order you rejected in the last 180 days. Funds and other markets are not screened.
 
-**No new idea passed today** means the screen was read and nothing made it into the brief. **New ideas could not be looked for today** means the screen could not be read.
+**No new idea passed today** means the screen was read and nothing made it into the brief. **New ideas could not be looked for today** means the screen failed, is more than 4 days old, or your holdings could not be read in full.
 
 ### What the analyst checks
 
@@ -335,7 +335,7 @@ Briefs, price alerts and reminders are delivered by **email** (Resend) and **Web
 | `notify:send` | every minute | Delivers the outbox by email and push. |
 | `briefs:run` | every minute | Plans due briefs, writes the oldest one waiting, starts the debates its recommendations need and publishes it. |
 | `briefs:events` | every 5 minutes | Looks for events, queues orders for brief calls and records your answers to them. |
-| `ideas:screen` | 21:25 UTC every day | Screens US stocks outside your portfolio for the next morning brief. Does nothing while morning briefs are off. |
+| `ideas:screen` | every hour at minute 25 | Screens US stocks outside your portfolio once after each 21:25 UTC, for the next morning brief. A failed screen is tried again the next hour, up to three times. Does nothing while morning briefs are off. |
 | `portfolio:snapshot` | every hour | Records the day's net worth and investments, once per UTC day. |
 | `calls:grade` | 22:30 UTC every day | Grades calls that reached 20, 63 or 126 sessions. |
 

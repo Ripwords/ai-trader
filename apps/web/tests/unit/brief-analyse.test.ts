@@ -468,7 +468,7 @@ describe('analyse', () => {
   })
 
   it('digs with tools, then writes from everything found, and releases the agent', async () => {
-    const found = content({ calls: [{ symbol: 'US.AMD', action: 'buy', confidence: 60, reason: 'Order win.', sourceIds: ['data-market_snapshot-US.AMD'], invalidation: 'The order is cancelled.' }] })
+    const found = content({ calls: [{ symbol: 'US.AMD', action: 'no_view', confidence: 0, reason: 'Order win.', sourceIds: ['data-market_snapshot-US.AMD'], invalidation: 'The order is cancelled.' }] })
     const model = scripted([use('market_snapshot', { code: 'US.AMD' }), say('AMD looks mispriced.'), write(found)])
     const { resolve, release } = agentWith(model)
     const out = await analyse(await dossier(), { resolve, tools })
@@ -834,4 +834,38 @@ describe('scorecardText', () => {
     expect(scorecardText({ ...tally(0, 0, 0, null), byAction: { hold: tally(5, 1, 0, null) }, ungraded: 0 })).toMatch(/hold.*5 right/i)
     expect(scorecardText({ ...tally(0, 0, 0, null), byAction: {}, ungraded: 3 })).toMatch(/3 .*overdue/i)
   })
+})
+
+it('keeps ownership private while allowing public searches and up to three held names', async () => {
+  const execute = vi.fn(async () => ({ results: [] }))
+  const d = await dossier({ investments: async () => investments(['US.NVDA', 'US.AMZN', 'US.AMD', 'US.AAPL'].map(s => position(s))) })
+  const set = analystTools({ ...tools(), search_web: { ...tools().search_web, execute } }, d)
+  const search = (query: string) => set.search_web!.execute!({ query }, { toolCallId: '1', messages: [] })
+  for (const query of [
+    'the owner holds NVDA', 'I own Amazon', 'I hold NVDA', 'my portfolio after the split', 'our holdings in Amazon',
+    'my AMD position', 'our shares in Apple', 'I bought 10 shares of NVDA', '10 shares we bought', 'I have 10 NVDA shares', 'NVDA AMZN AMD AAPL',
+    'Nvidia, Amazon, AMD and AAPL',
+  ]) expect(await search(query), query).toMatchObject({ error: expect.any(String) })
+  expect(execute).not.toHaveBeenCalled()
+  for (const query of [
+    'Fed holds rates', 'AMD position in AI chips', 'Nvidia product portfolio', 'NVDA AMZN diversification',
+    '10 shares of NVDA', 'Berkshire owns Apple shares', 'Nvidia vs Amazon and AMD', 'NVDA Nvidia AMZN AMD', 'MY.1155 earnings',
+  ]) expect(await search(query), query).toMatchObject({ nothing_found: true })
+})
+
+it('adds verified ideas to the produced content and removes a weak call after one repair', async () => {
+  const { idea } = await import('../fixtures/briefs')
+  const calls = [
+    { symbol: 'US.AMD', action: 'buy' as const, confidence: 60, reason: 'Improving margins diversify income.', sourceIds: ['data-valuation-US.AMD'], invalidation: 'Margins fall.' },
+    { symbol: 'US.NVDA', action: 'trim' as const, confidence: 50, reason: 'Margins fell.', sourceIds: ['data-position-US.NVDA'], invalidation: 'Margins rise.' },
+  ]
+  const model = scripted([write(content({ calls })), write(content({ calls }))])
+  const result = await produceBrief(MORNING, {
+    ...deps({ ideaScreen: async () => ({ at: NOW, candidates: [idea('AMD')] }), investments: async () => investments([position('US.NVDA')]) }),
+    resolve: agentWith(model, 'none').resolve, tools, now: NOW,
+  })
+  expect(model.calls).toHaveLength(2)
+  expect(JSON.stringify(model.calls[1]!.prompt)).toContain('not strong enough: use hold or no view')
+  expect(result.content.calls.map(c => c.action)).toEqual(['buy', 'no_view'])
+  expect(result.content.ideas).toEqual({ screened: 1, shown: [{ symbol: 'US.AMD', name: 'AMD Inc.', watched: false }] })
 })

@@ -1,5 +1,6 @@
 import { tool, type ToolSet } from 'ai'
 import { z } from 'zod'
+import { candidateFor } from '../lib/briefs/ideas'
 import type { Dossier } from '../lib/briefs/gather'
 import type { EvidenceItem, RawEvidence } from '../lib/briefs/evidence'
 import type { ContextualNews, GetContextualNewsArgs } from '../lib/contextual-news'
@@ -149,6 +150,12 @@ function listingIn(input: Record<string, unknown>): { field: 'symbol' | 'code'; 
 
 const SYMBOL = /^[A-Z0-9.^=_-]{1,32}$/
 
+function revealsOwnership(text: string): boolean {
+  return /\b(?:my|our)\s+(?:[\w.$-]+\s+){0,3}(?:portfolio|holdings?|positions?|shares?)\b/i.test(text)
+    || /\b(?:(?:I|we)\s+(?:own|hold)|the owner)\b/i.test(text)
+    || (/\b(?:I|we|my|our|me)\b/i.test(text) && /\b\d+\s+(?:[\w.$-]+\s+){0,2}shares?\b/i.test(text))
+}
+
 export interface AnalystToolOptions {
   readFiling?: (item: EvidenceItem) => Promise<string>
   news?: (args: GetContextualNewsArgs) => Promise<ContextualNews>
@@ -168,6 +175,10 @@ async function liveNews(args: GetContextualNewsArgs): Promise<ContextualNews> {
 /** The allowed chat tools, each registering what it finds in the dossier's evidence, plus one that opens a gathered filing. */
 export function analystTools(chatTools: ToolSet, d: Dossier, { readFiling = liveReadFiling, news = liveNews, signal }: AnalystToolOptions = {}): ToolSet {
   const owned = ownerAmounts(d)
+  const holdings = new Set([
+    ...(d.investments?.positions ?? []), ...(d.netWorth?.positions ?? []),
+    ...(d.netWorth?.moomoo_live ?? []), ...(d.netWorth?.moomoo_paper ?? []),
+  ].filter(p => ('qty' in p ? p.qty : p.quantity) !== 0).map(p => symbolKey(p.symbol)))
   let used = 0
 
   const gap = (text: string) => { if (!d.gaps.includes(text)) d.gaps.push(text) }
@@ -176,10 +187,10 @@ export function analystTools(chatTools: ToolSet, d: Dossier, { readFiling = live
    * clock, and `keep` runs only for an answer that made it, so a late one
    * cannot change evidence the writer already has.
    */
-  const lookUp = async (name: string, label: string, read: () => Promise<unknown>, keep: (output: unknown) => Promise<unknown>): Promise<unknown> => {
+  const lookUp = async <T>(name: string, label: string, read: () => Promise<T>, keep: (output: T) => Promise<unknown>): Promise<unknown> => {
     used += 1
     if (used > MAX_LOOKUPS) return { error: 'No lookups left. Work with the evidence you have.' }
-    const answer = await untilAborted(within<{ value: unknown } | null>(
+    const answer = await untilAborted(within<{ value: T } | null>(
       Promise.resolve().then(read).then(value => ({ value })), LOOKUP_MS, null,
     ), signal)
     signal?.throwIfAborted()
@@ -222,6 +233,12 @@ export function analystTools(chatTools: ToolSet, d: Dossier, { readFiling = live
           const refusal = refuseToSend(value, owned)
           if (refusal) return { error: refusal }
         }
+        if (name === 'search_web' || name === 'news_pulse') {
+          const text = Object.values(given).join(' ')
+          if (revealsOwnership(text) || [...holdings].filter(s => mentionsSymbol(text, s, d.names)).length > 3) {
+            return { error: 'Search for public facts. Keep ownership and lists of holdings private.' }
+          }
+        }
         const named = listingIn(given)
         if (named && (named.listing.kind === 'invalid' || !SYMBOL.test(named.listing.symbol))) {
           return { error: `${named.listing.symbol} is not a symbol. Write the market and its code, such as US.NVDA or HK.00700.` }
@@ -236,6 +253,28 @@ export function analystTools(chatTools: ToolSet, d: Dossier, { readFiling = live
       },
     })
   }
+  const ideas = d.ideas
+  if (ideas) out.check_idea = tool({
+    description: 'Check one new US stock named in news against the same filters as the morning screen. Give its US symbol and news source id.',
+    inputSchema: z.object({ symbol: z.string(), source_id: z.string() }),
+    execute: async ({ symbol, source_id }) => {
+      const listing = parseListing(symbol)
+      const story = d.book.get(source_id)
+      if (listing.kind !== 'listed' || listing.bare || !listing.symbol.startsWith('US.') || story?.kind !== 'news') {
+        return { error: 'Give a US listing such as US.AMD and a news source id.' }
+      }
+      const key = listing.symbol
+      return lookUp('check_idea', `valuation for ${key}`, async () => ({ row: await ideas.lookup(key) }), async ({ row }) => {
+        const candidate = row && row.symbol === key && candidateFor(row.facts, row.facts, d.now)
+        if (!candidate || candidate.symbol !== key) return { error: 'This stock did not qualify for a new idea.' }
+        if (!mentionsSymbol(`${story.title} ${story.excerpt}`, key, new Map([[key, candidate.name]]))) {
+          return { error: 'The story does not name this company.' }
+        }
+        const id = ideas.register(candidate)
+        return { source_id: id, data: d.book.get(id)?.excerpt }
+      })
+    },
+  })
   out.read_filing = tool({
     description: 'Open the text of a company filing listed in the evidence, by its source id (filing-…). Use it whenever a filing covers something a headline claims, and before relying on a filing marked as not read yet.',
     inputSchema: z.object({ source_id: z.string() }),

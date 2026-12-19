@@ -33,9 +33,14 @@ The owner asked for two things after using the short brief:
 
 ## New ideas
 
-- Once a day after the US close, code screens US-listed common stocks outside the portfolio with Yahoo's predefined screens (undervalued large caps, undervalued growth, growth technology), filters and ranks them, and keeps the best 15. The brief reads that list; it never screens by itself.
-- Hard filters: market value at least US$5bn, price at least US$5, average daily turnover at least US$20m, listed for 24 months, common stock on a main US exchange, positive trailing earnings and free cash flow, usable valuation figures. No ADR of a bank, no duplicate share class of a holding.
-- Rank: quality 40%, valuation 30%, estimate revisions over 30 and 90 days 30%. Day gainers, trending and 52-week lows are not signals.
+- At minute 25 of each hour, check whether the last successful screen was at or after the most recent 21:25 UTC. If so, stop. Otherwise try up to three times for that night, including on the first day. Record each attempt before fetching data, alongside the last success. The brief reads the last successful list and never runs a screen itself.
+- Get names from Yahoo's undervalued large caps, undervalued growth, growth technology and the first 200 rows of most active stocks. Activity, daily moves and 52-week lows have no weight.
+- Require US-listed common stock on a main exchange, market value of at least US$5bn, price of at least US$5, average daily turnover of at least US$20m, 24 months of trading and positive trailing earnings. Exclude duplicate share classes of holdings.
+- Read fundamentals for up to 160 distinct eligible names, taking turns across the four lists. Space requests one second apart. Retry the first HTTP 429 after five seconds. Stop on a second 429 or after eight minutes. Skip individual failed detail reads. If more than a third fail or a screen page is incomplete, keep the last successful list.
+- Require positive free cash flow, usable valuation figures and a known sector. Exclude bank ADRs, Energy and Basic Materials. A year of peak commodity prices can flatter both profitability and value. Apply the same filters to news leads.
+- Rank each measure within the sector, using all qualifying stocks when fewer than five qualify in that sector. Each percentile is the fraction of other measured peers beaten, with half credit for ties. A lone observation scores 0.5 and a missing measure scores 0.25.
+- Average the measures within each component. Quality (40%) uses return on assets, operating margin and lower debt to equity. Valuation (30%) uses forward earnings yield, falling back to trailing when unavailable, and free cash flow yield. A non-USD cash flow has no comparable yield. Estimate revisions (30%) cover 30 and 90 days.
+- Keep up to 15 stocks, at most three per sector. Save the sector and score with the figures. A stock found only in news has no peer score.
 - Left out: holdings in any account, a name recommended in the last 30 days, one whose debate in the last 60 days did not end in buy, one whose order the owner rejected in the last 180 days.
 - The analyst may propose at most one buy of a stock the owner does not hold, morning briefs only, from the list or from news it followed up, and only if it passes the same hard filters. None is a normal answer. It says what the stock adds next to what the owner already holds.
 - The brief says when nothing passed, and says something different when the screen could not be read.
