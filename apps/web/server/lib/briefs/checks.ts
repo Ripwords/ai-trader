@@ -76,7 +76,7 @@ async function reconcile(userId: string, timezone: string, now: Date) {
       const result = filterDraft(draft, plan.decisions)
       await finishBrief(brief, result, async tx => {
         await recordCalls(tx, briefId, result.calls, now)
-      }, now, tx)
+      }, now, tx, timezone)
     }
     return request
   })

@@ -133,6 +133,7 @@ export async function stageBrief(brief: ClaimedBrief, draft: WrittenBrief, now =
 export async function finishBrief(
   brief: ClaimedBrief, result: BriefResult, publish: Publish, now = new Date(),
   db: ReturnType<typeof getDb> | BriefTransaction = getDb(),
+  timezone?: string,
 ): Promise<boolean> {
   const eligible = brief.status === 'checking'
     ? and(eq(briefs.id, brief.id), eq(briefs.status, 'checking'), lte(briefs.publishAt, now))
@@ -143,7 +144,7 @@ export async function finishBrief(
     }).where(eligible).returning({ id: briefs.id })
     if (!rows.length) return false
     await publish(tx)
-    await enqueueNotification(briefMessage({ ...brief, ...result }, appPublicUrl()), tx)
+    await enqueueNotification(briefMessage({ ...brief, ...result }, appPublicUrl(), timezone), tx)
     return true
   })
 }
