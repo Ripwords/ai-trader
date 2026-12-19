@@ -62,7 +62,9 @@ export default defineNuxtConfig({
     // croner inside the server process and never starts a task that is still
     // running; each job also records a heartbeat Settings shows.
     scheduledTasks: {
-      '* * * * *': ['alerts:evaluate', 'reminders:dispatch', 'notify:send'],
+      '* * * * *': ['alerts:evaluate', 'reminders:dispatch', 'notify:send', 'briefs:run'],
+      '0 * * * *': ['portfolio:snapshot'],
+      '30 22 * * *': ['calls:grade'],
     },
   },
 })
