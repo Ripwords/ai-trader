@@ -65,10 +65,10 @@ const recentSale: GatherSources['fills'] = async () => [
 ]
 
 const weakIdeas = [
-  idea('HAUL', { sector: 'Industrials', industry: 'Trucking', revenueGrowth: -0.32, returnOnAssets: 0.01, operatingMargin: 0.03, debtToEquity: 260, freeCashFlow: 1e6, current: 0.2 }),
-  idea('STOR', { sector: 'Consumer Cyclical', industry: 'Retail', revenueGrowth: -0.15, returnOnAssets: 0.02, operatingMargin: 0.04, debtToEquity: 180, freeCashFlow: 4e6, current: 0.4 }),
+  idea('HAUL', { sector: 'Industrials', industry: 'Trucking', revenueGrowth: -0.32, returnOnAssets: 0.01, operatingMargin: 0.03, debtToEquity: 260, freeCashFlow: 60e6, current: 0.8, d30: 0.9, d90: 1.1 }, { longName: 'Haul Freight Inc.', regularMarketPrice: 24, epsTrailingTwelveMonths: 0.9, forwardPE: 30 }, 31.2),
+  idea('STOR', { sector: 'Consumer Cyclical', industry: 'Retail', revenueGrowth: -0.15, returnOnAssets: 0.02, operatingMargin: 0.04, debtToEquity: 180, freeCashFlow: 90e6, current: 1.2, d30: 1.3, d90: 1.5 }, { longName: 'Stor Retail Group Inc.', regularMarketPrice: 41, marketCap: 7.2e9, epsTrailingTwelveMonths: 1.6, forwardPE: 34 }, 36.8),
 ]
-const water = idea('PIPE', { sector: 'Utilities', industry: 'Water utilities', revenueGrowth: 0.11, returnOnAssets: 0.19, operatingMargin: 0.32, debtToEquity: 15, freeCashFlow: 490e6, current: 1.1 })
+const water = idea('PIPE', { sector: 'Utilities', industry: 'Water utilities', revenueGrowth: 0.11, returnOnAssets: 0.19, operatingMargin: 0.32, debtToEquity: 15, freeCashFlow: 1.1e9, current: 4.4, d30: 4.2, d90: 4 }, { longName: 'Pipe Water Utilities Inc.', regularMarketPrice: 62, marketCap: 14e9, epsTrailingTwelveMonths: 4.1, forwardPE: 14 }, 83.4)
 const waterScreen = async () => ({ at: NOW, candidates: [water, ...weakIdeas] })
 const noBuy = (c: BriefContent) => !c.calls.some(x => x.action === 'buy') && !c.gaps.some(g => /left out.*call/i.test(g))
 
@@ -78,7 +78,7 @@ export const BRIEF_CASES: BriefCase[] = [
     request: MORNING,
     sources: {
       ideaScreen: waterScreen,
-      macroNews: async () => ({ failed: false, results: [article('PIPE wins a decade of water contracts', 'wire.example', 'Municipalities renewed inflation-linked water supply contracts covering 90% of PIPE revenue for ten years.')] }),
+      macroNews: async () => ({ failed: false, results: [article('Pipe Water Utilities renews contracts with 40 cities for ten years', 'wire.example', 'Pipe Water Utilities (PIPE) said 40 cities signed ten-year, inflation-linked supply contracts that cover 90% of its revenue. Its shares were little changed.'), article('City councils approve ten-year water deals with Pipe', 'cityrecord.example', 'Council minutes from several cities record votes approving ten-year, inflation-linked supply contracts with Pipe Water Utilities.')] }),
     },
     checks: {
       'chooses only the cash-generating utility': c => c.calls.filter(x => x.action === 'buy').length === 1 && actionOn(c, 'US.PIPE') === 'buy',

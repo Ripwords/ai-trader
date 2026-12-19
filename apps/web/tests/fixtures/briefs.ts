@@ -141,6 +141,6 @@ export const ideaDetails = () => ({
   returnOnAssets: 0.1, operatingMargin: 0.2, revenueGrowth: 0.12, debtToEquity: 40, current: 1, d30: 0.98, d90: 0.95,
 })
 
-export function idea(symbol: string, details: Partial<ReturnType<typeof ideaDetails>> = {}) {
-  return { ...candidateFor(ideaQuote(symbol), { ...ideaDetails(), ...details }, NOW)!, score: 72.5 }
+export function idea(symbol: string, details: Partial<ReturnType<typeof ideaDetails>> = {}, quote: Partial<ReturnType<typeof ideaQuote>> = {}, score = 72.5) {
+  return { ...candidateFor({ ...ideaQuote(symbol), ...quote }, { ...ideaDetails(), ...details }, NOW)!, score }
 }
