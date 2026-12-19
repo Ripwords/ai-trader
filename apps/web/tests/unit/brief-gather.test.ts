@@ -193,8 +193,119 @@ describe('gather', () => {
   describe('what a holding is worth', () => {
     const excerpt = async (id: string, sources: Partial<GatherSources>) => (await run(sources)).book.get(id)?.excerpt
 
+    it('uses trailing operating cash flow less capex even when Yahoo gives a positive levered figure', async () => {
+      const text = await excerpt('data-valuation-US.AMZN', {
+        fundamentals: async s => fundamentals(s, { free_cash_flow: 3.22e9 }),
+        ttmCashflow: async s => s === 'US.AMZN' ? { fcf: -46.9e9, operating_cash_flow: 100e9, capex: 146.9e9, period_end: '2026-09-30', source: 'SEC EDGAR XBRL' } : null,
+      })
+      expect(text).toMatch(/free cash flow -46\.9B USD.*-4\.7%/)
+      expect(text).not.toMatch(/3\.2B/)
+    })
+
+    it.each(['Banks - Regional', 'Insurance - Life', 'Mortgage Finance', 'Consumer Finance'])('omits cash flow and its yield even from missing figures for %s', async (industry) => {
+      const d = await run({
+        fundamentals: async s => fundamentals(s, { industry }),
+        ttmCashflow: async s => s === 'US.NVDA' ? { fcf: 35e9, operating_cash_flow: 40e9, capex: 5e9, period_end: '2026-09-30', source: 'Yahoo Finance' } : null,
+      })
+      for (const symbol of ['US.NVDA', 'US.AMZN']) {
+        const text = d.book.get(`data-valuation-${symbol}`)!.excerpt
+        expect(text).toContain('27.0 trailing')
+        expect(text).not.toMatch(/free cash flow|35B|of the market value/i)
+      }
+    })
+
+    it.each(['Credit Services', 'Financial Data & Stock Exchanges', 'Asset Management'])('keeps cash flow and its yield for %s', async (industry) => {
+      const text = await excerpt('data-valuation-US.NVDA', {
+        fundamentals: async s => fundamentals(s, { industry }),
+        ttmCashflow: async () => ({ fcf: 35e9, operating_cash_flow: 40e9, capex: 5e9, period_end: '2026-09-30', source: 'Yahoo Finance' }),
+      })
+      expect(text).toMatch(/free cash flow 35B USD.*3\.5%/)
+    })
+
+    it('keeps the other figures without a cash yield when the trailing read times out', async () => {
+      vi.useFakeTimers()
+      const ttmCashflow = vi.fn(() => new Promise<never>(() => {}))
+      const pending = gather(MORNING, {
+        sources: quietSources({ ttmCashflow }), evidence: memoryEvidenceStore(), history: emptyHistory(), now: NOW, deadline: Date.now() + 500,
+      })
+      await vi.advanceTimersByTimeAsync(500)
+      const d = await pending
+      expect(ttmCashflow).toHaveBeenCalledWith('US.NVDA')
+      const text = d.book.get('data-valuation-US.NVDA')!.excerpt
+      expect(text).toMatch(/27\.0 trailing.*Not available: free cash flow/)
+      expect(text).not.toMatch(/35B|of the market value/)
+    })
+
+    it.each(['US.MSFT', ''])('treats a valuation returned for "%s" as missing', async (symbol) => {
+      const d = await run({ fundamentals: async () => fundamentals(symbol) })
+      expect(d.book.get('data-valuation-US.NVDA')).toBeUndefined()
+      expect(d.gaps.join()).toMatch(/valuation.*NVDA/i)
+    })
+
+    it('does not treat a currency pair as a company valuation', async () => {
+      const d = await run({ fundamentals: async s => fundamentals(s, { quote_type: 'CURRENCY' }) })
+      expect(d.book.get('data-valuation-US.NVDA')).toBeUndefined()
+      expect(d.gaps.join()).toMatch(/valuation.*NVDA/i)
+    })
+
+    it.each(['EQUITY', 'ETF'])('registers no evidence when a %s valuation has no usable figure', async (quote_type) => {
+      const d = await run({
+        fundamentals: async s => fundamentals(s, {
+          quote_type, pe_ratio: null, forward_pe: null, revenue_growth: null, earnings_growth: null, profit_margin: null,
+          operating_margin: null, free_cash_flow: null, debt_to_equity: null, fifty_two_week_high: null, fifty_two_week_low: null,
+        }),
+        ttmCashflow: async () => null,
+      })
+      expect(d.book.get('data-valuation-US.NVDA')).toBeUndefined()
+      expect(d.gaps.join()).toMatch(/valuation.*NVDA/i)
+    })
+
+    it.each([null, 'HKD'])('omits the range and yield for unknown or incompatible currencies (%s)', async currency => {
+      const text = await excerpt('data-valuation-US.NVDA', {
+        investments: async () => investments([position('US.NVDA', { currency: currency ? 'USD' : null })]),
+        fundamentals: async s => fundamentals(s, { currency, financial_currency: currency ? 'USD' : null }),
+        ttmCashflow: async () => ({ fcf: 35e9, operating_cash_flow: 40e9, capex: 5e9, period_end: '2026-09-30', source: 'Yahoo Finance' }),
+      })
+      expect(text).toContain('free cash flow 35B')
+      expect(text).not.toMatch(/52-week|of the market value/)
+    })
+
+    it('omits the cash yield if the statements use a different currency', async () => {
+      const text = await excerpt('data-valuation-US.NVDA', {
+        fundamentals: async s => fundamentals(s, { financial_currency: 'HKD' }),
+        ttmCashflow: async () => ({ fcf: 35e9, operating_cash_flow: 40e9, capex: 5e9, period_end: '2026-09-30', source: 'SEC EDGAR XBRL' }),
+      })
+      expect(text).not.toMatch(/of the market value/)
+    })
+
+    it.each([45, 130])('omits a stale range when the quote is %s', async last_price => {
+      const text = await excerpt('data-valuation-US.NVDA', { investments: async () => investments([position('US.NVDA', { last_price })]) })
+      expect(text).not.toMatch(/52-week/)
+    })
+
+    it('names trailing and forecast losses and negative equity', async () => {
+      const text = await excerpt('data-valuation-US.NVDA', { fundamentals: async s => fundamentals(s, { pe_ratio: -10, forward_pe: -5, debt_to_equity: -40 }) })
+      expect(text).toMatch(/trailing loss.*(forecast|forward|expected) loss.*negative equity/i)
+      expect(text).not.toMatch(/-10\.0|-5\.0|-40%/)
+    })
+
+    it.each([[-2, -1], [-1, 1], [1, -1]])('names a loss when the estimate went from %s to %s', async (d90, current) => {
+      const text = await excerpt('data-valuation-US.NVDA', {
+        earnings: async s => earnings(s, { current_year: { ...estimate, eps_trend: { current, d7: null, d30: null, d60: null, d90 } } }),
+      })
+      expect(text).toMatch(/loss/)
+      expect(text).not.toMatch(/% in 90 days/)
+    })
+
+    it('marks a debate stale one millisecond after seven days', async () => {
+      const debate = (extra: number) => async () => ({ runId: 'r', rating: 'buy', cappedFrom: null, ownerVerdict: null, finishedAt: new Date(NOW.getTime() - 7 * 86_400_000 - extra).toISOString() })
+      expect(await excerpt('data-debate-US.NVDA', { debate: debate(0) })).not.toMatch(/older than seven days/i)
+      expect(await excerpt('data-debate-US.NVDA', { debate: debate(1) })).toMatch(/older than seven days/i)
+    })
+
     it('gives every holding its valuation, growth, quality and place in the year\'s range', async () => {
       const text = await excerpt('data-valuation-US.NVDA', {
+        ttmCashflow: async () => ({ fcf: 35e9, operating_cash_flow: 40e9, capex: 5e9, period_end: '2026-09-30', source: 'Yahoo Finance' }),
         fundamentals: async s => fundamentals(s, { pe_ratio: 60, forward_pe: 45, fifty_two_week_low: 50, fifty_two_week_high: 150 }),
         earnings: async s => earnings(s, { current_year: { ...estimate, eps_avg: 4.4, eps_trend: { current: 4.4, d7: 4.4, d30: 4.2, d60: 4.1, d90: 4 }, revisions: { up_7d: 1, up_30d: 12, down_7d: 0, down_30d: 3 } } }),
       })
@@ -234,6 +345,19 @@ describe('gather', () => {
       expect(item.withoutAmounts).toBe(item.excerpt)
       expect(item.excerpt).not.toMatch(/1,000|4,000/)
     })
+  })
+
+  it('withholds points for every holding when one currency has no usable weight', async () => {
+    const d = await run({ investments: async () => investments([
+      position('US.UP', { market_value: 50, day_change_value: 25 }),
+      position('HK.00005', { currency: 'HKD', market_value: 0, day_change_value: -200 }),
+    ]) })
+    expect(d.movers).toEqual([{ symbol: 'US.UP', changePct: 100, contributionPct: null }, { symbol: 'HK.00005', changePct: -100, contributionPct: null }])
+  })
+
+  it('withholds points even when the holding missing a previous close has no move to show', async () => {
+    const d = await run({ investments: async () => investments([position('US.UP', { day_change_pct: 10 }), position('US.A', { prev_close: null })]) })
+    expect(d.movers).toEqual([{ symbol: 'US.UP', changePct: 10, contributionPct: null }])
   })
 
   it('counts a holding that fell to nothing in what moved the total', async () => {

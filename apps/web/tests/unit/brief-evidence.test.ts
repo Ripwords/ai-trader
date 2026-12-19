@@ -47,6 +47,15 @@ describe('EvidenceBook', () => {
     expect(b.items()[0]).toMatchObject({ copies: 4, symbols: ['US.NVDA', 'US.AMD'], publisher: 'reuters.com' })
   })
 
+  it.each([['NVDA +8%', 'NVDA -8%'], ['NVDA +8%', 'NVDA +9%'], ['EPS:+$2', 'EPS:-$2'], ['NVDA Q2 EPS +$2', 'NVDA Q2 EPS -$2'], ['NVDA +$2', 'NVDA −$2']])('separates %s and %s at the same address', async (first, second) => {
+    const b = book()
+    const [a, z] = await b.add([story({ title: first, excerpt: 'First' }), story({ title: second, excerpt: 'Longer update' })])
+    expect(a!.id).not.toBe(z!.id)
+    expect(a!.excerpt).toBe('First')
+    const [later] = await book(memoryEvidenceStore(), { cited: [toBriefSource(a!)] }).add([story({ title: second })])
+    expect(later!.reported).toBe(false)
+  })
+
   it('keeps different stories apart, even from one template', async () => {
     const b = book()
     await b.add([

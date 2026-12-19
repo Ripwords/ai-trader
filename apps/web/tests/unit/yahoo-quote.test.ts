@@ -19,6 +19,7 @@ beforeEach(() => {
 describe('getYahooQuote', () => {
   it('maps the moomoo symbol and returns changeRate as a decimal, like moomoo', async () => {
     quote.mockResolvedValue({
+      symbol: '1066.KL',
       longName: 'RHB Bank Berhad',
       regularMarketPrice: 7.2,
       regularMarketPreviousClose: 7.08,
@@ -33,6 +34,18 @@ describe('getYahooQuote', () => {
     expect(quote).toHaveBeenCalledWith('1066.KL')
     expect(q).toMatchObject({ name: 'RHB Bank Berhad', lastPrice: 7.2, prevClosePrice: 7.08, updateTime: '2026-10-17T09:00:00.000Z', currency: 'MYR' })
     expect(q?.changeRate).toBeCloseTo(0.0169, 6)
+  })
+
+  it('accepts a lowercase ticker when Yahoo returns it in uppercase', async () => {
+    quote.mockResolvedValue({ symbol: 'NVDA', regularMarketPrice: 100 })
+    const { getYahooQuote } = await import('../../server/lib/yahoo')
+    expect((await getYahooQuote('nvda'))?.lastPrice).toBe(100)
+  })
+
+  it.each(['MSFT', 'NVDA.L', undefined])('rejects a fallback price with identity %s for NVDA', async (symbol) => {
+    quote.mockResolvedValue({ symbol, regularMarketPrice: 100 })
+    const { getYahooQuote } = await import('../../server/lib/yahoo')
+    expect(await getYahooQuote('US.NVDA')).toBeNull()
   })
 
   it('returns null when Yahoo has no price', async () => {

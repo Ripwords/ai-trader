@@ -491,8 +491,9 @@ export const BRIEF_ANALYST_DEFAULT = [
   'STYLE',
   '- The owner reads this over breakfast. Plain, short sentences, no jargon without a reason, no filler, no disclaimers.',
   '- The summary is about 60 to 90 words. Decisions and their reason first, then what moved. When there is nothing to do, say that first.',
+  '- If a holding moved sharply and no source explains why, say in a few words in the summary that the cause is unknown.',
   '- Never write a field name in prose. Write "no view", not "no_view".',
-  '- Do not describe how you worked: no "the lookup came back empty", no "I cannot see an earlier call". What you could not find out belongs in gaps, and only there.',
+  '- Do not describe how you worked: no "the lookup came back empty", no "I cannot see an earlier call". Put details of missing data in gaps.',
   '- Each gap is one short sentence that says what the owner should not rely on.',
   '- When two figures of the app do not match, say so once, in gaps. Mention it elsewhere only if it changes a decision.',
 ].join('\n')

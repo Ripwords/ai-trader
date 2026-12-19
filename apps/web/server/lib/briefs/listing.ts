@@ -49,8 +49,18 @@ export function parseListing(raw: string): Listing {
     case 'SZ':
       if (!/^\d{6}$/.test(code)) return invalid
       return (prefix === 'SH' ? /^[569]/ : /^(?!399)/).test(code) ? listed(code) : other
+    case 'MY':
+      return /^\d{4}[A-Z]{0,2}$/.test(code) ? listed(code) : invalid
+    case 'SG':
+      return /^[A-Z0-9]{3,4}$/.test(code) ? listed(code) : invalid
+    case 'JP':
+      return /^\d[0-9A-Z]\d[0-9A-Z]$/.test(code) ? listed(code) : invalid
+    case 'AU':
+      return /^[A-Z0-9]{3,5}$/.test(code) ? listed(code) : invalid
+    case 'CA':
+      return /^[A-Z]{1,5}(?:[.-](?:[A-Z]|UN))?$/.test(code) ? listed(code) : invalid
     default:
-      return /^[A-Z0-9-]+$/.test(code) ? listed(code) : invalid
+      return invalid
   }
 }
 

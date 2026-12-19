@@ -52,9 +52,11 @@ describe('briefMessage', () => {
     expect(m.subject).not.toMatch(/[\r\n]/)
   })
 
-  it('says when nothing needs a decision, and what could not be read', () => {
+  it('labels warnings in both bodies and says when nothing needs a decision', () => {
     const m = briefMessage({ ...brief, content: briefContent({ calls: [], gaps: ['Filings could not be read.'] }) }, null)
     expect(m.bodyText).toContain('No call needs a decision.')
+    expect(m.bodyText).toContain('WHAT NOT TO RELY ON')
+    expect(m.bodyHtml).toContain('What not to rely on')
     expect(m.bodyText).toContain('Filings could not be read.')
     expect(m.bodyHtml).not.toContain('href="/briefs')
   })
@@ -67,7 +69,7 @@ describe('briefMessage', () => {
     expect(bare.bodyHtml).not.toContain('Data only')
     for (const body of [bare.bodyText, bare.bodyHtml]) {
       for (const repeat of ['No call needs a decision.', 'could not be completed', 'US.AAA']) expect(body).not.toContain(repeat)
-      expect(body).not.toMatch(/could not be read/i)
+      expect(body).not.toMatch(/what not to rely on/i)
     }
     const partial = send(['Filings could not be read.', DATA_ONLY_GAP])
     expect(partial.bodyText).toContain('- Filings could not be read.')

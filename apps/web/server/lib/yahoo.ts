@@ -155,6 +155,10 @@ export function toYahooSymbol(s: string): string {
 // moomoo market prefix → Yahoo exchange suffix, for markets whose codes carry over as-is.
 const YAHOO_SUFFIX: Record<string, string> = { MY: 'KL', SG: 'SI', JP: 'T', AU: 'AX', CA: 'TO' }
 
+function sameSymbol(actual: unknown, expected: string): boolean {
+  return typeof actual === 'string' && actual.toUpperCase() === expected.toUpperCase()
+}
+
 function f(obj: unknown, key: string): number | null {
   if (!obj || typeof obj !== 'object') return null
   return num((obj as Record<string, unknown>)[key])
@@ -249,6 +253,7 @@ const fetchFinancialMetrics = defineCachedFunction(
     const q = await yahoo.quoteSummary(yfSym, {
       modules: ['summaryDetail', 'defaultKeyStatistics', 'financialData', 'price', 'assetProfile'],
     })
+    if (!sameSymbol(q.price?.symbol, yfSym)) return EMPTY_METRICS(symbol)
     const sd = q.summaryDetail
     const ks = q.defaultKeyStatistics
     const fd = q.financialData
@@ -285,11 +290,12 @@ const fetchFinancialMetrics = defineCachedFunction(
   },
   {
     name: 'yahoo',
+    // v6: v5 entries did not verify the returned symbol.
     // v5: v4 entries have no forward P/E, 52-week range or kind.
     // v4: v3 entries have no industry.
     // v3: v2 entries hold a mixed-currency P/S for cross-listed companies.
     // v2: v1 entries hold a null beta where it is now computed.
-    group: 'metrics-v5',
+    group: 'metrics-v6',
     maxAge: 60 * 60 * 6,
     swr: true,
     getKey: (symbol: string) => symbol,
@@ -597,6 +603,7 @@ export interface YahooQuote {
 }
 
 interface RawQuote {
+  symbol?: unknown
   shortName?: unknown
   longName?: unknown
   regularMarketPrice?: unknown
@@ -618,9 +625,10 @@ function pctToDecimal(pct: number | null): number | null {
 /** Delayed quote, or null when Yahoo has no price for the symbol. */
 export async function getYahooQuote(symbol: string): Promise<YahooQuote | null> {
   try {
-    const q = (await yahoo.quote(toYahooSymbol(symbol))) as RawQuote | undefined
+    const yfSym = toYahooSymbol(symbol)
+    const q = (await yahoo.quote(yfSym)) as RawQuote | undefined
     const lastPrice = num(q?.regularMarketPrice)
-    if (!q || lastPrice === null) return null
+    if (!q || !sameSymbol(q.symbol, yfSym) || lastPrice === null) return null
     const name = typeof q.longName === 'string' ? q.longName : typeof q.shortName === 'string' ? q.shortName : null
     return {
       name,

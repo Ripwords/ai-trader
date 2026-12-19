@@ -27,12 +27,12 @@ const bar = (c: { time: string, close: number }) => ({ date: new Date(c.time), o
 
 beforeEach(() => {
   vi.resetModules()
-  quoteSummary.mockReset().mockResolvedValue({
+  quoteSummary.mockReset().mockImplementation(async (symbol: string) => ({
     summaryDetail: { marketCap: 2.6e12 },
     defaultKeyStatistics: {},
     financialData: {},
-    price: { currency: 'USD' },
-  })
+    price: { symbol, currency: 'USD' },
+  }))
   chart.mockReset().mockImplementation(async (sym: string) => ({
     quotes: (sym === '^GSPC' ? closes(MOVES, 1) : closes(MOVES, 1.4)).map(bar),
   }))
@@ -69,7 +69,7 @@ describe('getFinancialMetrics beta', () => {
   })
 
   it("keeps Yahoo's beta and fetches no prices when it has one", async () => {
-    quoteSummary.mockResolvedValue({ summaryDetail: { beta: 1.07 }, defaultKeyStatistics: {}, financialData: {}, price: {} })
+    quoteSummary.mockResolvedValue({ summaryDetail: { beta: 1.07 }, defaultKeyStatistics: {}, financialData: {}, price: { symbol: 'AAPL' } })
     const { getFinancialMetrics } = await import('../../server/lib/yahoo')
     expect((await getFinancialMetrics('US.AAPL')).beta).toBe(1.07)
     expect(chart).not.toHaveBeenCalled()

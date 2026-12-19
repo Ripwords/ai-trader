@@ -93,6 +93,12 @@ describe('validateBrief', () => {
     expect(r.content!.developments[0]!.meaning.length).toBeLessThanOrEqual(800)
   })
 
+  it('does not publish an unchecked introduction when the first answer exceeds a collection limit', async () => {
+    const developments = Array.from({ length: 9 }, () => development({ title: 'Nvidia holds steady' }))
+    const result = validateBrief(content({ headline: 'Sell NVDA now', developments }), await dossier())
+    expect(result.content?.headline).toBe('Nvidia holds steady')
+  })
+
   it('reports a missing or invalid field in words the model can act on', async () => {
     const bad = validateBrief({ ...content(), calls: [{ ...call(), action: 'short' }] }, await dossier())
     expect(bad).toEqual({ content: null, errors: [expect.stringMatching(/^calls\.0\.action/)] })
@@ -154,6 +160,21 @@ describe('validateBrief', () => {
     for (const id of [about!.id, macro!.id]) expect(errors('add', id, 'data-networth'), id).toEqual([])
     for (const action of ['trim', 'sell', 'hold'] as const) expect(errors(action, 'data-position-US.NVDA')).toEqual([])
     expect(errors('add', 'data-position-US.NVDA')).toEqual([expect.stringMatching(/own position/)])
+  })
+
+  it('checks the subject even when the news came from a ticker search', async () => {
+    const d = await dossier({
+      investments: async () => investments([position('US.A')]),
+      netWorth: async () => netWorth([tracked('A', { name: 'Agilent Technologies' })]),
+      news: async () => ({ ticker: [{ title: 'A new product launch for Apple', url: 'https://a.com/1', content: 'Apple news' }], macro: [], contextual: [] }),
+    })
+    const sourceIds = [d.book.items().find(i => i.kind === 'news')!.id]
+    const result = validateBrief(content({
+      calls: [call({ symbol: 'US.A', action: 'add', sourceIds })],
+      developments: [development({ symbols: ['US.A'], sourceIds })],
+    }), d)
+    expect(result.errors.join()).toMatch(/about US\.A/)
+    expect(result.content!.developments[0]!.evidence).toBe('speculative')
   })
 
   it('takes a company name from a verified quote, and an unrelated story for neither a call nor "reported"', async () => {
@@ -218,6 +239,20 @@ describe('validateBrief', () => {
   describe('on the last try', () => {
     const last = async (over: Partial<BriefContent>, brief: typeof MORNING | typeof CLOSE = CLOSE) => ({ content: salvageBrief(content(over), await dossier({}, brief)) })
 
+    it('rejects a malformed collection even when there is nothing else to check', async () => {
+      expect(salvageBrief({ ...content({ headline: 'Sell NVDA now' }), calls: {} }, await dossier())).toBeNull()
+    })
+
+    it('applies limits to the items that survive validation', async () => {
+      const bad = development({ sourceIds: ['unknown'] })
+      const r = await last({
+        developments: [...Array.from({ length: 8 }, () => bad), development()],
+        watch: [...Array.from({ length: 6 }, () => 'www.example.org'), 'Earnings'],
+      })
+      expect(r.content?.developments).toEqual([development()])
+      expect(r.content?.watch).toEqual(['Earnings'])
+    })
+
     it('drops a bad development and keeps the rest, and says so', async () => {
       const r = await last({ developments: [development({ title: 'Nvidia admits a large accounting fraud', sourceIds: ['news-fake'] }), development({ title: 'Good' })] })
       expect(r.content!.developments.map(x => x.title)).toEqual(['Good'])
@@ -244,6 +279,10 @@ describe('validateBrief', () => {
       const selling = { headline: 'Sell Nvidia now', summary: 'Sell NVDA now because demand has collapsed.' }
       const amazon = development({ title: 'Amazon holds steady', symbols: ['US.AMZN'], sourceIds: ['data-position-US.AMZN'] })
       const bad: Array<[string, Record<string, unknown>]> = [
+        ['a malformed collection', { ...selling, calls: {}, developments: [amazon] }],
+        ['a discarded watch item', { ...selling, watch: ['www.example.org'], developments: [amazon] }],
+        ['a discarded gap', { ...selling, gaps: ['www.example.org'], developments: [amazon] }],
+        ['a cut list', { ...selling, developments: Array.from({ length: 9 }, () => amazon) }],
         ['a rejected call', { ...selling, calls: [call({ action: 'sell', sourceIds: ['news-fake'] })], developments: [amazon] }],
         ['a rejected development', { ...selling, developments: [development({ title: 'Nvidia demand collapses', sourceIds: ['news-fake'] }), amazon] }],
         ['a malformed development', { ...selling, developments: [development({ sourceIds: [] }), amazon] }],

@@ -178,7 +178,7 @@ A brief reads in this order:
 2. **Calls for you to decide**: buy, add, trim or sell. Each has its reason, what would prove it wrong ("Wrong if"), the price at the call, and a **review order** link when an order for it is waiting under Orders → Approvals.
 3. **What happened and what it means**: each development with how well it is sourced (confirmed, reported or speculative), whether it is new or already reported in an earlier brief, the strongest argument against the reading, and its sources with publisher and time.
 4. **Holds** with their reason (what would change each one, its price and sources are folded), then **what to watch**.
-5. **Could not be read**: what was missing. An empty section elsewhere never hides a failed read.
+5. **What not to rely on** lists missing data and warns when sources disagree.
 6. Holdings with **no view**, folded. No view means the evidence is too thin to judge.
 
 ### When briefs are written

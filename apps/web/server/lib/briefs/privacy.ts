@@ -6,7 +6,7 @@ const MAX_SEARCH_CHARS = 120
 const SMALLEST_BARE_AMOUNT = 1_000
 const SCALE: Record<string, number> = { k: 1e3, thousand: 1e3, m: 1e6, mn: 1e6, million: 1e6, b: 1e9, bn: 1e9, billion: 1e9 }
 const CURRENCY = 'US\\$|HK\\$|S\\$|\\$|RMB|RM|USD|MYR|HKD|SGD|JPY|CNY|¥'
-const AMOUNT = new RegExp(`(?:(?<![a-z])(${CURRENCY})\\s?)?(\\d[\\d,]*(?:\\.\\d+)?)\\s*(k|thousand|mn|m|million|bn|b|billion)?(?![a-z\\d])(?:\\s?(${CURRENCY})(?![a-z]))?`, 'gi')
+const AMOUNT = new RegExp(`(?:(?<![a-z])(${CURRENCY})\\s*)?(?:[+−-]\\s*)?(\\d[\\d,]*(?:\\.\\d+)?)\\s*(k|thousand|mn|m|million|bn|b|billion)?(?:\\s?(${CURRENCY}))?(?![a-z\\d])`, 'gi')
 
 /** Figures that read as money: any size with a currency beside it, else only large ones that are not a year. */
 function amountsIn(text: string): number[] {
@@ -44,8 +44,9 @@ export function ownerAmounts({ investments: inv, netWorth, plan, monthlyContribu
   return money.flatMap(n => n ? [Math.abs(n)] : [])
 }
 
-export function holdsOwnerAmount(text: string, owned: readonly number[]): boolean {
-  return amountsIn(text).some(said => owned.some(n => Math.abs(said / n - 1) < 0.005))
+export function holdsOwnerAmount(text: string | number, owned: readonly number[]): boolean {
+  const amounts = typeof text === 'number' ? [Math.abs(text)] : amountsIn(text)
+  return amounts.some(said => owned.some(n => Math.abs(said / n - 1) < 0.005))
 }
 
 /** `1155.KL` and `HK.00700` are public names, whatever number they hold. */
@@ -55,7 +56,8 @@ const withoutListings = (text: string): string => text.split(/\s+/).filter((word
 }).join(' ')
 
 /** Why a text may not be sent to a search provider, or null when it may. */
-export function refuseToSend(text: string, owned: readonly number[]): string | null {
+export function refuseToSend(text: string | number, owned: readonly number[]): string | null {
+  if (typeof text === 'number') return holdsOwnerAmount(text, owned) ? 'Do not send an amount belonging to the owner.' : null
   if (text.length > MAX_SEARCH_CHARS) return `A search may have at most ${MAX_SEARCH_CHARS} characters. Use a few public keywords.`
   if (/\S+@\S+\.\S+/.test(text)) return 'A search may not hold an email address.'
   if (/:\/\/|\bwww\./i.test(text)) return 'A search may not hold a link.'

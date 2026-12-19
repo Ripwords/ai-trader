@@ -28,6 +28,12 @@ function read(over: Partial<BriefDetail> = {}) {
 }
 
 describe('BriefReader', () => {
+  it('labels warnings about conflicting figures', () => {
+    const warning = 'Palantir’s P/E differs by source.'
+    const section = read({ content: briefContent({ gaps: [warning] }) }).findAll('section').find(s => s.text().includes(warning))!
+    expect(section.get('h2').text()).toBe('What not to rely on')
+  })
+
   it('reads headline, decisions, developments, holds, watch, gaps, then no view', () => {
     const text = read({ content: briefContent({ gaps: ['Filings were unavailable.'] }) }).text()
     const order = ['Chip export rules tighten', 'Two holdings are exposed.', 'US.AAA', 'New export licence rule', 'US.BBB', 'reports on Tuesday', 'Filings were unavailable.', '1 holding with no view']

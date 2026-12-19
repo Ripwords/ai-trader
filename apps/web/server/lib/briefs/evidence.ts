@@ -127,7 +127,7 @@ function namesPublisher(name: string, { publisher, url }: Pick<Story, 'publisher
 function headline(story: Story): string {
   const m = story.title.match(/^(.*\S)\s+[-–—|]\s+([^–—|]{2,40})$/)
   const title = m && namesPublisher(m[2]!, story) ? m[1]! : story.title
-  return plain(title.replace(/(^|[\s(])[-−](?=\d)/g, '$1minus '))
+  return plain(title.replace(/(?<!\d)([+−-])\s*\p{Sc}?\s*(?=\d)/gu, (_, sign: string) => sign === '+' ? ' plus ' : ' minus '))
 }
 
 function words(text: string): Set<string> {
@@ -140,7 +140,7 @@ function overlap(a: Set<string>, b: Set<string>): number {
   return shared / (a.size + b.size - shared || 1)
 }
 
-const numbers = (story: Story): string => [...new Set(headline(story).match(/(?:minus )?\d+(?:\.\d+)?/g) ?? [])].sort().join()
+const numbers = (story: Story): string => [...new Set(headline(story).match(/(?:(?:plus|minus) )?\d+(?:\.\d+)?/g) ?? [])].sort().join()
 /** "Falls 3%" and "falls 5%" are two stories, wherever they are published. */
 const sameNumbers = (a: Story, b: Story): boolean => numbers(a) === numbers(b)
 
@@ -172,7 +172,9 @@ function sameStory(a: Story & { excerpt: string }, b: Story & { excerpt: string 
 /** A headline is keyed with its day, because daily columns reuse theirs. */
 function fingerprintOf(kind: BriefSource['kind'], story: Story): string {
   const h = headline(story)
-  const key = kind === 'news' && distinctive(h) ? `title|${h}|${story.publishedAt?.slice(0, 10) ?? ''}` : `url|${story.url}`
+  const signed = kind === 'news' && /(?:plus|minus) \d/.test(h)
+  const key = kind === 'news' && distinctive(h) ? `title|${h}|${story.publishedAt?.slice(0, 10) ?? ''}`
+    : `url|${story.url}${signed ? `|${numbers(story)}` : ''}`
   return createHash('sha256').update(key).digest('hex')
 }
 

@@ -58,15 +58,13 @@ function clip(text: string, max: number): string {
  */
 function cutToLimits(input: unknown, issues: readonly ZodIssue[]): unknown {
   const out: unknown = structuredClone(input)
-  // Innermost first: cutting a list removes the items that deeper issues point into.
-  for (const issue of [...issues].sort((a, b) => b.path.length - a.path.length)) {
-    if (issue.code !== 'too_big' || (issue.type !== 'string' && issue.type !== 'array')) continue
+  for (const issue of issues) {
+    if (issue.code !== 'too_big' || issue.type !== 'string') continue
     const max = Number(issue.maximum)
     const last = issue.path.at(-1)
     const parent = issue.path.slice(0, -1).reduce<unknown>((node, key) => (node as Record<string | number, unknown>)[key], out) as Record<string | number, unknown>
     const value = last === undefined ? undefined : parent[last]
     if (typeof value === 'string') parent[last!] = clip(value, max)
-    else if (Array.isArray(value)) parent[last!] = value.slice(0, max)
   }
   return out
 }
@@ -98,7 +96,7 @@ function positionError({ symbol, action }: Call, d: Dossier): string | null {
 
 /** Whether a source is about this symbol, or about the whole market it trades in. Totals and the plan are context. */
 const concerns = (s: EvidenceItem, symbol: string, d: Dossier): boolean =>
-  s.macro || s.symbols.includes(symbol) || (s.kind === 'news' && mentionsSymbol(`${s.title} ${s.excerpt}`, symbol, d.names))
+  s.macro || (s.kind === 'news' ? mentionsSymbol(`${s.title} ${s.excerpt}`, symbol, d.names) : s.symbols.includes(symbol))
 
 function supportError({ symbol, action, sourceIds }: Call, d: Dossier): string | null {
   if (action === 'no_view') return null
@@ -181,6 +179,11 @@ function introProblem(text: string, d: Dossier): string | null {
 }
 
 const shape = briefContentSchema.shape
+const beforeLimits = briefContentSchema.extend({
+  developments: shape.developments.element.array(),
+  calls: shape.calls.element.array(),
+  watch: shape.watch.element.array(),
+})
 
 interface Salvaged {
   developments: Development[]
@@ -199,19 +202,22 @@ function salvage(input: unknown): Salvaged | null {
   const given = input as Record<string, unknown>
   if (!Array.isArray(given.developments) && !Array.isArray(given.calls)) return null
   let unreadable = 0
-  const each = <T>(raw: unknown, schema: ZodType<T>, max: number): T[] => {
-    const items = (Array.isArray(raw) ? raw : []).flatMap((item) => {
+  const each = <T>(raw: unknown, schema: ZodType<T>): T[] => {
+    if (!Array.isArray(raw)) {
+      unreadable += 1
+      return []
+    }
+    return raw.flatMap((item) => {
       const parsed = fitted(schema, item)
       if (!parsed.success) unreadable += 1
       return parsed.success ? [parsed.data] : []
     })
-    return items.slice(0, max)
   }
   return {
-    developments: each(given.developments, shape.developments.element, MAX_DEVELOPMENTS),
-    calls: each(given.calls, shape.calls.element, MAX_CALLS),
-    watch: each(given.watch, shape.watch.element, MAX_WATCH),
-    gaps: each(given.gaps, shape.gaps.element, Infinity),
+    developments: each(given.developments, shape.developments.element),
+    calls: each(given.calls, shape.calls.element),
+    watch: each(given.watch, shape.watch.element),
+    gaps: each(given.gaps, shape.gaps.element),
     headline: fitted(shape.headline, given.headline).data ?? null,
     summary: fitted(shape.summary, given.summary).data ?? null,
     unreadable,
@@ -235,7 +241,7 @@ function check(d: Dossier, answer: Pick<BriefContent, 'developments' | 'calls'>)
 
 /** Checks an answer against what was gathered. Anything that needs judgement is returned as an error. */
 export function validateBrief(input: unknown, d: Dossier): ValidatedBrief {
-  const parsed = fitted(briefContentSchema, input)
+  const parsed = fitted(beforeLimits, input)
   if (!parsed.success) return { content: null, errors: parsed.error.issues.map(i => `${i.path.join('.') || 'answer'}: ${i.message}`) }
   const answer = parsed.data
   const { developments, calls, missing, gathered } = check(d, answer)
@@ -246,6 +252,9 @@ export function validateBrief(input: unknown, d: Dossier): ValidatedBrief {
   }
   if ([...answer.watch, ...answer.gaps].some(t => LINK.test(t))) errors.push(`A watch item or gap ${LINK_ERROR}`)
   if (missing.length > 0) errors.push(`The morning brief needs a call or no_view on every holding. Missing: ${missing.join(', ')}.`)
+  if (developments.length > MAX_DEVELOPMENTS || calls.length > MAX_CALLS || answer.watch.length > MAX_WATCH) {
+    return { errors, content: salvageBrief(answer, d) }
+  }
   return {
     errors,
     content: { ...answer, developments: developments.map(x => x.value), calls: calls.map(x => x.value), gaps: [...new Set([...gathered, ...answer.gaps])] },
@@ -263,13 +272,17 @@ export function salvageBrief(input: unknown, d: Dossier): BriefContent | null {
   if (!answer) return null
   const { developments, calls, held, missing, gathered } = check(d, answer)
   const sound = <T>(items: Array<Checked<T>>): T[] => items.filter(x => x.problems.length === 0).map(x => x.value)
-  const kept = { developments: sound(developments), calls: sound(calls) }
+  const kept = { developments: sound(developments).slice(0, MAX_DEVELOPMENTS), calls: sound(calls).slice(0, MAX_CALLS) }
+  const watch = answer.watch.filter(t => !LINK.test(t)).slice(0, MAX_WATCH)
+  const gaps = answer.gaps.filter(t => !LINK.test(t))
 
   const { headline, summary } = answer
   const introIsSound = headline !== null && summary !== null && !introProblem(headline, d) && !introProblem(summary, d)
   const rejected = [
     ...count(developments.length - kept.developments.length, 'development'),
     ...count(calls.length - kept.calls.length, 'call'),
+    ...count(answer.watch.length - watch.length, 'watch item'),
+    ...count(answer.gaps.length - gaps.length, 'gap'),
     ...count(answer.unreadable, 'unreadable item'),
     ...(introIsSound ? [] : ['the headline and summary']),
   ]
@@ -283,11 +296,11 @@ export function salvageBrief(input: unknown, d: Dossier): BriefContent | null {
       ...kept.calls,
       ...held.filter(s => failed.has(s)).map(s => noView(s, 'The call suggested here failed a check against the evidence.')),
       ...missing.map(s => noView(s, 'The analyst gave no view on this holding.')),
-    ],
-    watch: answer.watch.filter(t => !LINK.test(t)),
+    ].slice(0, MAX_CALLS),
+    watch,
     gaps: [...new Set([
       ...gathered,
-      ...answer.gaps.filter(t => !LINK.test(t)),
+      ...gaps,
       ...(rejected.length ? [`Part of the analysis was left out because it failed a check against the evidence: ${rejected.join(', ')}.`] : []),
     ])],
   }

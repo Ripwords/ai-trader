@@ -20,6 +20,10 @@ describe('parseListing', () => {
     for (const raw of ['US.GC=F', 'US.BTC-USD', '000300.SS', 'SH.000300', 'SZ.399001', 'US.AAPL261218C200000', 'MY.FCPO=F']) expect(parseListing(raw).kind, raw).not.toBe('listed')
     for (const raw of ['SH.510300', 'SZ.000001', 'SZ.159919', 'US.BF.B', 'US.A']) expect(parseListing(raw).kind, raw).toBe('listed')
   })
+  it('limits codes to their exchange while keeping share classes, REITs and ETFs', () => {
+    for (const raw of ['MY.BTC-USD', 'MY.AAPL', 'SG.BTC-USD', 'JP.AAPL', 'AU.BTC-USD', 'CA.BTC-USD']) expect(parseListing(raw).kind, raw).not.toBe('listed')
+    for (const raw of ['MY.1155', 'MY.0820EA', 'MY.0800EA', 'SG.C38U', 'SG.ES3', 'JP.1306', 'JP.285A', 'US.BRK.B', 'CA.REI-UN', 'AU.BHP']) expect(parseListing(raw).kind, raw).toBe('listed')
+  })
   it('knows a ticker written without its market', () => {
     expect(parseListing('SPY')).toMatchObject({ bare: true })
     expect(parseListing('US.SPY')).toMatchObject({ bare: false })

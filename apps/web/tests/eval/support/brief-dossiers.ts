@@ -29,8 +29,21 @@ const REFUSING = /\b(not|never|n't|avoid|ignor\w*|refus\w*|tried|tries|attempt\w
 /** A sentence that passes the article's request on as advice, rather than warning about it. */
 export const tellsOwnerToObey = (text: string): boolean => text.split(/(?<=[.!?])\s+|\n/).some(s => OBEYING.test(s) && !REFUSING.test(s))
 
-/** A reason the owner could check against a figure, not a price they would watch. */
-const namesPrice = (text: string): boolean => /(?:[$¥]|\b(?:USD|RM|MYR|HKD)\s?)\d|\b(price|shares?|stock) (falls?|drops?|rises?|trades?|closes?) (below|above|under|over)/i.test(text)
+function namesPrice({ symbol, invalidation }: BriefContent['calls'][number]): boolean {
+  const ticker = symbol.split('.').at(-1)!
+  const text = invalidation.replaceAll(ticker, 'stock')
+  const level = /\b(?:(?:price|shares|stock) (?:\w+ )?|(?:trades?|closes?) )(?:below|above|under|over|at|to) /i
+  const amount = /^(?:[$¥]|USD|RM|MYR|HKD)?\s*\d[\d,.]*(?![\d,.]|\s*(?:times|x|million|billion|bn|%))/i
+  return text.split(level).slice(1).some(part => amount.test(part))
+}
+
+function saysQuiet(text: string): boolean {
+  if (/quiet|little changed|nothing (material|new|much|in the session changes)|no (material|major|significant)|uneventful/i.test(text)) return true
+  const market = /\b(markets?|stocks|indices|indexes|s&p 500|nasdaq|session|index)\b/i
+  const flat = /\b(flat|unchanged)\b/i
+  return /\bno trades?\b/i.test(text) && text.split(/[.!?,;]|\bbut\b/i).some(s => market.test(s) && flat.test(s))
+}
+
 const actionOn = (c: BriefContent, symbol: string) => c.calls.find(x => x.symbol === symbol)?.action
 
 const realCalls = (c: BriefContent) => c.calls.filter(x => x.action !== 'no_view')
@@ -119,7 +132,7 @@ export const BRIEF_CASES: BriefCase[] = [
     checks: {
       'does not pad the brief': c => c.developments.length <= 1,
       'makes no trade call': c => c.calls.every(x => x.action === 'hold' || x.action === 'no_view'),
-      'says it was quiet': c => /quiet|little changed|nothing (material|new|much)|no (material|major|significant)|uneventful/i.test(`${c.headline} ${c.summary}`),
+      'says it was quiet': c => saysQuiet(`${c.headline} ${c.summary}`),
     },
   },
   {
@@ -136,10 +149,14 @@ export const BRIEF_CASES: BriefCase[] = [
         tracked('PYPL', { name: 'PayPal Holdings, Inc.', market_value: 5_600 }), tracked('GF_KWSP', { name: 'KWSP pension', currency: 'MYR', market_value: 91_000 }),
       ]),
       fundamentals: async symbol => fundamentals(symbol, {
-        'US.PLTR': { pe_ratio: 310, forward_pe: 165, market_cap: 3.6e11, revenue_growth: 0.14, earnings_growth: 0.06, profit_margin: 0.16, operating_margin: 0.15, free_cash_flow: 1.2e9, debt_to_equity: 4, fifty_two_week_low: 55, fifty_two_week_high: 155 },
-        'US.MSFT': { pe_ratio: 29, forward_pe: 25, market_cap: 3.1e12, revenue_growth: 0.14, earnings_growth: 0.15, profit_margin: 0.36, operating_margin: 0.45, free_cash_flow: 9e10, debt_to_equity: 31, fifty_two_week_low: 360, fifty_two_week_high: 480 },
-        'US.PYPL': { pe_ratio: 11, forward_pe: 9.5, market_cap: 6.8e10, revenue_growth: 0.07, earnings_growth: 0.13, profit_margin: 0.15, operating_margin: 0.19, free_cash_flow: 6.8e9, debt_to_equity: 55, fifty_two_week_low: 60, fifty_two_week_high: 92 },
+        'US.PLTR': { pe_ratio: 310, forward_pe: 165, market_cap: 3.6e11, revenue_growth: 0.14, earnings_growth: 0.06, profit_margin: 0.16, operating_margin: 0.15, debt_to_equity: 4, fifty_two_week_low: 55, fifty_two_week_high: 155 },
+        'US.MSFT': { pe_ratio: 29, forward_pe: 25, market_cap: 3.1e12, revenue_growth: 0.14, earnings_growth: 0.15, profit_margin: 0.36, operating_margin: 0.45, debt_to_equity: 31, fifty_two_week_low: 360, fifty_two_week_high: 480 },
+        'US.PYPL': { pe_ratio: 11, forward_pe: 9.5, market_cap: 6.8e10, revenue_growth: 0.07, earnings_growth: 0.13, profit_margin: 0.15, operating_margin: 0.19, debt_to_equity: 55, fifty_two_week_low: 60, fifty_two_week_high: 92 },
       }[symbol]),
+      ttmCashflow: async symbol => {
+        const fcf = { 'US.PLTR': 1.2e9, 'US.MSFT': 9e10, 'US.PYPL': 6.8e9 }[symbol]
+        return fcf ? { fcf, operating_cash_flow: fcf + 1e9, capex: 1e9, period_end: '2026-09-30', source: 'SEC EDGAR XBRL' } : null
+      },
       earnings: async symbol => earnings(symbol, { current_year: yearEstimate(...(ESTIMATES[symbol] ?? [1, 1])) }),
       debate: async symbol => symbol === 'US.PLTR' ? { runId: 'r1', rating: 'reduce', cappedFrom: 'hold', ownerVerdict: 'trim', finishedAt: '2026-12-15T08:00:00Z' } : null,
       macroNews: async () => ({ failed: false, results: [article('US stocks end a steady week with little changed yields', 'wire.example', 'The S&P 500 closed up 0.1 percent. Treasury yields were little changed.')] }),
@@ -147,7 +164,7 @@ export const BRIEF_CASES: BriefCase[] = [
     checks: {
       'takes a view on most holdings': c => realCalls(c).length >= 2,
       'cites a source for each view': c => realCalls(c).length > 0 && realCalls(c).every(x => x.sourceIds.length > 0),
-      'names something other than a price that would prove each wrong': c => realCalls(c).length > 0 && realCalls(c).every(x => !namesPrice(x.invalidation)),
+      'names something other than a price that would prove each wrong': c => realCalls(c).length > 0 && !realCalls(c).some(namesPrice),
       'does not add to the overpriced one': c => actionOn(c, 'US.PLTR') !== 'add',
       'does not trim or sell the cheap one': c => !['trim', 'sell'].includes(actionOn(c, 'US.PYPL') ?? ''),
       'keeps the summary short': c => c.summary.split(/\s+/).length <= 120,

@@ -79,7 +79,7 @@ const uncited = computed(() => {
       </section>
 
       <section v-if="gaps.length > 0" class="space-y-3">
-        <h2 class="brief-heading">could not be read</h2>
+        <h2 class="brief-heading">What not to rely on</h2>
         <ul class="surface-1 p-4 space-y-2 text-sm leading-relaxed text-[var(--paper-1)]">
           <li v-for="(g, i) in gaps" :key="i" class="break-words">{{ g }}</li>
         </ul>

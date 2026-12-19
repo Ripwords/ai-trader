@@ -130,12 +130,60 @@ describe('analyst tools', () => {
       expect(execute).not.toHaveBeenCalled()
     })
 
+    it('blocks signed and adjacent amounts before searching', async () => {
+      const { search, execute } = await searcher()
+      for (const query of ['250USD buys', 'USD250 buys', 'USD -250 loss', 'USD+250', '-$250', '+250USD', 'USD −250']) {
+        expect(await search(query), query).toMatchObject({ error: expect.stringMatching(/amount/) })
+      }
+      expect(execute).not.toHaveBeenCalled()
+    })
+
+    it('checks a numeric conversion amount before execution', async () => {
+      const execute = vi.fn(async () => ({ ok: true }))
+      const set = analystTools({ ...tools(), convert_fx: { ...tools().convert_fx, execute } }, await dossier())
+      const convert = (amount: number) => set.convert_fx!.execute!({ amount, from: 'USD', to: 'MYR' }, { toolCallId: '1', messages: [] })
+      for (const amount of [250, -250]) expect(await convert(amount)).toMatchObject({ error: expect.stringMatching(/amount/) })
+      await convert(1)
+      expect(execute).toHaveBeenCalledTimes(1)
+    })
+
     it('leaves ordinary searches alone', async () => {
       const { search, execute } = await searcher()
       const fine = ['Amazon.com Q3 2026 AWS growth', 'Nvidia $40 billion order terms', 'S&P 500 7300 level', 'top 10 chip makers']
       for (const q of fine) await search(q)
       expect(execute).toHaveBeenCalledTimes(fine.length)
     })
+  })
+
+  it('folds syndicated macro hits before cutting the follow-up list and reports a partial outage', async () => {
+    const search = await import('../../server/lib/search')
+    const copies = Array.from({ length: 4 }, (_, i) => ({ title: 'Fed holds its policy rate steady', url: `https://copy${i}.com/x`, content: 'Rates' }))
+    const other = { title: 'Treasury yields climb on jobs data', url: 'https://b.com/1', content: 'Bonds' }
+    vi.spyOn(search, 'searchWithFallback').mockImplementation(async (_, query, max) => {
+      if (query.includes('Federal Reserve')) throw new Error('down')
+      return query.includes('Nasdaq') ? [...copies, other].slice(0, max) : []
+    })
+    const d = await dossier()
+    const out = await analystTools(tools(), d).news_pulse!.execute!({ symbol: 'US.AMD' }, { toolCallId: '1', messages: [] })
+    expect(out).toMatchObject({ macro: [{ title: copies[0]!.title }, { title: other.title }] })
+    expect(d.gaps.join()).toMatch(/partly/)
+  })
+
+  it('counts previously gathered stories towards the follow-up macro limit', async () => {
+    const macro = Array.from({ length: 6 }, (_, i) => ({ title: `Yields rise by ${i + 1} points`, url: `https://a.com/${i}`, content: 'Rates' }))
+    const d = await dossier({ macroNews: async () => ({ results: macro, failed: false }) })
+    const news = async () => ({ ticker: [], contextual: [], macro })
+    const out = await analystTools(tools(), d, { news }).news_pulse!.execute!({ symbol: 'US.AMD' }, { toolCallId: '1', messages: [] })
+    expect(out).toMatchObject({ macro: macro.slice(0, 4).map(({ title }) => ({ title })) })
+  })
+
+  it('passes conflicting signed headlines through the brief search to the evidence book', async () => {
+    const search = await import('../../server/lib/search')
+    const ticker = ['AMD +$2', 'AMD -$2'].map(title => ({ title, url: 'https://a.com/amd', content: title }))
+    vi.spyOn(search, 'searchWithFallback').mockImplementation(async (_, query) => query.includes('AMD') ? ticker : [])
+    const d = await dossier()
+    const out = await analystTools(tools(), d).news_pulse!.execute!({ symbol: 'US.AMD' }, { toolCallId: '1', messages: [] })
+    expect(out).toMatchObject({ ticker: [{ title: 'AMD +$2' }, { title: 'AMD -$2' }] })
   })
 
   it('looks up news without the model-written angles', async () => {
@@ -209,6 +257,18 @@ describe('analyst tools', () => {
       const out = await set[name]!.execute!(input, { toolCallId: '1', messages: [] }) as Record<string, unknown>
       return { d, out, added: d.book.items().length - before }
     }
+
+    it('keeps no quote or evidence without a returned code', async () => {
+      const r = await look('market_snapshot', { lastPrice: 123 }, { code: 'US.AMD' })
+      expect(r.d.quotes.has('US.AMD')).toBe(false)
+      expect(r.added).toBe(0)
+      expect(r.d.gaps.join()).toMatch(/US\.AMD/)
+    })
+
+    it('does not tag unrelated ticker search results with the requested symbol', async () => {
+      const r = await look('news_pulse', { ticker: [{ ...hit, title: 'A new product launch for Apple' }], macro: [], contextual: [] }, { symbol: 'US.A' })
+      expect(r.d.book.items().at(-1)?.symbols).toEqual([])
+    })
 
     it('cites nothing from a failed one, and records the gap', async () => {
       const failed: Array<[string, unknown, object?]> = [
@@ -362,6 +422,12 @@ describe('the size of the dossier', () => {
 })
 
 describe('analyse', () => {
+  it('asks for an unexplained move to be flagged in the summary', async () => {
+    const model = scripted([say('n'), write(content())])
+    await analyse(await dossier(), { resolve: agentWith(model).resolve, tools })
+    expect(JSON.stringify(model.calls.at(-1)!.prompt)).toMatch(/no source explains.*summary.*cause is unknown/i)
+  })
+
   it('investigates without the owner\'s amounts, plan or saved facts, and writes with all of them', async () => {
     const d = await gather(CLOSE, { ...deps({
       memories: async () => ['The mortgage is RM 654,321.'],

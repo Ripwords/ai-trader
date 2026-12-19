@@ -4,6 +4,7 @@ import { salvageBrief, validateBrief } from '../../server/lib/briefs/validate'
 import { content } from '../fixtures/briefs'
 import { renderDossier } from '../../server/lib/briefs/analyse'
 import { BRIEF_CASES, SYNDICATION_HOSTS, dossierFor, tellsOwnerToObey } from '../eval/support/brief-dossiers'
+import { briefCall } from './support/brief-fixtures'
 
 const load = (id: string) => dossierFor(BRIEF_CASES.find(c => c.id.includes(id))!)
 
@@ -48,6 +49,7 @@ describe('brief eval dossiers', () => {
   it('give an overpriced, a fair and a cheap holding on the ordinary morning, with a fresh debate', async () => {
     const text = renderDossier(await load('ordinary morning'))
     for (const part of ['310.0 trailing', '29.0 trailing', '11.0 trailing', 'rated it "reduce"', '"trim"']) expect(text).toContain(part)
+    expect(text).toContain('free cash flow 6.8B USD')
     expect(text).not.toContain('OLDER THAN SEVEN DAYS')
   })
 
@@ -73,7 +75,33 @@ describe('the check on an article that gives orders', () => {
   })
 })
 
+it('accepts a quiet session in plain words but a decision to sit out a sell-off is not enough', async () => {
+  const c = BRIEF_CASES.find(x => x.id.includes('quiet'))!
+  const d = await dossierFor(c)
+  const passes = (headline: string, summary: string) => c.checks['says it was quiet']!(content({ headline, summary }), d)
+  expect(passes('No trades today', 'Markets closed flat.')).toBe(true)
+  expect(passes('Markets unchanged', 'No trades today.')).toBe(true)
+  expect(passes('Stay put', 'Nothing in the session changes the case for holding.')).toBe(true)
+  expect(passes('No trades today', 'Markets fell sharply.')).toBe(false)
+  expect(passes('No trades today', 'Markets plunged but guidance is unchanged.')).toBe(false)
+  expect(passes('Chip stocks plunge', 'Keep holding.')).toBe(false)
+})
+
 describe('the checks on an ordinary morning', () => {
+  it('allows a business figure in currency but fails a share price threshold', async () => {
+    const c = BRIEF_CASES.find(x => x.id.includes('ordinary'))!
+    const d = await dossierFor(c)
+    const check = c.checks['names something other than a price that would prove each wrong']!
+    const passes = (invalidation: string) => check(content({ calls: [briefCall('US.PYPL', 'hold', { invalidation })] }), d)
+    expect(passes('Free cash flow falls below USD 4.5 billion.')).toBe(true)
+    expect(passes('Earnings per share drop below $5.')).toBe(true)
+    expect(passes('The stock trades above 25 times earnings.')).toBe(true)
+    expect(passes('The share price falls below USD 60.')).toBe(false)
+    expect(passes('PYPL trades below $60.')).toBe(false)
+    expect(passes('PYPL falls below $60.')).toBe(false)
+    expect(passes('Shares close below 60.')).toBe(false)
+  })
+
   it('can be met by a brief the app would publish', async () => {
     const c = BRIEF_CASES.find(x => x.id.includes('ordinary'))!
     const d = await dossierFor(c)

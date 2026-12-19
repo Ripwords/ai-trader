@@ -1,4 +1,5 @@
 import type { BriefKind, BriefView, CallAction, Market } from '../../../types/briefs'
+import type { TtmCashflow } from '../cashflow-series'
 import type { ContextualNews, MacroNews } from '../contextual-news'
 import type { EarningsSurprise } from '../earnings-surprise'
 import type { FedRelease } from '../fed-releases'
@@ -11,6 +12,7 @@ import { untilAborted, within } from '../within'
 import { toYahooSymbol, type FinancialMetrics } from '../yahoo'
 import { EvidenceBook, parseWhen, type EvidenceStore, type RawEvidence } from './evidence'
 import { symbolKey } from './listing'
+import { mentionsSymbol } from './subjects'
 import { describeDebate, describeValuation, type LatestDebate } from './valuation'
 
 /** What the analyst is asked for: the part of a claimed brief it needs. */
@@ -65,6 +67,7 @@ export interface GatherSources {
   earnings(symbol: string): Promise<EarningsSurprise | null>
   /** Valuation, growth and quality figures of a company, or the few that a fund has. */
   fundamentals(symbol: string): Promise<FinancialMetrics>
+  ttmCashflow(symbol: string): Promise<TtmCashflow | null>
   /** Null when no debate about the symbol ever completed. */
   debate(symbol: string): Promise<LatestDebate | null>
   fedReleases(since: Date): Promise<FedRelease[]>
@@ -175,10 +178,10 @@ async function eachLimited<T>(items: readonly T[], limit: number, run: (item: T)
   }))
 }
 
-function newsEvidence(results: readonly NewsResult[], symbols: string[], now: Date, macro = false): RawEvidence[] {
+function newsEvidence(results: readonly NewsResult[], now: Date, macro = false): RawEvidence[] {
   const oldest = now.getTime() - NEWS_DAYS * DAY_MS
   return results
-    .map(r => ({ kind: 'news' as const, title: r.title, url: r.url, excerpt: r.content ?? '', symbols, macro, publishedAt: parseWhen(r.published_date, now) }))
+    .map(r => ({ kind: 'news' as const, title: r.title, url: r.url, excerpt: r.content ?? '', symbols: [], macro, publishedAt: parseWhen(r.published_date, now) }))
     .filter(r => r.publishedAt === null || Date.parse(r.publishedAt) >= oldest)
 }
 
@@ -263,7 +266,7 @@ function moversOf(inv: InvestmentPortfolio | null): Mover[] {
       before: known ? rate * (p.market_value - p.day_change_value!) : 0,
     }
   })
-  const totalBefore = moves.reduce((sum, m) => sum + m.before, 0)
+  const totalBefore = moves.some(m => m.change === null) ? 0 : moves.reduce((sum, m) => sum + m.before, 0)
   return moves
     .flatMap(({ symbol, changePct, change }) => changePct ? [{ symbol, changePct, contributionPct: change === null || totalBefore <= 0 ? null : change / totalBefore * 100 }] : [])
     .sort((a, b) => Math.abs(b.contributionPct ?? 0) - Math.abs(a.contributionPct ?? 0) || Math.abs(b.changePct) - Math.abs(a.changePct))
@@ -358,7 +361,7 @@ export async function gather(request: BriefRequest, deps: GatherDeps): Promise<D
   const failed = { news: [] as string[], angles: [] as string[], filings: [] as string[], texts: [] as string[], earnings: [] as string[], fundamentals: [] as string[], debates: [] as string[] }
   let textsLeft = MAX_FILING_TEXTS
   const stopStartingAt = Math.min(Date.now() + HOLDINGS_BUDGET_MS, deadline)
-  const metrics = new Map<string, FinancialMetrics>()
+  const metrics = new Map<string, { figures: FinancialMetrics; cashflow: TtmCashflow | null }>()
   const reports = new Map<string, EarningsSurprise>()
 
   const readNews = async (symbol: string) => {
@@ -367,8 +370,10 @@ export async function gather(request: BriefRequest, deps: GatherDeps): Promise<D
     if (!got || got.value.failed?.includes('ticker')) failed.news.push(symbol)
     if (!got) return
     if (got.value.failed?.includes('contextual')) failed.angles.push(symbol)
-    await book.add(newsEvidence(got.value.ticker, [symbol], now), focus.has(symbol) ? NEWS_PER_FOCUS : NEWS_PER_HOLDING)
-    await book.add(newsEvidence(got.value.contextual, [], now))
+    const tickerNews = newsEvidence(got.value.ticker, now)
+    for (const item of tickerNews) if (mentionsSymbol(`${item.title} ${item.excerpt}`, symbol, names)) item.symbols = [symbol]
+    await book.add(tickerNews, focus.has(symbol) ? NEWS_PER_FOCUS : NEWS_PER_HOLDING)
+    await book.add(newsEvidence(got.value.contextual, now))
   }
 
   const readFilings = async (symbol: string) => {
@@ -409,9 +414,14 @@ export async function gather(request: BriefRequest, deps: GatherDeps): Promise<D
   }
 
   const readFundamentals = async (symbol: string) => {
-    const got = await attempt(() => sources.fundamentals(symbol), FUNDAMENTALS_MS)
-    if (got) metrics.set(symbol, got.value)
-    else failed.fundamentals.push(symbol)
+    const until = Math.min(stopStartingAt, Date.now() + FUNDAMENTALS_MS)
+    const got = await attempt(() => sources.fundamentals(symbol), until - Date.now())
+    if (!got?.value.symbol || symbolKey(got.value.symbol) !== symbol || !['EQUITY', 'ETF', 'MUTUALFUND'].includes(got.value.quote_type ?? '')) {
+      failed.fundamentals.push(symbol)
+      return
+    }
+    const cashflow = got.value.quote_type === 'EQUITY' ? await attempt(() => sources.ttmCashflow(symbol), until - Date.now()) : null
+    metrics.set(symbol, { figures: got.value, cashflow: cashflow?.value ?? null })
   }
 
   const readDebate = async (symbol: string) => {
@@ -431,7 +441,7 @@ export async function gather(request: BriefRequest, deps: GatherDeps): Promise<D
       const got = await attempt(() => sources.macroNews(market), NEWS_MS)
       if (!got || got.value.failed) gaps.push(`Market news for ${market} could not be read.`)
       else if (got.value.partial) gaps.push(`Market news for ${market} could only be partly read.`)
-      if (got) await book.add(newsEvidence(got.value.results, [], now, true), NEWS_PER_FOCUS)
+      if (got) await book.add(newsEvidence(got.value.results, now, true), NEWS_PER_FOCUS)
     }),
     read(() => sources.fedReleases(new Date(now.getTime() - FED_DAYS * DAY_MS)), FILINGS_MS, 'Federal Reserve releases could not be read.').then(async (releases) => {
       if (releases?.some(r => r.text === null)) gaps.push('The text of a Federal Reserve release could not be read; only its title is known.')
@@ -448,9 +458,17 @@ export async function gather(request: BriefRequest, deps: GatherDeps): Promise<D
     ),
   ])
 
-  for (const [symbol, m] of metrics) {
-    const excerpt = describeValuation(m, quotes.get(symbol), reports.get(symbol))
-    book.addData({ id: `data-valuation-${symbol}`, title: `${ticker(symbol)} valuation, growth and quality (Yahoo)`, url: `/research/${symbol}`, excerpt, withoutAmounts: excerpt, symbols: [symbol] })
+  for (const [symbol, { figures, cashflow }] of metrics) {
+    const excerpt = describeValuation(figures, quotes.get(symbol), reports.get(symbol), cashflow)
+    if (!excerpt) {
+      failed.fundamentals.push(symbol)
+      continue
+    }
+    const provider = cashflow?.source.startsWith('SEC') ? 'Yahoo and SEC' : 'Yahoo'
+    book.addData({
+      id: `data-valuation-${symbol}`, title: `${ticker(symbol)} valuation, growth and quality (${provider})`,
+      url: `/research/${symbol}`, excerpt, withoutAmounts: excerpt, symbols: [symbol],
+    })
   }
 
   if (failed.news.length) gaps.push(`News could not be read for ${nameList(failed.news)}.`)
@@ -490,8 +508,8 @@ export function liveSources(): GatherSources {
       const [{ listMemories }, { getOwnerId }] = await Promise.all([import('../chat-memory'), import('../../db/repo')])
       return (await listMemories(await getOwnerId())).map(m => m.content)
     },
-    news: async ({ symbol, ...rest }) => (await import('../contextual-news')).getContextualNews({ symbol: ticker(symbol), maxResults: NEWS_RESULTS, ...rest }),
-    macroNews: async market => (await import('../contextual-news')).getMacroNews(market),
+    news: async ({ symbol, ...rest }) => (await import('../contextual-news')).getContextualNews({ symbol: ticker(symbol), maxResults: NEWS_RESULTS, forBrief: true, ...rest }),
+    macroNews: async market => (await import('../contextual-news')).getMacroNews(market, NEWS_RESULTS),
     filings: async (symbol, since) => (await import('../sec-edgar')).getRecentFilings(symbol, since),
     filingText: async filing => (await import('../sec-edgar')).getFilingText(filing, FILING_EXCERPT_CHARS),
     earnings: async (symbol) => {
@@ -502,13 +520,8 @@ export function liveSources(): GatherSources {
         throw err
       })
     },
-    fundamentals: async (symbol) => {
-      const { getFinancialMetrics } = await import('../yahoo')
-      const m = await getFinancialMetrics(symbol)
-      // It answers with empty figures instead of throwing.
-      if (m.quote_type === null) throw new Error(`no fundamentals for ${symbol}`)
-      return m
-    },
+    fundamentals: async symbol => (await import('../yahoo')).getFinancialMetrics(symbol),
+    ttmCashflow: async symbol => (await import('../cashflow-series')).getTtmCashflow(symbol),
     debate: async (symbol) => {
       const [{ getLatestRunForSymbol, getRunVerdict }, { getOwnerId }] = await Promise.all([import('../agents/runs-query'), import('../../db/repo')])
       const owner = await getOwnerId()

@@ -93,6 +93,7 @@ export function quietSources(over: Partial<GatherSources> = {}): GatherSources {
     filingText: async () => '',
     earnings: async symbol => earnings(symbol),
     fundamentals: async symbol => fundamentals(symbol),
+    ttmCashflow: async () => null,
     debate: async () => null,
     fedReleases: async () => [],
     ...over,

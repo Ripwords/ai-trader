@@ -85,8 +85,8 @@ export function briefMessage(brief: BriefToSend, appUrl: string | null): Notific
   }
 
   if (gaps.length) {
-    text.push(['COULD NOT BE READ', ...gaps.map(g => `- ${g}`)].join('\n'))
-    html.push(h2('Could not be read'), ...gaps.map(g => p(escapeHtml(g))))
+    text.push(['WHAT NOT TO RELY ON', ...gaps.map(g => `- ${g}`)].join('\n'))
+    html.push(h2('What not to rely on'), ...gaps.map(g => p(escapeHtml(g))))
   }
 
   if (href) {
