@@ -2,7 +2,7 @@
 /* macrostructure: page header with run-now, tabs (briefs: latest brief, earlier ones beside it on wide screens; scorecard) · design-system: design.md */
 import { apiErrorMessage } from '~/lib/api-error'
 import { useVisiblePoll } from '~/composables/useVisiblePoll'
-import { BRIEFS_TABS, parseBriefsTab, statusNote, type BriefsTab } from '~/utils/briefs-view'
+import { BRIEFS_TABS, listPollMs, parseBriefsTab, SCORECARD_POLL_MS, statusNote, type BriefsTab } from '~/utils/briefs-view'
 import { BRIEFS_PER_PAGE, briefTitle, formatLocalDate } from '../../../server/lib/briefs/present'
 import type { BriefPage, ScorecardView } from '../../../server/lib/briefs/read'
 import type { BriefKind, BriefSettings } from '../../../types/briefs'
@@ -35,17 +35,21 @@ const { data: list, error, refresh } = useFetch<BriefPage & { timezone: string }
 })
 const { data: setup, error: setupError } = useFetch<{ settings: BriefSettings; timezone: string }>('/api/settings/briefs', { key: 'brief-settings' })
 const { data: card, error: cardError, refresh: refreshCard } = useLazyFetch<ScorecardView>('/api/briefs/scorecard', { server: false })
-useVisiblePoll(refresh, 15_000)
 
 const enabled = computed(() => setup.value?.settings.enabled ?? true)
 // With briefs off nothing claims a waiting one, so it would say "waiting" forever.
 const active = computed(() => (list.value?.active ?? []).filter(b => enabled.value || b.status === 'running'))
+useVisiblePoll(refresh, () => tab.value === 'briefs' ? listPollMs(active.value.length > 0) : null)
+useVisiblePoll(refreshCard, () => tab.value === 'scorecard' ? SCORECARD_POLL_MS : null)
+watch(tab, (t) => { void (t === 'briefs' ? refresh() : refreshCard()) })
 const kindItems = computed(() => [
   { label: 'all briefs', value: ALL },
   ...(list.value?.kinds ?? []).map(k => ({ label: KIND_LABELS[k], value: k })),
 ])
 const morningBusy = computed(() => active.value.some(b => b.kind === 'morning'))
 const firstUse = computed(() => !!list.value && !list.value.latestId && active.value.length === 0)
+
+const showsList = computed(() => !!list.value && (list.value.total > 1 || (list.value.total > 0 && !list.value.latestId) || kind.value !== ALL))
 
 const starting = ref(false)
 async function runNow() {
@@ -111,9 +115,12 @@ async function runNow() {
             </div>
             <PageState v-if="setupError" kind="error" message="brief settings failed to load" class="text-sm!" />
 
+            <!-- Beside the brief from 1024 px up, under all of it below that. -->
+            <a v-if="list.latestId && showsList" href="#all-briefs" class="lg:hidden inline-block text-sm text-[var(--accent)] underline underline-offset-2">all briefs</a>
+
             <div class="grid gap-8" :class="list.latestId ? 'lg:grid-cols-[minmax(0,1fr)_20rem]' : ''">
               <BriefLoader v-if="list.latestId" :id="list.latestId" />
-              <section v-if="list.total > 1 || (list.total > 0 && !list.latestId) || kind !== ALL" class="space-y-3 min-w-0" aria-labelledby="all-briefs">
+              <section v-if="showsList" class="space-y-3 min-w-0" aria-labelledby="all-briefs">
                 <h2 id="all-briefs" class="font-mono text-sm uppercase tracking-[0.1em] text-[var(--paper-3)]">all briefs</h2>
                 <USelect v-if="kindItems.length > 2" v-model="kind" :items="kindItems" size="md" class="w-full" aria-label="show" />
                 <BriefList v-if="list.briefs.length > 0" :briefs="list.briefs" :current-id="list.latestId" />

@@ -37,15 +37,22 @@ const marketItems = MARKETS.map(m => ({ label: MARKET_LABELS[m], value: m }))
 const choiceItems = [{ label: 'Follow my holdings', value: 'held' }, { label: 'Choose markets', value: 'chosen' }]
 
 const sessionBriefs = computed(() => draft.kinds.market_open || draft.kinds.midday || draft.kinds.market_close)
-const next = computed<BriefSettings>(() => ({
-  enabled: draft.enabled,
-  morningTime: draft.morningTime,
-  kinds: { ...draft.kinds },
-  markets: draft.marketChoice === 'held' ? null : MARKETS.filter(m => draft.chosen.includes(m)),
-  queueOrders: draft.queueOrders,
-}))
 const timeValid = computed(() => /^([01]\d|2[0-3]):[0-5]\d$/.test(draft.morningTime))
-const marketsValid = computed(() => next.value.markets === null || next.value.markets.length > 0)
+const marketsValid = computed(() => draft.marketChoice === 'held' || draft.chosen.length > 0)
+const timeShown = computed(() => draft.enabled && draft.kinds.morning)
+const marketsShown = computed(() => draft.enabled && sessionBriefs.value)
+/** A field that is invalid but hidden cannot be corrected, so it keeps its saved value. */
+const next = computed<BriefSettings>(() => {
+  const saved = data.value?.settings ?? DEFAULT_BRIEF_SETTINGS
+  const markets = draft.marketChoice === 'held' ? null : MARKETS.filter(m => draft.chosen.includes(m))
+  return {
+    enabled: draft.enabled,
+    morningTime: timeValid.value || timeShown.value ? draft.morningTime : saved.morningTime,
+    kinds: { ...draft.kinds },
+    markets: marketsValid.value || marketsShown.value ? markets : saved.markets,
+    queueOrders: draft.queueOrders,
+  }
+})
 
 /** Field by field: the stored object may list its keys or markets in another order. */
 const dirty = computed(() => {
@@ -56,7 +63,7 @@ const dirty = computed(() => {
     || KINDS.some(k => s.kinds[k.key] !== n.kinds[k.key])
     || [...(s.markets ?? ['held'])].sort().join() !== [...(n.markets ?? ['held'])].sort().join()
 })
-const canSave = computed(() => dirty.value && timeValid.value && marketsValid.value)
+const canSave = computed(() => dirty.value && (timeValid.value || !timeShown.value) && (marketsValid.value || !marketsShown.value))
 
 const saving = ref(false)
 const saveMessage = ref<{ ok: boolean; text: string } | null>(null)
@@ -84,65 +91,67 @@ async function save() {
     <PageState v-else-if="error" kind="error" :message="`brief settings failed to load: ${error.message}`" class="text-sm!" @retry="refresh()" />
 
     <template v-else-if="data">
-      <section class="surface-1 p-4 flex items-start justify-between gap-4">
-        <div class="min-w-0">
-          <h2 class="text-[var(--paper-0)]">Write briefs</h2>
-          <p class="text-sm leading-relaxed text-[var(--paper-2)] mt-1">
-            An analyst reads your holdings, prices, news and filings, and says what matters. Each brief uses the agent set for the Briefs job.
-          </p>
-        </div>
-        <USwitch v-model="draft.enabled" aria-label="Write briefs" class="shrink-0 mt-1" />
-      </section>
+      <fieldset :disabled="saving" class="space-y-8 min-w-0">
+        <section class="surface-1 p-4 flex items-start justify-between gap-4">
+          <div class="min-w-0">
+            <h2 class="text-[var(--paper-0)]">Write briefs</h2>
+            <p class="text-sm leading-relaxed text-[var(--paper-2)] mt-1">
+              An analyst reads your holdings, prices, news and filings, and says what matters. Each brief uses the agent set for the Briefs job.
+            </p>
+          </div>
+          <USwitch v-model="draft.enabled" aria-label="Write briefs" class="shrink-0 mt-1" />
+        </section>
 
-      <template v-if="draft.enabled">
-        <section class="space-y-3">
-          <h2 class="settings-heading">which briefs</h2>
-          <ul class="surface-1 divide-y divide-[var(--ink-line)]">
-            <li v-for="k in KINDS" :key="k.key" class="p-4 space-y-4">
-              <div class="flex items-start justify-between gap-4">
-                <div class="min-w-0">
-                  <span class="text-[var(--paper-0)]">{{ k.label }}</span>
-                  <p class="text-sm leading-relaxed text-[var(--paper-2)] mt-1">{{ k.description }}</p>
+        <template v-if="draft.enabled">
+          <section class="space-y-3">
+            <h2 class="settings-heading">which briefs</h2>
+            <ul class="surface-1 divide-y divide-[var(--ink-line)]">
+              <li v-for="k in KINDS" :key="k.key" class="p-4 space-y-4">
+                <div class="flex items-start justify-between gap-4">
+                  <div class="min-w-0">
+                    <span class="text-[var(--paper-0)]">{{ k.label }}</span>
+                    <p class="text-sm leading-relaxed text-[var(--paper-2)] mt-1">{{ k.description }}</p>
+                  </div>
+                  <USwitch v-model="draft.kinds[k.key]" :aria-label="`${k.label} brief`" class="shrink-0 mt-1" />
                 </div>
-                <USwitch v-model="draft.kinds[k.key]" :aria-label="`${k.label} brief`" class="shrink-0 mt-1" />
-              </div>
-              <div v-if="k.key === 'morning' && draft.kinds.morning" class="space-y-2">
-                <UFormField label="Morning time" :error="timeValid ? false : 'enter a time'">
-                  <UInput v-model="draft.morningTime" type="time" size="md" class="w-40" :ui="{ base: 'font-mono' }" />
-                </UFormField>
-                <p class="text-sm leading-relaxed text-[var(--paper-2)]">
-                  In {{ data.timezone }}.
-                  <NuxtLink to="/settings?tab=notifications" class="text-[var(--accent)] underline underline-offset-2">Change timezone</NuxtLink>
+                <div v-if="k.key === 'morning' && timeShown" class="space-y-2">
+                  <UFormField label="Morning time" :error="timeValid ? false : 'enter a time'">
+                    <UInput v-model="draft.morningTime" type="time" size="md" class="w-40" :ui="{ base: 'font-mono' }" />
+                  </UFormField>
+                  <p class="text-sm leading-relaxed text-[var(--paper-2)]">
+                    In {{ data.timezone }}.
+                    <NuxtLink to="/settings?tab=notifications" class="text-[var(--accent)] underline underline-offset-2">Change timezone</NuxtLink>
+                  </p>
+                </div>
+              </li>
+            </ul>
+          </section>
+
+          <section v-if="marketsShown" class="space-y-3">
+            <h2 class="settings-heading">markets</h2>
+            <div class="surface-1 p-4 space-y-4">
+              <p class="text-sm leading-relaxed text-[var(--paper-2)]">For the open, midday and close briefs.</p>
+              <URadioGroup v-model="draft.marketChoice" :items="choiceItems" size="md" aria-label="Markets" />
+              <UFormField v-if="draft.marketChoice === 'chosen'" :error="marketsValid ? false : 'pick at least one market'">
+                <UCheckboxGroup v-model="draft.chosen" :items="marketItems" size="md" aria-label="Chosen markets" />
+              </UFormField>
+            </div>
+          </section>
+
+          <section class="space-y-3">
+            <h2 class="settings-heading">orders</h2>
+            <div class="surface-1 p-4 flex items-start justify-between gap-4">
+              <div class="min-w-0">
+                <span class="text-[var(--paper-0)]">Queue orders for approval</span>
+                <p class="text-sm leading-relaxed text-[var(--paper-2)] mt-1">
+                  A call to buy, add, trim or sell may put an order under Orders → Approvals. Nothing is placed until you approve it. A buy also needs a research debate that agrees, so this can start one debate a day.
                 </p>
               </div>
-            </li>
-          </ul>
-        </section>
-
-        <section v-if="sessionBriefs" class="space-y-3">
-          <h2 class="settings-heading">markets</h2>
-          <div class="surface-1 p-4 space-y-4">
-            <p class="text-sm leading-relaxed text-[var(--paper-2)]">For the open, midday and close briefs.</p>
-            <URadioGroup v-model="draft.marketChoice" :items="choiceItems" size="md" aria-label="Markets" />
-            <UFormField v-if="draft.marketChoice === 'chosen'" :error="marketsValid ? false : 'pick at least one market'">
-              <UCheckboxGroup v-model="draft.chosen" :items="marketItems" size="md" aria-label="Chosen markets" />
-            </UFormField>
-          </div>
-        </section>
-
-        <section class="space-y-3">
-          <h2 class="settings-heading">orders</h2>
-          <div class="surface-1 p-4 flex items-start justify-between gap-4">
-            <div class="min-w-0">
-              <span class="text-[var(--paper-0)]">Queue orders for approval</span>
-              <p class="text-sm leading-relaxed text-[var(--paper-2)] mt-1">
-                A call to buy, add, trim or sell may put an order under Orders → Approvals. Nothing is placed until you approve it. A buy also needs a research debate that agrees, so this can start one debate a day.
-              </p>
+              <USwitch v-model="draft.queueOrders" aria-label="Queue orders for approval" class="shrink-0 mt-1" />
             </div>
-            <USwitch v-model="draft.queueOrders" aria-label="Queue orders for approval" class="shrink-0 mt-1" />
-          </div>
-        </section>
-      </template>
+          </section>
+        </template>
+      </fieldset>
 
       <div class="flex flex-wrap items-center justify-end gap-3">
         <span v-if="saveMessage && !dirty" class="text-sm" :class="saveMessage.ok ? 'text-[var(--tape-up)]' : 'text-[var(--tape-down)]'">{{ saveMessage.text }}</span>

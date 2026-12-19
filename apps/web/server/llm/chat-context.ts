@@ -1,3 +1,4 @@
+import { asSchema, type ToolSet } from 'ai'
 import type { GhostfolioStatus } from './mcp'
 import { webDefault } from '../lib/prompts/registry'
 import { buildMemoryContext } from './memory-context'
@@ -61,7 +62,7 @@ export function estimateTokenCount(value: unknown): number {
 export function estimateChatInputTokens(args: {
   system: string
   modelMessages: unknown[]
-  toolNames: string[]
+  tools: Partial<ToolSet>
 }): {
   systemTokens: number
   messageTokens: number
@@ -70,7 +71,15 @@ export function estimateChatInputTokens(args: {
 } {
   const systemTokens = estimateTokenCount(args.system)
   const messageTokens = estimateTokenCount(args.modelMessages) + args.modelMessages.length * 4
-  const toolSchemaTokens = 1_500 + args.toolNames.length * 160
+  const toolSchemaTokens = Object.entries(args.tools).reduce((total, [name, tool]) => {
+    if (!tool?.inputSchema) return total + 160
+    try {
+      const inputSchema = asSchema(tool.inputSchema).jsonSchema
+      return total + estimateTokenCount({ name, description: tool.description, inputSchema })
+    } catch {
+      return total + 160
+    }
+  }, 1_500)
   return {
     systemTokens,
     messageTokens,

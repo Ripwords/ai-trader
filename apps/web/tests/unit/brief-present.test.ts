@@ -40,13 +40,10 @@ describe('safeHref', () => {
 })
 
 describe('describeTrigger', () => {
-  it('explains each trigger and ignores one it does not know', () => {
-    expect(describeTrigger({ type: 'move', symbol: 'US.A', movePct: 6.5, impactPct: 0.4 }))
-      .toBe('US.A moved +6.50% today, well beyond its usual daily range, and moved the investments total by +0.40%.')
-    expect(describeTrigger({ type: 'drawdown', symbol: 'PORTFOLIO', changePct: -2.1 })).toBe('The investments total is down 2.10% today.')
-    expect(describeTrigger({ type: 'filing', symbol: 'US.A', filings: [{ form: '8-K', filingDate: '2026-12-18' }, { form: '10-Q', filingDate: '2026-12-18' }] }))
-      .toBe('US.A filed 8-K, 10-Q with the SEC.')
-    expect(describeTrigger({ type: 'other' })).toBeNull()
+  it('shows the reason stored with the trigger, and nothing when there is none', () => {
+    expect(describeTrigger({ type: 'move', symbol: 'US.A', movePct: 6.5, reason: 'A is up 6.5% today.' })).toBe('A is up 6.5% today.')
+    expect(describeTrigger({ type: 'move', symbol: 'US.A', movePct: 6.5, impactPct: 0.4 })).toBeNull()
+    expect(describeTrigger({ reason: 3 })).toBeNull()
     expect(describeTrigger(null)).toBeNull()
   })
 })

@@ -170,7 +170,7 @@ Settings → **prompts** lists the instructions each model gets, grouped as Chat
 
 ## Briefs
 
-A brief says what changed for your holdings, what it means, and which calls need a decision. `/briefs` shows the newest finished one first, with the earlier ones beside it (below it on a phone). Once there is more than one kind of brief, a menu filters the list.
+A brief says what changed for your holdings, what it means, and which calls need a decision. `/briefs` shows the newest finished one first, with the earlier ones beside it. On a phone they are below it, and **all briefs** near the top jumps to them. Once there is more than one kind of brief, a menu filters the list.
 
 A brief reads in this order:
 
@@ -195,8 +195,8 @@ A brief reads in this order:
 - **Markets.** US, Hong Kong, Singapore, Malaysia, China and Japan. By default the session briefs follow the markets you hold.
 - **Closed days.** No session briefs at weekends. On an exchange holiday the brief is listed as not written, with the reason. Early closes are not known, so that day's close brief comes at the usual time.
 - **Late starts.** Briefs are written one at a time. One that cannot start in time is listed as not written: 45 minutes for open and midday, 1 hour for events, 4 hours for the morning and 6 hours for the close. A brief that fails is tried once more, then shown as failed. A failed morning brief is also reported at the top of `/briefs`.
-- **Run one now.** **run morning brief** adds an extra morning brief that starts within a minute. Today's scheduled one still comes. While a morning brief is waiting or being written, asking again adds nothing.
-- **Data only.** If the analyst cannot finish, the brief lists the data that was gathered and says it holds no view.
+- **Run one now.** **run morning brief** adds an extra morning brief that starts within a minute. Today's scheduled one still comes. While a morning brief is waiting or being written, asking again adds nothing. One that waited past its start limit or stopped responding does not count.
+- **Data only.** If the analyst cannot finish, the brief lists the data that was gathered, and its headline and summary say there is no analysis. It has no calls and no list of holdings without a view.
 
 **Event briefs.** Every 5 minutes while a market you hold is open, the server compares live quotes without calling a model. It raises a brief when a holding moves at least twice its 60-day daily volatility and moves the investments total by 0.25% or more, or when the investments total is down 1.5% or more on the day. New 8-K, 10-Q, 10-K and 6-K filings for US holdings are checked every 30 minutes, at any hour. Each trigger fires once per symbol per day, with at most 3 event briefs a day. Stale quotes never trigger one.
 
@@ -218,7 +218,7 @@ A call is buy, add, hold, trim or sell on one symbol. Its confidence is the anal
 - **Buy and add** are right when they beat the market by more than 2 percentage points, wrong when they trail by more than 2, and flat in between. **Trim and sell** are the reverse.
 - **Hold** is wrong only when it trails by more than 10 points, and right when it leads or trails by no more than 2. Holds are counted on their own line and never enter the overall figures.
 - **Hit rate.** Shown only from 30 verdicts on calls made on at least 10 different days. Until then the page shows the counts and when the next verdict is expected.
-- **Ungraded.** A call old enough for a verdict whose prices are missing is listed as ungraded, not guessed.
+- **Ungraded.** A call old enough for a verdict with none recorded, most often because prices were missing, is counted on its own line, not guessed.
 - **What following the calls was worth.** For calls with a share count, the gain or loss against doing nothing, per currency. Currencies are never added together. It covers every sized call, whether or not you acted on it, before fees and tax.
 
 ### What a brief never does
@@ -234,13 +234,13 @@ A call is buy, add, hold, trim or sell on one symbol. Its confidence is the anal
 - **Write briefs** turns everything off or on. While it is off, **run morning brief** is not available.
 - **Which briefs**: a switch for each kind, and the morning time.
 - **Markets** for the session briefs: follow your holdings, or choose.
-- **Queue orders for approval.**
+- **Queue orders for approval**: whether calls may add orders to Orders → Approvals. Turning this or **Write briefs** off expires the brief orders still waiting there.
 
-Finished briefs, data-only and event ones included, are sent by email and push. The email has the headline, summary, calls to decide, developments and gaps; the push has the headline and opens the brief. Failed and skipped briefs are not sent. Turn delivery off with the **Briefs** switch under Settings → **notifications**; the briefs themselves are still written.
+Finished briefs, data-only and event ones included, are sent by email and push. The email has the headline, summary, calls to decide, developments and gaps; the push has the headline and the start of the summary, and opens the brief. The push starts with **Data only.** or **Some data was missing.** when that is so. Failed and skipped briefs are not sent. Turn delivery off with the **Briefs** switch under Settings → **notifications**; the briefs themselves are still written.
 
 ### What briefs cost
 
-Each brief is one run of the agent set for the **Briefs** job (Settings → **models**), and `/usage` lists it as source `brief`. On a Claude or ChatGPT plan it counts as included in the plan. On an API key it is charged per brief, and every market you hold adds up to three briefs on each trading day. To spend less, switch off the kinds you do not read or pick a cheaper agent. With **Queue orders for approval** on, a strong buy or add call can also start one research debate a day, which costs the same as any other debate. Event checks, grading and snapshots use no model.
+Each brief is one run of the agent set for the **Briefs** job (Settings → **models**), and `/usage` lists it as source `brief`. On a Claude or ChatGPT plan it counts as included in the plan. On an API key it is charged per brief, and every market you hold adds up to three briefs on each trading day. To spend less, switch off the kinds you do not read or pick a cheaper agent. With **Queue orders for approval** on, a buy or add call can also start one research debate a day, which costs the same as any other debate. Event checks, grading and snapshots use no model.
 
 ## Notifications & reminders
 
@@ -447,10 +447,12 @@ Proposals come from five places:
 - **The chat.** Ask the assistant to queue an order ("queue a limit buy of 10 NVDA at 120 for tonight"). It uses `trade_propose_order`, which places nothing and needs no confirmation phrase. The assistant is told to propose rather than place anything meant to run overnight.
 - **Research debates**, when **Settings → trading → Queue an order after a debate** is on. After a debate rates a stock buy or strong buy, a limit buy at the last price is queued for the amount you set (shares = amount ÷ last price, rounded down; nothing is queued if that is under one share). Sell queues the whole position and reduce queues half of it, both as limit sells at the last price; with no position nothing is queued. Hold queues nothing. All are `DAY`, regular hours, on the account you choose there (by default, the paper account for the stock's market). The proposal's reason quotes the rating and the confidence.
 - **Algo strategies** with **Require approval** on (the switch on the strategy page, off by default). Each signal queues a paper market order (`DAY`, regular hours) instead of being placed; approving it sends it to the paper account for the stock's market, and the signal shows **queued for approval** with a link to the queue. While a same-side proposal from the strategy is waiting, later signals do not queue another. The kill switch and the daily order cap still apply first. Orders placed from the queue are not counted toward the strategy's pyramid limit or its daily order cap.
-- **Briefs**, when **Settings → briefs → Queue orders for approval** is on. All are limit orders at the last price, on the account chosen under Settings → **trading**.
-  - A trim queues a third of the shares that account holds and a sell queues all of them, in whole board lots. Locked holdings are skipped.
-  - A buy or add is queued only when a research debate on that stock, finished in the last 7 days, also rates it a buy. Without one, a single debate a day is started for the call with the highest confidence. The size comes from your contribution plan and is capped by the cash in the account; with no plan amount for the stock, nothing is queued.
-  - A call is skipped while an order or proposal for the same stock and side is already waiting.
+- **Briefs**, when **Settings → briefs → Queue orders for approval** is on. All are limit orders at the last price, in whole board lots, on the account chosen under Settings → **trading** (by default, the paper account for the stock's market). Locked holdings are skipped.
+  - A trim queues a third of the shares that account holds and a sell queues all of them, up to what moomoo says can be sold.
+  - A buy or add is queued only when the latest research debate on that stock finished in the last 7 days, rates it buy or strong buy, and has no owner verdict other than add. Without one, at most one debate a day is started, for the call with the highest confidence that could otherwise be queued. The size comes from your contribution plan; with no plan amount for the stock, nothing is queued.
+  - A buy is capped by moomoo's cash buying limit (the account's cash in that currency when moomoo gives none), less what buy orders and proposals waiting in the same market already reserve. If one of those has no price, nothing is queued.
+  - A call is skipped while any order or proposal for the same stock is waiting, whichever side it is on.
+  - Nothing is queued without a fresh price: a quote at most 20 minutes old while the market is open, or one from the latest close while it is shut. Calls waiting for a price or a debate are tried again every 5 minutes, for up to a day after the call.
 
 **The overnight flow.** The US session runs while it is night in Malaysia. Orders get proposed during the day, you approve them in the evening, and they go to moomoo at once with their time in force and session. moomoo MY holds US orders placed while the market is closed and releases them at the open; `GTC` and conditional orders (stop, trailing, if-touched) also wait on moomoo's servers. Nothing in this app has to stay running overnight.
 

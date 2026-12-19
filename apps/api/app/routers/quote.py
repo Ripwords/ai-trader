@@ -1,7 +1,9 @@
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.deps import get_opend, require_internal_bearer
-from app.schemas.quote import KLineResponse, KLineType, OrderBook, Snapshot
+from app.schemas.quote import KLineResponse, KLineType, OrderBook, OrderLimits, Snapshot
 from app.services.opend import OpendAdapter, OpendError
 
 router = APIRouter(
@@ -18,6 +20,20 @@ def snapshot(
 ) -> Snapshot:
     try:
         return opend.get_snapshot(code)
+    except OpendError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+
+@router.get("/order-limits", response_model=OrderLimits)
+def order_limits(
+    code: str,
+    trd_env: Literal["REAL", "SIMULATE"],
+    acc_id: str = Query(..., pattern=r"^[0-9]+$"),
+    price: float = Query(..., gt=0, allow_inf_nan=False),
+    opend: OpendAdapter = Depends(get_opend),
+) -> OrderLimits:
+    try:
+        return opend.order_limits(code=code, price=price, acc_id=acc_id, trd_env=trd_env)
     except OpendError as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 

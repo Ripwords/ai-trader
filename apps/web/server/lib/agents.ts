@@ -158,7 +158,7 @@ export async function ensureAgentsMigrated(): Promise<'migrated' | 'skipped'> {
     const sameModel = selection.quick.providerId === selection.chat.providerId && selection.quick.modelId === selection.chat.modelId
     const quickName = selection.quick.modelId === selection.chat.modelId ? `${selection.quick.modelId} (quick)` : selection.quick.modelId
     const quickId = sameModel ? chatId : await make(selection.quick, quickName)
-    const jobs: JobAssignments = { chat: chatId, strategy: chatId, risk: chatId, debate_deep: chatId, debate_fast: quickId, small: quickId }
+    const jobs: JobAssignments = { chat: chatId, strategy: chatId, risk: chatId, debate_deep: chatId, debate_fast: quickId, brief: chatId, small: quickId }
     await tx.insert(appSettings).values({ key: AGENT_JOBS_KEY, value: jobs })
     return 'migrated'
   })

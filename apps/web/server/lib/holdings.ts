@@ -124,6 +124,8 @@ export interface FullPortfolio {
   ghostfolio_status: GhostfolioStatus
   /** 'failing': moomoo could not be reached; 'partial': an account could not be read. */
   moomoo_status: MoomooStatus
+  /** Set when Ghostfolio answered but its holdings did not, so an empty `positions` means unknown. */
+  positions_unavailable?: true
   /** When the tracker and the broker were read (ISO). A cached copy keeps its time. */
   fetched_at: string
 }
@@ -143,6 +145,7 @@ interface GhostfolioSlice {
   total_pnl_pct: number | null
   accounts: FullPortfolioAccount[]
   positions: FullPortfolioPosition[]
+  positions_unavailable?: true
 }
 
 const EMPTY_GHOSTFOLIO_SLICE: GhostfolioSlice = {
@@ -312,6 +315,7 @@ async function fetchGhostfolioSlice(): Promise<GhostfolioSlice> {
     total_pnl_pct: totalPnlPct,
     accounts,
     positions,
+    ...(holdingsRaw == null ? { positions_unavailable: true as const } : {}),
   }
 }
 
@@ -423,6 +427,7 @@ export async function getFullPortfolio(): Promise<FullPortfolio> {
     moomoo_live: project(live),
     moomoo_live_cash: liveCash,
     ghostfolio_status: ghos.status,
+    ...(ghos.positions_unavailable ? { positions_unavailable: true as const } : {}),
     moomoo_status: moomoo.status,
     fetched_at: new Date().toISOString(),
   }

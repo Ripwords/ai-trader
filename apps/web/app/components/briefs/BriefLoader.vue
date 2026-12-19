@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import type { BriefDetail } from '../../../server/lib/briefs/read'
 import { useVisiblePoll } from '~/composables/useVisiblePoll'
+import { detailPollMs } from '~/utils/briefs-view'
 
 const props = defineProps<{ id: string }>()
 
 const { data: brief, error, refresh } = useFetch<BriefDetail & { timezone: string }>(() => `/api/briefs/${props.id}`)
-// An order for a call is queued minutes after the brief, and a running brief finishes.
-useVisiblePoll(refresh, 30_000)
+useVisiblePoll(refresh, () => detailPollMs(brief.value, error.value?.statusCode))
 </script>
 
 <template>

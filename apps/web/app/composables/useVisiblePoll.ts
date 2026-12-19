@@ -1,16 +1,19 @@
-import { onMounted, watch } from 'vue'
-import { useDocumentVisibility, useIntervalFn } from '@vueuse/core'
+import { computed, onMounted, onScopeDispose, watch } from 'vue'
+import { useDocumentVisibility } from '@vueuse/core'
 
-/** Refreshes on an interval while the page is visible, and at once when it comes back. */
-export function useVisiblePoll(refresh: () => unknown, everyMs: number): void {
+/** Refreshes at the given rate while the page is visible, and at once when it comes back. A null rate stops both. */
+export function useVisiblePoll(refresh: () => unknown, everyMs: () => number | null): void {
   const visibility = useDocumentVisibility()
-  const { pause, resume } = useIntervalFn(() => { void refresh() }, everyMs, { immediate: false })
-  watch(visibility, (v) => {
-    if (v === 'visible') {
-      void refresh()
-      resume()
-    }
-    else pause()
+  const every = computed(() => visibility.value === 'visible' ? everyMs() : null)
+  let timer: ReturnType<typeof setInterval> | undefined
+  function restart() {
+    clearInterval(timer)
+    if (every.value) timer = setInterval(() => { void refresh() }, every.value)
+  }
+  onMounted(() => {
+    restart()
+    watch(every, restart)
+    watch(visibility, () => { if (every.value) void refresh() })
   })
-  onMounted(() => { if (visibility.value === 'visible') resume() })
+  onScopeDispose(() => clearInterval(timer))
 }

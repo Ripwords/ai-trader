@@ -27,6 +27,10 @@ export type BriefRunner = (brief: ClaimedBrief, deps: RunBriefDeps) => Promise<v
 export const LEASE_MS = 5 * 60_000
 const MAX_ATTEMPTS = 2
 
+function leased(now: Date) {
+  return and(eq(briefs.status, 'running'), gt(briefs.leaseUntil, now))
+}
+
 function available(now: Date) {
   return or(eq(briefs.status, 'pending'), and(eq(briefs.status, 'running'), lte(briefs.leaseUntil, now)))
 }
@@ -36,6 +40,11 @@ const expiry = { ...EXPIRY_MINUTES, event: 60 }
 function expired(now: Date) {
   return or(...Object.entries(expiry).map(([kind, minutes]) =>
     and(eq(briefs.kind, kind as keyof typeof expiry), lte(briefs.dueAt, new Date(+now - minutes * 60_000)))))
+}
+
+/** Waiting with time left to start, or being written under a live lease. */
+export function inProgress(now: Date) {
+  return or(and(eq(briefs.status, 'pending'), not(expired(now)!)), leased(now))
 }
 
 export type EventSlot = BriefSlot & { kind: 'event', trigger: Record<string, unknown> }
@@ -92,8 +101,7 @@ export async function claimBrief(now = new Date()): Promise<ClaimedBrief | null>
 }
 
 function ownsLease(brief: ClaimedBrief, now: Date) {
-  return and(eq(briefs.id, brief.id), eq(briefs.status, 'running'),
-    eq(briefs.claimGeneration, brief.claimGeneration), gt(briefs.leaseUntil, now))
+  return and(eq(briefs.id, brief.id), eq(briefs.claimGeneration, brief.claimGeneration), leased(now))
 }
 
 export async function renewBriefLease(brief: ClaimedBrief, now = new Date()): Promise<boolean> {

@@ -43,7 +43,7 @@ const worth = (value: number, currency: string) => `${value > 0 ? '+' : ''}${fmt
     </section>
 
     <p v-if="card.ungraded > 0" class="surface-1 p-4 text-sm leading-relaxed text-[var(--paper-1)]">
-      {{ card.ungraded }} {{ card.ungraded === 1 ? 'call is' : 'calls are' }} old enough for a verdict but could not be graded, because prices were missing. {{ card.ungraded === 1 ? 'It is' : 'They are' }} not in the counts.
+      {{ card.ungraded }} {{ card.ungraded === 1 ? 'call is' : 'calls are' }} old enough for a verdict but {{ card.ungraded === 1 ? 'has' : 'have' }} no verdict recorded, most often because prices were missing. {{ card.ungraded === 1 ? 'It is' : 'They are' }} not in the counts.
     </p>
 
     <section v-if="card.worth.length > 0" class="space-y-3">

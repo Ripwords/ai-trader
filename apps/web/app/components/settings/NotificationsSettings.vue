@@ -199,7 +199,7 @@ const fmtDate = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : 
       <section class="space-y-4">
         <h2 class="font-mono text-xs uppercase tracking-[0.18em] text-[var(--paper-3)]">delivery</h2>
         <div class="surface-1 p-4 space-y-4">
-          <div class="grid gap-3 sm:grid-cols-2">
+          <fieldset :disabled="saving" class="grid gap-3 sm:grid-cols-2 min-w-0">
             <UFormField label="Recipient email" :error="emailValid ? false : 'not a valid email address'" help="Leave blank to send no email.">
               <UInput v-model="draft.email" type="email" placeholder="you@example.com" autocomplete="email" class="w-full" />
             </UFormField>
@@ -211,7 +211,7 @@ const fmtDate = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : 
                 </template>
               </ClientOnly>
             </UFormField>
-          </div>
+          </fieldset>
           <p v-if="!data.emailConfigured" class="font-mono text-xs text-[var(--tape-down)]">
             email is not configured on the server (RESEND_API_KEY / RESEND_DOMAIN)
           </p>
@@ -220,18 +220,20 @@ const fmtDate = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : 
 
       <section class="space-y-4">
         <h2 class="font-mono text-xs uppercase tracking-[0.18em] text-[var(--paper-3)]">notify me about</h2>
-        <ul class="surface-1 divide-y divide-[var(--ink-line)]">
-          <li v-for="c in CATEGORIES" :key="c.key" class="p-4 flex items-start justify-between gap-4">
-            <div class="min-w-0">
-              <div class="flex flex-wrap items-baseline gap-x-2">
-                <span class="text-[var(--paper-0)]">{{ c.label }}</span>
-                <span class="font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--paper-3)]">{{ channelLabel(c.kind) }}</span>
+        <fieldset :disabled="saving" class="min-w-0">
+          <ul class="surface-1 divide-y divide-[var(--ink-line)]">
+            <li v-for="c in CATEGORIES" :key="c.key" class="p-4 flex items-start justify-between gap-4">
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-baseline gap-x-2">
+                  <span class="text-[var(--paper-0)]">{{ c.label }}</span>
+                  <span class="font-mono text-sm uppercase tracking-[0.08em] text-[var(--paper-3)]">{{ channelLabel(c.kind) }}</span>
+                </div>
+                <p class="text-sm text-[var(--paper-2)] mt-1">{{ c.description }}</p>
               </div>
-              <p class="text-sm text-[var(--paper-2)] mt-1">{{ c.description }}</p>
-            </div>
-            <USwitch v-model="draft[c.key]" :aria-label="c.label" class="shrink-0 mt-1" />
-          </li>
-        </ul>
+              <USwitch v-model="draft[c.key]" :aria-label="c.label" class="shrink-0 mt-1" />
+            </li>
+          </ul>
+        </fieldset>
         <div class="flex flex-wrap items-center justify-end gap-3">
           <span v-if="saveMessage" class="font-mono text-xs" :class="saveMessage.ok ? 'text-[var(--tape-up)]' : 'text-[var(--tape-down)]'">{{ saveMessage.text }}</span>
           <UButton

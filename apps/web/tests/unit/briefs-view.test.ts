@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { callPriceLine, gradeLine, parseBriefsTab, proposalLine, statusNote, verdictNote } from '../../app/utils/briefs-view'
+import { callPriceLine, detailPollMs, gradeLine, listPollMs, parseBriefsTab, proposalLine, statusNote, verdictNote } from '../../app/utils/briefs-view'
 import { timezoneOptions } from '../../app/utils/settings-view'
 
 const tally = { total: 0, right: 0, wrong: 0, flat: 0, ratePct: null }
@@ -28,19 +28,30 @@ describe('callPriceLine', () => {
   const call = { priceAtCall: 178.2, currency: 'USD', standingSince: null }
   it('gives the price, when a standing call was made, or that none was recorded', () => {
     expect(callPriceLine(call, 'UTC')).toBe('USD 178.20 at the call')
-    expect(callPriceLine({ ...call, standingSince: '2026-11-03T08:00:00Z' }, 'UTC')).toBe('USD 178.20 at the call on 3 Nov 2026, which still stands')
+    expect(callPriceLine({ ...call, standingSince: '2026-11-03T08:00:00Z' }, 'UTC')).toBe('USD 178.20 at the call, first made on 3 Nov 2026')
     expect(callPriceLine({ ...call, priceAtCall: null }, 'UTC')).toBe('No price was recorded at the call')
+    expect(callPriceLine({ ...call, priceAtCall: null, standingSince: '2026-11-03T08:00:00Z' }, 'UTC')).toBe('No price was recorded at the call, first made on 3 Nov 2026')
+  })
+  it.each([
+    [0.005, 'SGD', 'SGD 0.005'], [0.123, 'HKD', 'HKD 0.123'], [12.34567, 'USD', 'USD 12.3457'], [1234, 'JPY', 'JPY 1,234.00'], [0.5, null, '0.50'],
+  ])('keeps the precision of %s %s', (priceAtCall, currency, text) => {
+    expect(callPriceLine({ ...call, priceAtCall, currency }, 'UTC')).toBe(`${text} at the call`)
   })
 })
 
 describe('proposalLine', () => {
   it('says where the order is, and shows the reason given', () => {
-    const p = { side: 'SELL' as const, qty: 10, reason: null }
+    const p = { side: 'SELL' as const, qty: 10, reason: null, error: null }
     expect(proposalLine({ ...p, status: 'pending' })).toBe('An order to sell 10 is waiting for your approval.')
     expect(proposalLine({ ...p, status: 'submitted' })).toBe('You approved an order to sell 10.')
     expect(proposalLine({ ...p, status: 'rejected', reason: 'tax' })).toBe('You rejected an order to sell 10: tax')
     expect(proposalLine({ ...p, status: 'expired' })).toMatch(/expired without an answer/)
-    expect(proposalLine({ ...p, status: 'failed' })).toMatch(/failed/)
+  })
+  it('does not call an uncertain order failed, and says where to check', () => {
+    const p = { side: 'SELL' as const, qty: 10, reason: null, status: 'failed' as const }
+    const error = 'timed out. No order was found, but one may still appear: check Active before retrying.'
+    expect(proposalLine({ ...p, error })).toBe(`An order to sell 10 may or may not have been placed. Check Orders → Active before trying again. Details: ${error}`)
+    expect(proposalLine({ ...p, error: null })).toBe('An order to sell 10 may or may not have been placed. Check Orders → Active before trying again.')
   })
 })
 
@@ -58,6 +69,9 @@ describe('verdictNote', () => {
     expect(note).toContain('4 calls are waiting')
     expect(note).toContain('around 19 Jun 2027')
   })
+  it('does not say there are no calls when one has no verdict recorded', () => {
+    expect(verdictNote({ ...card, ungraded: 1 }, 'UTC', now)).toMatch(/^No verdicts yet/)
+  })
   it('counts holds as verdicts and explains the missing rate', () => {
     const note = verdictNote({ ...card, total: 5, byAction: { hold: { ...tally, total: 2 } } }, 'UTC', now)
     expect(note).toContain('7 verdicts so far')
@@ -68,6 +82,25 @@ describe('verdictNote', () => {
   })
   it('does not promise a date that has passed', () => {
     expect(verdictNote({ ...card, waiting: 1, nextVerdictAt: '2026-12-01T00:00:00Z' }, 'UTC', now)).toContain('due any day')
+  })
+})
+
+describe('polling', () => {
+  it('is quick for the list while a brief is active, and slow otherwise', () => {
+    expect(listPollMs(true)).toBeLessThanOrEqual(15_000)
+    expect(listPollMs(false)).toBeGreaterThanOrEqual(60_000)
+  })
+  it('follows one brief only while it can change', () => {
+    const order = (status: 'pending' | 'submitting' | 'submitted') => ({ proposal: { status, side: 'BUY' as const, qty: 1, reason: null, error: null } })
+    expect(detailPollMs({ status: 'running', calls: [] }, undefined)).toBeGreaterThan(0)
+    expect(detailPollMs({ status: 'pending', calls: [] }, undefined)).toBeGreaterThan(0)
+    expect(detailPollMs({ status: 'complete', calls: [order('submitted'), order('pending')] }, undefined)).toBeGreaterThan(0)
+    expect(detailPollMs({ status: 'complete', calls: [order('submitting')] }, undefined)).toBeGreaterThan(0)
+    expect(detailPollMs({ status: 'complete', calls: [order('submitted'), { proposal: null }] }, undefined)).toBeNull()
+    expect(detailPollMs({ status: 'failed', calls: [] }, undefined)).toBeNull()
+    expect(detailPollMs({ status: 'running', calls: [] }, 404)).toBeNull()
+    expect(detailPollMs(undefined, 404)).toBeNull()
+    expect(detailPollMs(undefined, 500)).toBeGreaterThan(0)
   })
 })
 

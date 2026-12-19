@@ -40,6 +40,20 @@ describe('holdings summary', () => {
     expect((await getFullPortfolio()).moomoo_status).toBe('partial')
   })
 
+  it('tells a tracker whose holdings failed from one with none', async () => {
+    const answer = (holdings: unknown) => {
+      vi.resetModules()
+      vi.doMock('../../server/llm/mcp', () => ({
+        getGhostfolioStatus: async () => 'ok',
+        callGhostfolioTool: async (name: string) => name === 'get_portfolio_details' ? { summary: { totalValueInBaseCurrency: 900 } } : name === 'get_portfolio_holdings' ? holdings : null,
+      }))
+      vi.doMock('../../server/llm/http', () => ({ getApiClient: () => ({ listAccounts: async () => [] }) }))
+      return import('../../server/lib/holdings').then(m => m.getFullPortfolio())
+    }
+    expect(await answer(null)).toMatchObject({ ghostfolio_status: 'ok', net_worth_total: 900, positions: [], positions_unavailable: true })
+    expect((await answer({ holdings: [] })).positions_unavailable).toBeUndefined()
+  })
+
   it('identifies tracker-only quantities when the broker has no position', async () => {
     vi.doMock('../../server/llm/mcp', () => ({
       getGhostfolioStatus: async () => 'ok',

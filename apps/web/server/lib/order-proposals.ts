@@ -485,20 +485,33 @@ async function insertProposal(db: ReturnType<typeof getDb> | Transaction, values
   return rowToProposal(row)
 }
 
+export function outstandingProposals() {
+  return or(eq(orderProposals.status, 'submitting'),
+    and(eq(orderProposals.status, 'pending'), gt(orderProposals.expiresAt, sql`now()`)))
+}
+
+export async function lockProposalSymbol(tx: Transaction, symbol: string) {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`proposal:${symbol}`}))`)
+}
+
 export function drizzleProposalStore(db: ReturnType<typeof getDb> | Transaction = getDb()): ProposalStore {
   return {
     async insert(values) {
       const { decisionId } = values
-      if (values.source !== 'debate' || !decisionId) return insertProposal(db, values)
-      // The tee can finish pricing after the brief has already consumed the decision.
+      if (values.source !== 'debate') return insertProposal(db, values)
       return db.transaction(async tx => {
-        await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${decisionId}))`)
-        const [existing] = await tx.select().from(orderProposals).where(eq(orderProposals.decisionId, decisionId))
-        if (existing) return rowToProposal(existing)
-        const [owned] = await tx.select({ id: agentDecisions.id }).from(agentDecisions)
-          .innerJoin(appSettings, sql`${appSettings.key} like 'brief:debate:%' and ${appSettings.value}->>'runId' = ${agentDecisions.runId}::text`)
-          .where(eq(agentDecisions.id, decisionId))
-        if (owned) throw createError({ statusCode: 409, statusMessage: 'brief owns this debate' })
+        await lockProposalSymbol(tx, values.symbol)
+        if (decisionId) {
+          const [existing] = await tx.select().from(orderProposals).where(eq(orderProposals.decisionId, decisionId))
+          if (existing) return rowToProposal(existing)
+          const [owned] = await tx.select({ id: agentDecisions.id }).from(agentDecisions)
+            .innerJoin(appSettings, sql`${appSettings.key} like 'brief:order:%' and ${appSettings.value}->>'runId' = ${agentDecisions.runId}::text`)
+            .where(eq(agentDecisions.id, decisionId))
+          if (owned) throw createError({ statusCode: 409, statusMessage: 'brief owns this debate' })
+        }
+        const [pending] = await tx.select({ id: orderProposals.id }).from(orderProposals)
+          .where(and(eq(orderProposals.symbol, values.symbol), outstandingProposals())).limit(1)
+        if (pending) throw createError({ statusCode: 409, statusMessage: `${values.symbol} already has a pending or submitting proposal` })
         return insertProposal(tx, values)
       })
     },

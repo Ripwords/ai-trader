@@ -21,7 +21,7 @@ function read(over: Partial<BriefDetail> = {}) {
     id: ID, kind: 'morning', market: null, localDate: '2026-12-19', status: 'complete', trigger: null, error: null,
     dueAt: '2026-12-18T23:30:00.000Z', startedAt: '2026-12-18T23:30:00.000Z', finishedAt: '2026-12-18T23:34:00.000Z',
     content: briefContent(), sources: [briefSource('s1')], timezone: 'Asia/Kuala_Lumpur',
-    calls: [call('US.AAA', 'trim', { proposal: { status: 'pending', side: 'SELL', qty: 10, reason: null } }), call('US.BBB', 'hold'), call('US.CCC', 'no_view')],
+    calls: [call('US.AAA', 'trim', { proposal: { status: 'pending', side: 'SELL', qty: 10, reason: null, error: null } }), call('US.BBB', 'hold'), call('US.CCC', 'no_view')],
     ...over,
   }
   return mount(BriefReader, { props: { brief }, global: { stubs } })
@@ -65,12 +65,14 @@ describe('BriefReader', () => {
     expect(w.text()).not.toContain(ID.slice(0, 8))
   })
 
-  it('says data only, lists what arrived, and never claims a quiet day', () => {
-    const w = read({ calls: [call('US.AAA', 'no_view')], content: briefContent({ developments: [], watch: [], gaps: [DATA_ONLY_GAP] }) })
-    expect(w.text()).toContain('Data only')
-    expect(w.text()).not.toContain('No call needs a decision')
-    expect(w.text()).toContain('story s1')
-    expect(w.text()).not.toContain(DATA_ONLY_GAP + DATA_ONLY_GAP)
+  it('says a brief is data only once, lists what arrived, and never claims a quiet day', () => {
+    const w = read({
+      calls: [call('US.AAA', 'no_view')],
+      content: briefContent({ headline: 'Analysis not available', developments: [], watch: [], gaps: ['Filings were unavailable.', DATA_ONLY_GAP] }),
+    })
+    for (const kept of ['Analysis not available', 'Two holdings are exposed.', 'story s1', 'Filings were unavailable.']) expect(w.text()).toContain(kept)
+    for (const repeat of ['No call needs a decision', 'could not be completed', 'with no view', 'US.AAA']) expect(w.text()).not.toContain(repeat)
+    expect(w.find('.brief-notice').exists()).toBe(false)
   })
 
   it('says no decision is needed on a quiet day', () => {
@@ -123,7 +125,7 @@ describe('BriefScorecard', () => {
   it('shows the rate once there is one, the ungraded count and worth per currency', () => {
     const text = show({ ...tally(40, 62.4), byAction: { buy: tally(40, 62.4) }, ungraded: 2, worth: [{ currency: 'HKD', value: -500, calls: 1 }, { currency: 'USD', value: 1200, calls: 3 }] })
     expect(text).toContain('62% right')
-    expect(text).toContain('2 calls are old enough')
+    expect(text).toContain('2 calls are old enough for a verdict but have no verdict recorded, most often because prices were missing.')
     expect(text).toContain('+USD 1,200.00')
     expect(text).toContain('-HKD 500.00')
   })

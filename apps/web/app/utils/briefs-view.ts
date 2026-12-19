@@ -1,6 +1,5 @@
 import type { BriefCallView, BriefListItem, ScorecardView } from '../../server/lib/briefs/read'
-import { CALL_HORIZONS, MIN_GRADED_FOR_RATE } from '../../types/briefs'
-import { fmtCurrency } from './portfolio-view'
+import { CALL_HORIZONS, MIN_GRADED_FOR_RATE, type BriefStatus } from '../../types/briefs'
 
 export const BRIEFS_TABS = [
   { value: 'briefs', label: 'briefs' },
@@ -28,14 +27,19 @@ export function statusNote({ status, error }: Pick<BriefListItem, 'status' | 'er
   }
 }
 
-export function callPriceLine(call: Pick<BriefCallView, 'priceAtCall' | 'currency' | 'standingSince'>, timeZone: string): string {
-  const since = call.standingSince ? ` on ${dayInZone(call.standingSince, timeZone)}, which still stands` : ''
-  if (call.priceAtCall === null) return `No price was recorded at the call${since}`
-  const price = call.currency ? fmtCurrency(call.priceAtCall, call.currency) : String(call.priceAtCall)
-  return `${price} at the call${since}`
+/** A quote as recorded: cheap listings trade in fractions of a cent, which the money formatter would round away. */
+function quotePrice(price: number, currency: string | null): string {
+  const amount = price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 })
+  return currency ? `${currency} ${amount}` : amount
 }
 
-export function proposalLine({ status, side, qty, reason }: NonNullable<BriefCallView['proposal']>): string {
+export function callPriceLine(call: Pick<BriefCallView, 'priceAtCall' | 'currency' | 'standingSince'>, timeZone: string): string {
+  const since = call.standingSince ? `, first made on ${dayInZone(call.standingSince, timeZone)}` : ''
+  if (call.priceAtCall === null) return `No price was recorded at the call${since}`
+  return `${quotePrice(call.priceAtCall, call.currency)} at the call${since}`
+}
+
+export function proposalLine({ status, side, qty, reason, error }: NonNullable<BriefCallView['proposal']>): string {
   const order = `order to ${side.toLowerCase()} ${qty.toLocaleString('en-US')}`
   switch (status) {
     case 'pending': return `An ${order} is waiting for your approval.`
@@ -43,8 +47,27 @@ export function proposalLine({ status, side, qty, reason }: NonNullable<BriefCal
     case 'submitted': return `You approved an ${order}.`
     case 'rejected': return `You rejected an ${order}${reason ? `: ${reason}` : '.'}`
     case 'expired': return `An ${order} expired without an answer.`
-    case 'failed': return `An ${order} failed to place.`
+    // Failed means moomoo never confirmed it either way, so the order may exist.
+    case 'failed': return `An ${order} may or may not have been placed. Check Orders → Active before trying again.${error ? ` Details: ${error}` : ''}`
   }
+}
+
+/** New briefs arrive on a schedule, so the list is worth a slow look even when nothing is being written. */
+export function listPollMs(active: boolean): number {
+  return active ? 15_000 : 120_000
+}
+
+/** Grading runs a few times a day. */
+export const SCORECARD_POLL_MS = 300_000
+
+/** Null once nothing on the page can change: the brief is done, no order waits, or there is no such brief. */
+export function detailPollMs(
+  brief: { status: BriefStatus, calls: Pick<BriefCallView, 'proposal'>[] } | null | undefined, errorStatus: number | undefined,
+): number | null {
+  if (errorStatus === 404) return null
+  const changing = !brief || brief.status === 'pending' || brief.status === 'running'
+    || brief.calls.some(c => c.proposal?.status === 'pending' || c.proposal?.status === 'submitting')
+  return changing ? 30_000 : null
 }
 
 const signedPct = (n: number) => `${n > 0 ? '+' : ''}${n.toFixed(2)}%`
@@ -59,11 +82,11 @@ export function gradeLine({ horizon, outcome, symbolReturnPct, benchmarkReturnPc
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
 
 /** Why there is no rate yet and when the next verdict lands. Null once a rate can be shown. */
-export function verdictNote(card: Pick<ScorecardView, 'total' | 'ratePct' | 'byAction' | 'waiting' | 'nextVerdictAt'>, timeZone: string, now: Date): string | null {
+export function verdictNote(card: Pick<ScorecardView, 'total' | 'ratePct' | 'byAction' | 'ungraded' | 'waiting' | 'nextVerdictAt'>, timeZone: string, now: Date): string | null {
   if (card.ratePct !== null) return null
   const verdicts = card.total + (card.byAction.hold?.total ?? 0)
   const parts: string[] = []
-  if (verdicts === 0 && card.waiting === 0) {
+  if (verdicts === 0 && card.waiting === 0 && card.ungraded === 0) {
     return `No calls yet. Each buy, add, hold, trim or sell in a brief is judged ${CALL_HORIZONS[CALL_HORIZONS.length - 1]} trading sessions after it is made, about six months.`
   }
   parts.push(verdicts === 0

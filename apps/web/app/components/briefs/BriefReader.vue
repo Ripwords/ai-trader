@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import BriefCall from './BriefCall.vue'
 import BriefSources from './BriefSources.vue'
-import { briefTitle, callGroups, DATA_ONLY_GAP, EVIDENCE_LABELS, formatLocalDate, isDataOnly } from '../../../server/lib/briefs/present'
+import { briefTitle, callGroups, EVIDENCE_LABELS, formatLocalDate, isDataOnly, readGaps } from '../../../server/lib/briefs/present'
 import type { BriefDetail } from '../../../server/lib/briefs/read'
 import { formatInZone } from '../../../types/zoned-time'
 import { statusNote } from '~/utils/briefs-view'
@@ -12,7 +12,7 @@ const props = defineProps<{ brief: BriefDetail & { timezone: string } }>()
 const content = computed(() => props.brief.content)
 const groups = computed(() => callGroups(props.brief.calls))
 const dataOnly = computed(() => !!content.value && isDataOnly(content.value))
-const gaps = computed(() => (content.value?.gaps ?? []).filter(g => g !== DATA_ONLY_GAP))
+const gaps = computed(() => content.value ? readGaps(content.value) : [])
 /** A data-only brief lists what arrived without judging it, so nothing cites those sources. */
 const uncited = computed(() => {
   const used = new Set([...(content.value?.developments ?? []), ...props.brief.calls].flatMap(x => x.sourceIds))
@@ -33,9 +33,6 @@ const uncited = computed(() => {
         <p class="text-base leading-relaxed text-[var(--paper-1)] whitespace-pre-line break-words">{{ content.summary }}</p>
       </template>
       <p v-else class="brief-notice" :role="brief.status === 'failed' ? 'alert' : 'status'">{{ statusNote(brief) ?? 'This brief has no content.' }}</p>
-      <p v-if="dataOnly" class="brief-notice" role="status">
-        Data only. The analysis could not be completed, so nothing here is a view on what to do.
-      </p>
     </header>
 
     <template v-if="content">
@@ -88,7 +85,7 @@ const uncited = computed(() => {
         </ul>
       </section>
 
-      <details v-if="groups.noView.length > 0" class="surface-1 p-4">
+      <details v-if="!dataOnly && groups.noView.length > 0" class="surface-1 p-4">
         <summary class="cursor-pointer text-sm text-[var(--paper-1)]">
           {{ groups.noView.length }} {{ groups.noView.length === 1 ? 'holding' : 'holdings' }} with no view
         </summary>

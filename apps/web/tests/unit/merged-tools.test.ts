@@ -1,4 +1,4 @@
-import type { ToolSet } from 'ai'
+import { asSchema, type ToolSet } from 'ai'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ApiClient } from '../../server/llm/http'
 import { makeTools } from '../../server/llm/tools'
@@ -37,7 +37,9 @@ describe('research_get', () => {
   it.each([['NVDA', 'US.NVDA'], ['unknown', 'unknown']])('looks up history for %s without fetching a verdict', async (symbol, stored) => {
     const history = { symbol: stored, latest: null, history: [], confidenceTrend: 'n/a', staleness: 'none' } as const
     vi.mocked(buildThesisSummary).mockResolvedValueOnce({ ...history, history: [] })
-    expect(await run('research_get', { view: 'history', symbol })).toEqual(history)
+    expect(await run('research_get', { view: 'history', symbol })).toEqual({
+      ...history, view: 'history', debate_rule: expect.stringMatching(/does not count.*seven.day.*research_get.*view=verdict.*symbol/i),
+    })
     expect(buildThesisSummary).toHaveBeenCalledWith('owner', stored)
   })
 
@@ -45,6 +47,17 @@ describe('research_get', () => {
     await expect(run('research_get', { view: 'history', ...args })).rejects.toThrow(/history requires symbol/i)
     expect(buildThesisSummary).not.toHaveBeenCalled()
   })
+})
+
+it.each([
+  ['research_get', { view: 'history', symbol: 'NVDA', runId: '  ' }, { view: 'history', symbol: 'NVDA' }],
+  ['research_get', { view: '', symbol: '', runId: 'r' }, { view: 'verdict', runId: 'r' }],
+  ['investment_research', { preset: '', symbol: 'NVDA', person: ' ', question: '', part: '' }, { preset: 'research', symbol: 'NVDA' }],
+  ['investment_research', { preset: 'question', symbol: '', person: '', question: 'why?', part: ' ' }, { preset: 'question', question: 'why?' }],
+] as const)('accepts blank optional fields in %s %j and advertises an object', async (name, input, expected) => {
+  const schema = asSchema(tools[name]!.inputSchema)
+  expect(schema.jsonSchema.type).toBe('object')
+  expect(await schema.validate!(input)).toEqual({ success: true, value: expected })
 })
 
 describe('investment_research', () => {

@@ -1,3 +1,4 @@
+import { CONFIDENCE_HORIZON_DAYS } from '../../../types/agents'
 import {
   resolveSymbol, getFinancialMetrics, getHistorical, getQuarterlyHistory,
   getEarningsInfo, getInsiderTrades, getDailyBars,
@@ -10,7 +11,10 @@ import { computeTechnicals, type TechnicalsSnapshot } from './technicals'
 
 export type ResearchPreset = 'research' | 'team' | 'series' | 'management'
 export interface DossierSection<T> { ok: boolean; note?: string; data: T | null }
-export type AgentsVerdictData = { runId: string; rating: string | null; confidence: number | null; rationale: string | null; finishedAt: string | null }
+export type AgentsVerdictData = {
+  runId: string; rating: string | null; confidence: number | null; rationale: string | null; finishedAt: string | null
+  age_days: number | null; within_7_days: boolean
+}
 export interface ResearchDossier {
   symbol: string; companyName: string; preset: ResearchPreset; part?: number
   valuation: DossierSection<unknown>
@@ -31,6 +35,14 @@ export type DossierResolutionError = { error: 'unresolved'; resolution: unknown 
 
 function ok<T>(data: T): DossierSection<T> { return { ok: true, data } }
 function fail<T>(note: string): DossierSection<T> { return { ok: false, note, data: null } }
+
+function verdictAge(finishedAt: string | null, now: number) {
+  const days = finishedAt ? (now - Date.parse(finishedAt)) / 86_400_000 : NaN
+  return {
+    age_days: Number.isFinite(days) ? Math.max(0, Math.floor(days)) : null,
+    within_7_days: days >= 0 && days <= CONFIDENCE_HORIZON_DAYS,
+  }
+}
 
 async function section<T>(label: string, fn: () => Promise<T>): Promise<DossierSection<T>> {
   try { return ok(await fn()) } catch (e) { return fail<T>(`${label} unavailable: ${(e as Error)?.message ?? 'error'}`) }
@@ -78,10 +90,13 @@ export async function buildResearchDossier(
     (async (): Promise<DossierSection<AgentsVerdictData>> => {
       try {
         const latest = await getLatestRunForSymbol(opts.userId, symbol)
-        if (!latest) return fail('no recent agents run — say "run the agents" to add a fresh verdict')
+        if (latest?.status !== 'complete') return fail('no recent agents run — say "run the agents" to add a fresh verdict')
         const a = await getRunAssessment(opts.userId, latest.runId)
         if (!a) return fail('no recent agents run — say "run the agents" to add a fresh verdict')
-        return ok({ runId: a.runId, rating: a.rating, confidence: a.confidence, rationale: a.rationale, finishedAt: a.finishedAt })
+        return ok({
+          runId: a.runId, rating: a.rating, confidence: a.confidence, rationale: a.rationale, finishedAt: a.finishedAt,
+          ...verdictAge(a.finishedAt, Date.now()),
+        })
       } catch (e) { return fail(`agents verdict unavailable: ${(e as Error)?.message ?? 'error'}`) }
     })(),
     opts.preset === 'management'

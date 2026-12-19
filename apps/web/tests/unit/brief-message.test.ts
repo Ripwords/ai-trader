@@ -59,18 +59,48 @@ describe('briefMessage', () => {
     expect(m.bodyHtml).not.toContain('href="/briefs')
   })
 
-  it('labels a data-only brief instead of calling it quiet', () => {
-    const m = briefMessage({ ...brief, content: briefContent({ calls: [], developments: [], gaps: [DATA_ONLY_GAP] }) }, null)
-    expect(m.bodyText).toContain('Data only')
-    expect(m.bodyText).not.toContain('No call needs a decision.')
+  it('leaves it to the headline and summary to say a brief is data only, and never calls it quiet', () => {
+    const send = (gaps: string[]) => briefMessage({
+      ...brief, content: briefContent({ headline: 'Analysis not available', calls: [briefCall('US.AAA', 'no_view')], developments: [], gaps }),
+    }, null)
+    const bare = send([DATA_ONLY_GAP])
+    expect(bare.bodyHtml).not.toContain('Data only')
+    for (const body of [bare.bodyText, bare.bodyHtml]) {
+      for (const repeat of ['No call needs a decision.', 'could not be completed', 'US.AAA']) expect(body).not.toContain(repeat)
+      expect(body).not.toMatch(/could not be read/i)
+    }
+    const partial = send(['Filings could not be read.', DATA_ONLY_GAP])
+    expect(partial.bodyText).toContain('- Filings could not be read.')
+    expect(partial.bodyText).not.toContain('could not be completed')
+  })
+
+  it('opens the push with a warning when the brief is data only or has gaps, and not the email', () => {
+    const push = (gaps: string[]) => {
+      const m = briefMessage({ ...brief, content: briefContent({ gaps }) }, null)
+      expect(m.bodyHtml).not.toMatch(/Data only\.|Some data was missing\./)
+      return pushPayload(m).body
+    }
+    expect(push([])).toBe('Two holdings are exposed.')
+    expect(push(['Filings could not be read.'])).toBe('Some data was missing. Two holdings are exposed.')
+    expect(push(['Filings could not be read.', DATA_ONLY_GAP])).toBe('Data only. Two holdings are exposed.')
+  })
+
+  it('links each source by its title and names the publisher after it', () => {
+    const content = briefContent()
+    content.developments[0]!.sourceIds = ['s1', 's2', 's3']
+    const m = briefMessage({ ...brief, content, sources: [briefSource('s1'), briefSource('s2'), briefSource('s3', { publisher: null, kind: 'filing' })] }, null)
+    for (const [id, publisher] of [['s1', 'Example News'], ['s2', 'Example News'], ['s3', 'filing']]) {
+      expect(m.bodyHtml).toMatch(new RegExp(`<a href="https://news.example.com/${id}"[^>]*>story ${id}</a> · ${publisher}`))
+      expect(m.bodyText).toContain(`story ${id} · ${publisher}: https://news.example.com/${id}`)
+    }
   })
 
   it('names the market of a session brief and the reason for an event brief', () => {
     expect(briefMessage({ ...brief, kind: 'market_close', market: 'HK' }, null).subject).toMatch(/^HK close: /)
     const event = briefMessage({
-      ...brief, kind: 'event', market: 'US', trigger: { type: 'move', symbol: 'US.AAA', movePct: -7.2, impactPct: -0.9, volatilityPct: 2 },
+      ...brief, kind: 'event', market: 'US', trigger: { type: 'move', symbol: 'US.AAA', movePct: -7.2, reason: 'AAA is down 7.2% today.' },
     }, null)
     expect(event.subject).toMatch(/^Event brief: /)
-    expect(event.bodyText).toContain('US.AAA moved -7.20%')
+    expect(event.bodyText).toContain('Why now: AAA is down 7.2% today.')
   })
 })

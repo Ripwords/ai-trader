@@ -5,7 +5,7 @@
 import type { BriefContent, BriefSource } from '../../../types/briefs'
 import { absolute, clip, emailShell, escapeHtml, type NotificationMessage } from '../notifications-messages'
 import {
-  ACTION_LABELS, briefTitle, callGroups, describeTrigger, EVIDENCE_LABELS, formatLocalDate, isDataOnly, safeHref,
+  ACTION_LABELS, briefTitle, callGroups, describeTrigger, EVIDENCE_LABELS, formatLocalDate, isDataOnly, publisherOf, readGaps, safeHref,
 } from './present'
 import type { ClaimedBrief } from './store'
 
@@ -41,20 +41,18 @@ export function briefMessage(brief: BriefToSend, appUrl: string | null): Notific
   const sources = new Map(brief.sources.map(s => [s.id, s]))
   const reason = describeTrigger(brief.trigger)
 
-  // The push shows the first paragraph, so the summary has to come first.
-  const text: string[] = [summary]
+  const gaps = readGaps(content)
+  // The push shows only the first paragraph, so what is missing goes ahead of the summary.
+  const text: string[] = [`${dataOnly ? 'Data only. ' : gaps.length ? 'Some data was missing. ' : ''}${summary}`]
   const html: string[] = [
     p(escapeHtml(`${title} · ${formatLocalDate(brief.localDate)}`), MUTED),
     `<h1 style="margin:0 0 14px;font-size:21px;line-height:1.3;color:${INK};overflow-wrap:anywhere">${escapeHtml(headline)}</h1>`,
     p(escapeHtml(summary)),
   ]
-  function say(label: string, body: string) {
-    text.push(`${label} ${body}`)
-    html.push(labelled(label, body))
+  if (reason) {
+    text.push(`Why now: ${reason}`)
+    html.push(labelled('Why now:', reason))
   }
-
-  if (reason) say('Why now:', reason)
-  if (dataOnly) say('Data only.', 'The analysis could not be completed, so nothing here is a view on what to do.')
 
   if (decisions.length) {
     text.push('CALLS FOR YOU TO DECIDE')
@@ -78,15 +76,14 @@ export function briefMessage(brief: BriefToSend, appUrl: string | null): Notific
       const cited = d.sourceIds.flatMap((id) => {
         const source = sources.get(id)
         const at = source && safeHref(source.url)
-        return source && at ? [{ at, label: source.publisher ?? source.title }] : []
+        return source && at ? [{ at, title: source.title, publisher: publisherOf(source) }] : []
       })
-      text.push([d.title, status, d.meaning, `On the other hand: ${d.counterpoint}`, ...cited.map(c => `${c.label}: ${c.at}`)].join('\n'))
+      text.push([d.title, status, d.meaning, `On the other hand: ${d.counterpoint}`, ...cited.map(c => `${c.title} · ${c.publisher}: ${c.at}`)].join('\n'))
       html.push(h3(d.title), p(escapeHtml(status), MUTED), p(escapeHtml(d.meaning)), labelled('On the other hand:', d.counterpoint))
-      if (cited.length) html.push(p(cited.map(c => link(c.at, c.label)).join(' · ')))
+      for (const c of cited) html.push(p(`${link(c.at, c.title)} · ${escapeHtml(c.publisher)}`, MUTED))
     }
   }
 
-  const gaps = content.gaps.filter(Boolean)
   if (gaps.length) {
     text.push(['COULD NOT BE READ', ...gaps.map(g => `- ${g}`)].join('\n'))
     html.push(h2('Could not be read'), ...gaps.map(g => p(escapeHtml(g))))

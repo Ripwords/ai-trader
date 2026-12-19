@@ -1,6 +1,5 @@
 /** How a brief reads, shared by the Briefs page and the notification. Pure. */
-import { z } from 'zod'
-import type { BriefContent, BriefKind, CallAction, EVIDENCE_LEVELS, Market } from '../../../types/briefs'
+import type { BriefContent, BriefKind, BriefSource, CallAction, EVIDENCE_LEVELS, Market } from '../../../types/briefs'
 
 export const BRIEFS_PER_PAGE = 20
 
@@ -9,6 +8,11 @@ export const DATA_ONLY_GAP = 'The analysis could not be completed.'
 
 export function isDataOnly(content: Pick<BriefContent, 'gaps'>): boolean {
   return content.gaps.includes(DATA_ONLY_GAP)
+}
+
+/** What to list as unread. The headline and summary of a data-only brief already say the analysis is missing. */
+export function readGaps(content: Pick<BriefContent, 'gaps'>): string[] {
+  return content.gaps.filter(g => g && g !== DATA_ONLY_GAP)
 }
 
 export function briefTitle(kind: BriefKind, market: Market | null): string {
@@ -48,28 +52,17 @@ export function safeHref(url: string): string | null {
   }
 }
 
+export function publisherOf(source: Pick<BriefSource, 'publisher' | 'kind'>): string {
+  return source.publisher ?? (source.kind === 'filing' ? 'filing' : source.kind === 'data' ? 'market data' : 'unknown publisher')
+}
+
 /** "2026-12-19" as "Sat, 19 Dec 2026". */
 export function formatLocalDate(date: string): string {
   return new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
     .format(new Date(date))
 }
 
-const triggerSchema = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('move'), symbol: z.string(), movePct: z.number(), impactPct: z.number() }),
-  z.object({ type: z.literal('drawdown'), changePct: z.number() }),
-  z.object({ type: z.literal('filing'), symbol: z.string(), filings: z.array(z.object({ form: z.string() })).min(1) }),
-])
-
-const signedPct = (n: number) => `${n > 0 ? '+' : ''}${n.toFixed(2)}%`
-
-/** Why an event brief was raised. Null for a scheduled brief or a trigger this version does not know. */
+/** Why an event brief was raised, in the words stored with the event. */
 export function describeTrigger(trigger: Record<string, unknown> | null): string | null {
-  const parsed = triggerSchema.safeParse(trigger)
-  if (!parsed.success) return null
-  const t = parsed.data
-  switch (t.type) {
-    case 'move': return `${t.symbol} moved ${signedPct(t.movePct)} today, well beyond its usual daily range, and moved the investments total by ${signedPct(t.impactPct)}.`
-    case 'drawdown': return `The investments total is down ${Math.abs(t.changePct).toFixed(2)}% today.`
-    case 'filing': return `${t.symbol} filed ${t.filings.map(f => f.form).join(', ')} with the SEC.`
-  }
+  return typeof trigger?.reason === 'string' ? trigger.reason : null
 }

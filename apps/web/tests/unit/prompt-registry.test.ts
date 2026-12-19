@@ -27,6 +27,7 @@ describe('prompt registry', () => {
       'chat.memory',
       'research.risk_report',
       'news.contextual_angles',
+      'briefs.analyst',
       'algo.codegen',
       'agents.market_analyst',
       'agents.social_media_analyst',

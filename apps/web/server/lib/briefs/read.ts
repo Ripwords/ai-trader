@@ -1,5 +1,5 @@
 /** What the Briefs page reads, and its one write: asking for a morning brief now. */
-import { and, count, desc, eq, gt, inArray, isNull, min, ne, sql } from 'drizzle-orm'
+import { and, count, desc, eq, gt, inArray, isNull, lte, min, ne, or, sql } from 'drizzle-orm'
 import { getDb } from '../../../db/client'
 import { adviceCalls, adviceGrades, briefs, orderProposals } from '../../../db/schema'
 import {
@@ -9,6 +9,7 @@ import { utcToZonedLocal } from '../../../types/zoned-time'
 import type { ProposalStatus } from '../order-proposals'
 import { BRIEFS_PER_PAGE, describeTrigger } from './present'
 import { getScorecard } from './scorecard'
+import { inProgress } from './store'
 
 export interface BriefListItem {
   id: string
@@ -29,7 +30,7 @@ export interface BriefPage {
   total: number
   /** Kinds that exist, so a filter is offered only when there is something to choose. */
   kinds: BriefKind[]
-  /** The newest finished brief, whatever the filter and page. */
+  /** The brief that finished last, whatever the filter and page. */
   latestId: string | null
   /** Waiting or being written now. */
   active: BriefListItem[]
@@ -51,7 +52,7 @@ function item(row: Listed): BriefListItem {
   return { ...row, dueAt: row.dueAt.toISOString(), finishedAt: row.finishedAt?.toISOString() ?? null }
 }
 
-export async function listBriefPage(page: number, kind: BriefKind | null): Promise<BriefPage> {
+export async function listBriefPage(page: number, kind: BriefKind | null, now = new Date()): Promise<BriefPage> {
   const db = getDb()
   const where = kind ? eq(briefs.kind, kind) : undefined
   const newest = [desc(briefs.dueAt), desc(briefs.id)]
@@ -59,8 +60,8 @@ export async function listBriefPage(page: number, kind: BriefKind | null): Promi
     db.select(listed).from(briefs).where(where).orderBy(...newest).limit(BRIEFS_PER_PAGE).offset((page - 1) * BRIEFS_PER_PAGE),
     db.select({ n: count() }).from(briefs).where(where),
     db.selectDistinct({ kind: briefs.kind }).from(briefs),
-    db.select({ id: briefs.id }).from(briefs).where(eq(briefs.status, 'complete')).orderBy(...newest).limit(1),
-    db.select(listed).from(briefs).where(inArray(briefs.status, ['pending', 'running'])).orderBy(briefs.dueAt).limit(10),
+    db.select({ id: briefs.id }).from(briefs).where(eq(briefs.status, 'complete')).orderBy(desc(briefs.finishedAt), desc(briefs.id)).limit(1),
+    db.select(listed).from(briefs).where(inProgress(now)).orderBy(briefs.dueAt).limit(10),
     db.select(listed).from(briefs).where(and(eq(briefs.kind, 'morning'), inArray(briefs.status, ['complete', 'failed'])))
       .orderBy(...newest).limit(1),
   ])
@@ -86,7 +87,7 @@ export interface BriefCallView {
   /** When the call was first made, if an earlier brief made it and it still stood. */
   standingSince: string | null
   grades: { horizon: CallHorizon, outcome: CallOutcome, symbolReturnPct: number, benchmarkReturnPct: number }[]
-  proposal: { status: ProposalStatus, side: 'BUY' | 'SELL', qty: number, reason: string | null } | null
+  proposal: { status: ProposalStatus, side: 'BUY' | 'SELL', qty: number, reason: string | null, error: string | null } | null
 }
 
 export interface BriefDetail {
@@ -133,9 +134,12 @@ export async function getBriefDetail(id: string, now = new Date()): Promise<Brie
   if (!brief) return null
   const calls = brief.content?.calls ?? []
   const symbols = [...new Set(calls.map(c => c.symbol))]
+  const at = brief.finishedAt
+  // recordedCall picks from these; without the bound, every old call on the symbol would be read.
+  const standing = at ? and(lte(adviceCalls.createdAt, at), or(isNull(adviceCalls.supersededAt), gt(adviceCalls.supersededAt, at))) : undefined
   const rows = symbols.length
     ? await db.select().from(adviceCalls).leftJoin(orderProposals, eq(adviceCalls.proposalId, orderProposals.id))
-      .where(inArray(adviceCalls.symbol, symbols)).then(found => found.map(r => ({ ...r.advice_calls, proposal: r.order_proposals })))
+      .where(and(inArray(adviceCalls.symbol, symbols), or(eq(adviceCalls.briefId, brief.id), standing))).then(found => found.map(r => ({ ...r.advice_calls, proposal: r.order_proposals })))
     : []
   const matched = calls.map(call => ({ call, row: recordedCall(call, brief, rows) }))
   const callIds = matched.flatMap(m => m.row?.id ?? [])
@@ -165,6 +169,7 @@ export async function getBriefDetail(id: string, now = new Date()): Promise<Brie
             side: row.proposal.side as 'BUY' | 'SELL',
             qty: row.proposal.qty,
             reason: row.proposal.decisionReason,
+            error: row.proposal.error,
           }
         : null,
     })),
@@ -173,14 +178,14 @@ export async function getBriefDetail(id: string, now = new Date()): Promise<Brie
 
 /**
  * Adds a morning brief for the next tick to claim. Its key differs from the
- * scheduled one, so today's still runs. A morning brief already waiting or
- * running is returned instead of adding a second.
+ * scheduled one, so today's still runs. A morning brief already in progress
+ * is returned instead of adding a second.
  */
 export async function requestMorningBrief(timezone: string, now = new Date()): Promise<{ id: string, added: boolean }> {
   return getDb().transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext('briefs:run-now'))`)
     const [open] = await tx.select({ id: briefs.id }).from(briefs)
-      .where(and(eq(briefs.kind, 'morning'), inArray(briefs.status, ['pending', 'running']))).limit(1)
+      .where(and(eq(briefs.kind, 'morning'), inProgress(now))).limit(1)
     if (open) return { id: open.id, added: false }
     const [row] = await tx.insert(briefs).values({
       slotKey: `morning:NOW:${now.toISOString()}`, kind: 'morning', market: null,

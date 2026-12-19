@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from app.schemas.quote import Bar, KLineResponse, KLineType, OrderBook, OrderBookLevel, Snapshot
+from app.schemas.quote import Bar, KLineResponse, KLineType, OrderBook, OrderBookLevel, OrderLimits, Snapshot
 from app.schemas.trade import Account, Fill, Order, PlaceOrderResult, Portfolio, Position
 from app.services.order_rules import OrderRuleError, check_modify_order, check_place_order
 from app.schemas.watchlist import WatchlistItem
@@ -480,6 +480,14 @@ class OpendAdapter:
         # change_rate isn't a top-level field in regular hours — compute it.
         # Returned as a decimal (0.0123 = +1.23%).
         change_rate = (last - prev_close) / prev_close if prev_close else 0.0
+        update_time = _snapshot_time(row["code"], row.get("update_time"))
+        quote_time = update_time
+        market = row["code"].partition(".")[0]
+        if market not in _SNAPSHOT_ZONES:
+            quote_time = None
+        elif market in ("SH", "SZ") and update_time:
+            quote_time = update_time.astimezone(ZoneInfo("Asia/Hong_Kong"))
+        lot = _cell_float(row, "lot_size", positive=True)
         return Snapshot(
             code=row["code"],
             name=row.get("name") if isinstance(row.get("name"), str) else None,
@@ -491,7 +499,9 @@ class OpendAdapter:
             change_rate=change_rate,
             volume=int(row["volume"]),
             turnover=float(row["turnover"]),
-            update_time=_snapshot_time(row["code"], row.get("update_time")),
+            update_time=update_time,
+            quote_time=quote_time,
+            lot_size=int(lot) if lot and lot.is_integer() else None,
         )
 
     def get_order_book(self, code: str, *, num: int = 10) -> OrderBook:
@@ -554,6 +564,27 @@ class OpendAdapter:
     # ------------------------------------------------------------------
     # Trade methods — use _trade_ctx_factory (per-call, not cached)
     # ------------------------------------------------------------------
+
+    def order_limits(self, *, code: str, price: float, acc_id: str, trd_env: str) -> OrderLimits:
+        ctx = self._trade_ctx_factory()
+        try:
+            ret, data = ctx.acctradinginfo_query(
+                order_type="NORMAL", code=code, price=price, acc_id=int(acc_id), trd_env=trd_env,
+            )
+        finally:
+            try:
+                ctx.close()
+            except Exception:
+                pass
+        if ret != 0:
+            raise OpendError(f"acctradinginfo_query failed: {data}")
+        if data.empty:
+            raise OpendError(f"order limits empty for {code}")
+        row = data.iloc[0]
+        return OrderLimits(
+            max_cash_buy=_cell_float(row, "max_cash_buy"),
+            max_position_sell=_cell_float(row, "max_position_sell"),
+        )
 
     def list_accounts(self) -> list[Account]:
         ctx = self._trade_ctx_factory()

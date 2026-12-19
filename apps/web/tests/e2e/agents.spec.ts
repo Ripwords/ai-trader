@@ -16,7 +16,7 @@ import { test, expect, type APIRequestContext, type Page } from '@playwright/tes
 
 type Engine = 'claude-code' | 'codex'
 interface Agent { id: string; name: string; engine: string; backupAgentId: string | null }
-type Jobs = Record<'chat' | 'strategy' | 'risk' | 'debate_deep' | 'debate_fast' | 'small', string>
+type Jobs = Record<'chat' | 'strategy' | 'risk' | 'debate_deep' | 'debate_fast' | 'brief' | 'small', string>
 
 const MODELS: Record<Engine, string> = {
   'claude-code': process.env.E2E_CLAUDE_MODEL ?? 'claude-sonnet-5-5',

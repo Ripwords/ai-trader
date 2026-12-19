@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { safeHref } from '../../../server/lib/briefs/present'
+import { publisherOf, safeHref } from '../../../server/lib/briefs/present'
 import type { BriefSource } from '../../../types/briefs'
 import { formatInZone } from '../../../types/zoned-time'
 
@@ -13,7 +13,7 @@ const cited = computed(() => props.ids.flatMap((id) => {
     id,
     title: source.title,
     href: safeHref(source.url),
-    publisher: source.publisher ?? (source.kind === 'filing' ? 'filing' : source.kind === 'data' ? 'market data' : 'unknown publisher'),
+    publisher: publisherOf(source),
     time: source.publishedAt ? formatInZone(source.publishedAt, props.timezone) : `first seen ${formatInZone(source.firstSeenAt, props.timezone)}`,
   }]
 }))
