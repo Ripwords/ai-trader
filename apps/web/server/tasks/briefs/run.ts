@@ -2,7 +2,7 @@ import { desc } from 'drizzle-orm'
 import { z } from 'zod'
 import { getDb } from '../../../db/client'
 import { investmentSnapshots } from '../../../db/schema'
-import type { BriefSettings, Market } from '../../../types/briefs'
+import type { BriefSettings } from '../../../types/briefs'
 import { marketForSymbol } from '../../lib/briefs/calendar'
 import { getBriefSettings } from '../../lib/briefs/settings'
 import { planSlots } from '../../lib/briefs/slots'
@@ -15,7 +15,7 @@ import { getNotificationSettings } from '../../lib/notification-settings'
 import { createScheduledJob } from '../../lib/scheduler'
 
 const positions = z.array(z.object({ symbol: z.string(), qty: z.number() }))
-let live: { expires: number, markets: Promise<Market[]> } | undefined
+let live: { expires: number, markets: ReturnType<typeof liveMarkets> } | undefined
 
 function marketsFor(rows: z.infer<typeof positions>) {
   return rows.filter(p => p.qty !== 0).map(p => marketForSymbol(p.symbol)).filter(m => m !== null)
@@ -24,18 +24,34 @@ function marketsFor(rows: z.infer<typeof positions>) {
 async function liveMarkets() {
   const portfolio = await withDeadline(getInvestmentPortfolio(), 30_000, 'brief holdings')
   if (portfolio.status === 'unavailable') throw new Error('brief holdings unavailable')
-  return marketsFor(portfolio.positions)
+  return { markets: marketsFor(portfolio.positions), partial: portfolio.unread_accounts.length > 0 }
+}
+
+async function snapshotMarkets() {
+  const [latest] = await getDb().select({ positions: investmentSnapshots.positions })
+    .from(investmentSnapshots).orderBy(desc(investmentSnapshots.capturedAt)).limit(1)
+  return latest && marketsFor(positions.parse(latest.positions))
 }
 
 async function heldMarkets() {
-  const [latest] = await getDb().select({
-    capturedAt: investmentSnapshots.capturedAt, positions: investmentSnapshots.positions,
-  }).from(investmentSnapshots).orderBy(desc(investmentSnapshots.capturedAt)).limit(1)
   const now = Date.now()
-  if (latest && now - +latest.capturedAt < 36 * 3_600_000) return marketsFor(positions.parse(latest.positions))
   // Share failures too, so an outage doesn't trigger a quote per holding every minute.
   if (!live || now >= live.expires) live = { expires: now + 30 * 60_000, markets: liveMarkets() }
-  return live.markets
+  let current
+  try {
+    current = await live.markets
+  }
+  catch (err) {
+    const fallback = await snapshotMarkets()
+    if (!fallback) throw err
+    return fallback
+  }
+  if (!current.partial) return current.markets
+  const fallback = await snapshotMarkets().catch((err: unknown) => {
+    console.warn('[briefs:run] snapshot unavailable for unread accounts', err)
+    return []
+  })
+  return [...current.markets, ...(fallback ?? [])]
 }
 
 export async function runBriefTick(runBrief: BriefRunner) {
@@ -62,13 +78,18 @@ async function runClaim(brief: ClaimedBrief, settings: BriefSettings, timezone: 
   const deadline = setTimeout(() => controller.abort(new Error('brief runner timed out after 15 minutes')), 15 * 60_000)
   const expire = () => controller.abort(lostLease)
   let expiry = setTimeout(expire, (brief.leaseUntil?.getTime() ?? 0) - Date.now())
+  let completion: Promise<boolean> | undefined
   let settled = false
   const renewal = setInterval(async () => {
     const now = new Date()
     try {
       const renewed = await renewBriefLease(brief, now)
       if (settled || signal.aborted) return
-      if (!renewed) return expire()
+      if (!renewed) {
+        // A renewal can observe the committed finish or skip before its promise resolves.
+        if (!completion || !await completion) expire()
+        return
+      }
       clearTimeout(expiry)
       expiry = setTimeout(expire, +now + LEASE_MS - Date.now())
     }
@@ -76,13 +97,25 @@ async function runClaim(brief: ClaimedBrief, settings: BriefSettings, timezone: 
       console.warn('[briefs:run] lease renewal failed', err)
     }
   }, LEASE_MS / 3)
+  function stopRenewing() {
+    settled = true
+    clearTimeout(expiry)
+    clearInterval(renewal)
+  }
+  async function complete(write: () => Promise<boolean>) {
+    if (signal.aborted) return false
+    completion = write()
+    const committed = await completion
+    if (committed) stopRenewing()
+    return committed
+  }
   const aborted = new Promise<never>((_, reject) => {
     signal.addEventListener('abort', () => reject(signal.reason), { once: true })
   })
   const running = Promise.resolve().then(() => runBrief(brief, {
     settings, timezone, signal,
-    finish: async (result, publish) => !signal.aborted && finishBrief(brief, result, publish),
-    skip: async reason => !signal.aborted && skipBrief(brief, reason),
+    finish: (result, publish) => complete(() => finishBrief(brief, result, publish)),
+    skip: reason => complete(() => skipBrief(brief, reason)),
   }))
   try {
     await Promise.race([running, aborted])
@@ -93,9 +126,7 @@ async function runClaim(brief: ClaimedBrief, settings: BriefSettings, timezone: 
     throw err
   }
   finally {
-    settled = true
-    clearTimeout(expiry)
-    clearInterval(renewal)
+    stopRenewing()
     clearTimeout(deadline)
   }
 }
