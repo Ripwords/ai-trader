@@ -41,3 +41,11 @@ describe('portfolio cache keys', () => {
     expect(removeItem).toHaveBeenCalledWith('cache:correlation:portfolio:full.json')
   })
 })
+
+// The cache answers with its old entry, however old, while it refreshes. A job that runs unattended would act on it.
+it('gives briefs and the idea screen a fresh portfolio', async () => {
+  vi.doUnmock('../../server/lib/portfolio-cache')
+  const { liveSources } = await import('../../server/lib/briefs/gather')
+  await liveSources().netWorth()
+  expect(removeItem).toHaveBeenCalledWith('cache:full:portfolio:full.json')
+})

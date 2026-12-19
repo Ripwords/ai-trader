@@ -645,7 +645,7 @@ export function liveSources(): GatherSources {
       const snap: BrokerSnapshot = await (await import('../../llm/http')).getApiClient().getSnapshot({ code })
       return snap.lotSize ?? null
     },
-    netWorth: async () => (await import('../portfolio-cache')).getFullPortfolioCached(),
+    netWorth: async () => (await import('../portfolio-cache')).getFullPortfolioCached({ force: true }),
     planSettings: async () => (await import('../planning-settings')).getPlanningSettings(),
     memories: async () => {
       const [{ listMemories }, { getOwnerId }] = await Promise.all([import('../chat-memory'), import('../../db/repo')])
