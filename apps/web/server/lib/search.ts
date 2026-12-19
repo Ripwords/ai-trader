@@ -1,10 +1,3 @@
-/**
- * Web/news search with provider fallback (Brave → Tavily, or vice versa).
- *
- * Extracted from server/llm/tools.ts so both chat tools and the /internal/news/*
- * routes (used by the Python TradingAgents toolkit) can share the same helper.
- */
-
 export interface NewsResult {
   title: string
   url: string
@@ -14,19 +7,12 @@ export interface NewsResult {
 
 export type SearchKind = 'web' | 'news'
 
-/**
- * Try the primary search provider first, fall back to the other. Picks
- * primary from process.env.SEARCH_PROVIDER ('brave' | 'tavily', default
- * 'brave'). A provider with no API key is skipped silently. If both
- * providers fail, throws the last error so the agent can surface it.
- */
 async function searchUncached(
   kind: SearchKind,
   query: string,
   maxResults: number,
 ): Promise<NewsResult[]> {
-  const primary = (process.env.SEARCH_PROVIDER as 'brave' | 'tavily' | undefined) || 'brave'
-  const order: ('brave' | 'tavily')[] = primary === 'tavily' ? ['tavily', 'brave'] : ['brave', 'tavily']
+  const order = process.env.SEARCH_PROVIDER === 'brave' ? ['brave', 'tavily'] : ['tavily', 'brave']
 
   let lastErr: unknown
   let answered = false
@@ -50,9 +36,7 @@ async function searchUncached(
   throw new Error('No search provider configured. Set BRAVE_API_KEY and/or TAVILY_API_KEY.')
 }
 
-// Both providers bill per call and chat, the dossier and the research agents
-// repeat the same queries within minutes. An empty answer is not stored: it is
-// as likely a provider hiccup as a real "nothing found".
+// Both providers bill per call. An empty answer can be a temporary outage.
 export const searchWithFallback = defineCachedFunction(searchUncached, {
   name: 'search',
   maxAge: 15 * 60,

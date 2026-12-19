@@ -273,8 +273,8 @@ export const TOOL_CATALOG: Record<NativeToolName, ToolCatalogEntry> = {
   },
   search_web: {
     category: 'News & web',
-    what: 'Web search for facts and background, or recent news on a topic.',
-    useWhen: 'You need a definition, sector news or context for an event.',
+    what: 'Up to three web searches per message. Searches outside finance, the economy, investing and money tools need your confirmation.',
+    useWhen: 'You need facts or recent news beyond what the market tools and news_pulse cover.',
     example: 'What is a reverse DCF?',
   },
 

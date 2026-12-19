@@ -6,7 +6,7 @@ describe('saved prompt warnings', () => {
   it('names the old and new tools once each and leaves the override intact', () => {
     const prompt = Object.freeze({ override: 'Run search_news, thesis_tracker and dyp_ask. Repeat search_news.' })
     expect(retiredToolWarnings(prompt.override)).toEqual([
-      'search_news was retired. Use search_web(kind="news").',
+      'search_news was retired. Use search_web(kind="news", topic=...).',
       'thesis_tracker was retired. Use research_get(view="history").',
       'dyp_ask was retired. Use investment_research(preset="question").',
     ])

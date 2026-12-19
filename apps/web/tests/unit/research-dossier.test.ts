@@ -23,7 +23,7 @@ vi.mock('../../server/lib/agents/runs-query', () => ({
   getLatestRunForSymbol: vi.fn(async () => ({ runId: 'r1', status: 'complete', rating: 'BUY', confidence: 72, finishedAt: '2026-06-27T00:00:00Z' })),
   getRunAssessment: vi.fn(async () => ({ runId: 'r1', status: 'complete', rating: 'BUY', confidence: 72, rationale: 'strong', finishedAt: '2026-06-27T00:00:00Z' })),
 }))
-vi.mock('../../server/lib/search', () => ({ searchWithFallback: vi.fn(async () => ({ results: [{ title: 'bio' }] })) }))
+vi.mock('../../server/lib/search', () => ({ searchWithFallback: vi.fn(async () => [{ title: 'bio' }]) }))
 
 let buildResearchDossier: typeof import('../../server/llm/research/dossier')['buildResearchDossier']
 beforeEach(async () => {
@@ -114,6 +114,13 @@ describe('buildResearchDossier', () => {
   })
   it('adds a managementWeb section for the management preset', async () => {
     const d = await buildResearchDossier('NVDA', { ...baseOpts, preset: 'management', person: 'Jensen Huang' }) as Extract<Awaited<ReturnType<typeof buildResearchDossier>>, { managementWeb?: unknown }>
-    expect(d.managementWeb?.ok).toBe(true)
+    expect(d.managementWeb).toMatchObject({ ok: true, data: [{ title: 'bio' }] })
+    const { searchWithFallback } = await import('../../server/lib/search')
+    expect(searchWithFallback).toHaveBeenCalledWith('web', expect.stringContaining('Jensen Huang NVIDIA'), 10)
+  })
+  it('keeps web search out of other dossier presets', async () => {
+    const { searchWithFallback } = await import('../../server/lib/search')
+    for (const preset of ['research', 'team', 'series'] as const) await buildResearchDossier('NVDA', { ...baseOpts, preset })
+    expect(searchWithFallback).not.toHaveBeenCalled()
   })
 })

@@ -15,7 +15,7 @@ export const GHOSTFOLIO_PURPOSES: Readonly<Record<string, string>> = {
 export const GHOSTFOLIO_TOOL_ALLOWLIST: ReadonlySet<string> = new Set(Object.keys(GHOSTFOLIO_PURPOSES))
 
 const replacements = new Map([
-  ['search_news', 'search_web(kind="news")'],
+  ['search_news', 'search_web(kind="news", topic=...)'],
   ['thesis_tracker', 'research_get(view="history")'],
   ['dyp_ask', 'investment_research(preset="question")'],
   ['ghostfolio_*', 'ghostfolio_read'],

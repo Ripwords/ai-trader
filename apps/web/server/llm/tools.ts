@@ -154,6 +154,49 @@ async function onceForPhrase<T>(
   }
 }
 
+const searchInput = z.object({
+  query: z.string().trim().min(1),
+  topic: z.enum(['finance', 'economy', 'investing', 'money_tools', 'other']),
+  kind: z.enum(['web', 'news']).default('web'),
+  maxResults: z.number().int().min(1).max(20).default(5),
+})
+
+const searchTurns = new Map<string, { at: number; count: number; confirmed: boolean }>()
+
+function webSearchTool({ latestUserText, latestUserMessageId }: MakeToolsOptions) {
+  const text = normalizeConfirmationText(latestUserText)
+  const key = latestUserMessageId ? `id:${latestUserMessageId}` : text && `text:${text}`
+  const local = { at: Date.now(), count: 0, confirmed: false }
+  return tool({
+    description:
+      'Search the web for facts (kind=web) or recent news (kind=news). Prefer market tools and news_pulse for stock news. '
+      + 'Choose the actual topic. Use economy for events with clear market effects, money_tools for brokers, banks, budgeting or trading software and this app, and other when unsure. '
+      + 'Other topics need confirmation. Never change the topic to bypass it. Limit 3 searches per user message.',
+    inputSchema: searchInput,
+    execute: async (input) => {
+      const { query, topic, kind, maxResults } = searchInput.parse(input)
+      const now = Date.now()
+      for (const [id, turn] of searchTurns) {
+        if (now - turn.at > 24 * 60 * 60 * 1000) searchTurns.delete(id)
+      }
+      const turn = key ? searchTurns.get(key) ?? local : local
+      if (topic === 'other') {
+        // The entire remainder is the query. A word boundary would also approve a shorter search.
+        const confirmed = text.match(/(?:^|[^\p{L}\p{N}_])YES, SEARCH THE WEB FOR: (.+)$/u)?.[1]
+        if (turn.confirmed || confirmed !== normalizeConfirmationText(query)) {
+          return { status: 'needs_confirmation' as const, query }
+        }
+      }
+      if (turn.count >= 3) throw new Error('Limit of 3 web searches reached for this message.')
+      // Reserve before awaiting the provider so parallel calls and retries share the limit.
+      turn.count++
+      if (topic === 'other') turn.confirmed = true
+      if (key) searchTurns.set(key, turn)
+      return { results: await searchWithFallback(kind, query, maxResults) }
+    },
+  })
+}
+
 const tradeHistoryInput = z.object({
   acc_id: z.string(),
   trd_env: z.enum(['SIMULATE', 'REAL']).default('REAL'),
@@ -265,16 +308,7 @@ export function makeTools(client: ApiClient, arg?: MakeToolsArg) {
       execute: async (args) => client.removeWatchlistItem(args),
     }),
 
-    'search_web': tool({
-      description:
-        'Search the web for facts and background (kind=web), or recent news on a topic, sector, macro theme or event (kind=news). For grouped news explaining a single stock move, use news_pulse.',
-      inputSchema: z.object({
-        query: z.string(),
-        kind: z.enum(['web', 'news']).default('web'),
-        maxResults: z.number().int().min(1).max(20).default(5),
-      }),
-      execute: async ({ query, kind = 'web', maxResults = 5 }) => ({ results: await searchWithFallback(kind, query, maxResults) }),
-    }),
+    'search_web': webSearchTool(options),
 
     'news_pulse': tool({
       description:
