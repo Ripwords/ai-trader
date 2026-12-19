@@ -4,7 +4,7 @@ import BriefCall from './BriefCall.vue'
 import BriefSources from './BriefSources.vue'
 import BriefText from './BriefText.vue'
 import {
-  briefTitle, callGroups, countOf, EVIDENCE_LABELS, figureItems, formatLocalDate, ideasNote, isDataOnly, newestFirst, readGaps,
+  briefTitle, callGroups, countOf, EVIDENCE_LABELS, figureItems, formatLocalDate, GENERAL_NOTE, ideasNote, isDataOnly, newestFirst, readGaps,
 } from '../../../server/lib/briefs/present'
 import type { BriefDetail } from '../../../server/lib/briefs/read'
 import { formatInZone } from '../../../types/zoned-time'
@@ -23,6 +23,7 @@ const developments = computed(() => newestFirst(content.value?.developments ?? [
 const uncited = computed(() => {
   if (!dataOnly.value) return []
   const used = new Set([...(content.value?.developments ?? []), ...props.brief.calls].flatMap(x => x.sourceIds))
+  for (const id of content.value?.general?.sourceIds ?? []) used.add(id)
   return props.brief.sources.map(s => s.id).filter(id => !used.has(id))
 })
 const noView = computed(() => dataOnly.value ? [] : groups.value.noView)
@@ -37,7 +38,7 @@ const moveTone = (direction: number) => direction > 0 ? 'text-[var(--tape-up)]' 
       <p class="text-sm text-[var(--paper-2)]">{{ briefTitle(brief.kind, brief.market) }} · {{ formatLocalDate(brief.localDate) }}</p>
       <template v-if="content">
         <h1 class="text-xl sm:text-2xl font-semibold leading-snug text-[var(--paper-0)] break-words">{{ content.headline }}</h1>
-        <p v-if="dataOnly" class="brief-notice" role="status">Data only. The analysis could not be completed, so nothing here is a view on what to do.</p>
+        <p v-if="dataOnly" class="brief-notice" role="status">Data only. The analysis could not be completed.<span v-if="content.general"> The general view comes from your plan.</span></p>
         <p v-if="brief.trigger" class="text-sm leading-relaxed text-[var(--paper-1)]"><span class="text-[var(--paper-0)]">Why now:</span> {{ brief.trigger }}</p>
         <BriefText :text="content.summary" :limit="TEXT_LIMITS.summary" class="text-base text-[var(--paper-1)] whitespace-pre-line" />
         <ul v-if="figures.length > 0" class="flex flex-wrap gap-x-5 gap-y-1 text-sm" aria-label="figures">
@@ -74,6 +75,17 @@ const moveTone = (direction: number) => direction > 0 ? 'text-[var(--tape-up)]' 
         <ul class="surface-1 divide-y divide-[var(--ink-line)]">
           <BriefCall v-for="c in groups.decisions" :key="c.symbol" :call="c" :content="content" :sources="brief.sources" :timezone="brief.timezone" />
         </ul>
+      </section>
+      <section v-else-if="content.general" class="space-y-3">
+        <h2 class="brief-heading">general view</h2>
+        <div class="surface-1 px-4 py-3 text-sm leading-relaxed">
+          <p class="break-words text-[var(--paper-1)]">{{ content.general.text }}</p>
+          <p class="mt-1 text-[var(--paper-2)]">{{ GENERAL_NOTE }}</p>
+          <details v-if="content.general.sourceIds.length">
+            <summary class="brief-fold">sources</summary>
+            <BriefSources :ids="content.general.sourceIds" :sources="brief.sources" :timezone="brief.timezone" />
+          </details>
+        </div>
       </section>
       <p v-else-if="!dataOnly && groups.ideas.length === 0" class="text-sm text-[var(--paper-2)]">No call needs a decision.</p>
 

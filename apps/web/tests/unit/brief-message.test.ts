@@ -10,6 +10,26 @@ const brief: BriefToSend = {
 const APP = 'https://t.example.com'
 
 describe('briefMessage', () => {
+  it('emails a general view with its sources and no-idea line without changing push', () => {
+    const general = { symbol: 'US.AAA', text: 'Revisit AAA at <20 times earnings.', sourceIds: ['s1'] }
+    const content = briefContent({ calls: [], developments: [], general, ideas: briefIdeas({ shown: [] }) })
+    const m = briefMessage({ ...brief, content }, APP)
+    expect(pushPayload(m)).toEqual(pushPayload(briefMessage(brief, APP)))
+    for (const body of [m.bodyText, m.bodyHtml]) {
+      expect(body).toMatch(/general view/i)
+      expect(body).toContain('Not checked by the agents, so no order is queued.')
+      expect(body).toContain('No new idea passed today.')
+      expect(body).toContain('story s1')
+      expect(body).not.toContain('No call needs a decision.')
+    }
+    expect(m.bodyHtml).toContain('&lt;20')
+    expect(m.bodyHtml).toContain('<details>')
+    expect(m.bodyText).toContain(general.text)
+    const plain = briefMessage({ ...brief, content: { ...content, gaps: [DATA_ONLY_GAP] } }, APP)
+    expect(plain.bodyText).toContain(general.text)
+    expect(pushPayload(plain).body).toBe('Data only. Two holdings are exposed.')
+  })
+
   it('pushes the headline and opens the brief', () => {
     const m = briefMessage(brief, APP)
     expect(m).toMatchObject({ kind: 'brief', dedupeKey: 'brief:b1', url: '/briefs/b1', subject: 'Morning brief: Chip export rules tighten' })

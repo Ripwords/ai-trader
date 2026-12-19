@@ -1,4 +1,4 @@
-import type { BriefContent } from '../../../types/briefs'
+import type { BriefContent, BriefOption } from '../../../types/briefs'
 import { toYahooSymbol } from '../yahoo'
 import type { Dossier } from './gather'
 import { mentionsSymbol } from './subjects'
@@ -41,6 +41,16 @@ export function plainIntroduction(d: Dossier, developments: BriefContent['develo
     headline: developments[0]?.title ?? (move === null ? 'The investment move is unknown' : `Investments ${signed(move)} since the previous close`),
     summary: shorten(summary, 320),
   }
+}
+
+export function planStep({ plan, monthlyContribution }: Pick<Dossier, 'plan' | 'monthlyContribution'>): BriefOption | undefined {
+  const bucket = plan?.allocation_rows.filter(r => r.target_pct > 0).sort((a, b) => a.drift_pct - b.drift_pct)[0]
+  if (!plan || !bucket) return
+  const money = monthlyContribution ? `this month’s ${plan.base_currency} ${monthlyContribution.toLocaleString('en-US')}` : 'your next contribution'
+  const text = bucket.drift_pct < 0
+    ? `When allocating ${money}, prioritise ${bucket.label}. It is ${-bucket.drift_pct} percentage point${bucket.drift_pct === -1 ? '' : 's'} below its ${bucket.target_pct}% target.`
+    : `Allocate ${money} in line with your targets. Check ${bucket.label} against its ${bucket.target_pct}% target before adding more.`
+  return { symbol: null, text, sourceIds: ['data-plan'] }
 }
 
 const INTRO = /^(?:(?:please|now|then|let['’]s|you (?:can|should|must|could)|(?:i|we)(?:['’]d| (?:would|should|can|recommend))|consider|time to|a good time to|an? (?:opportunity|chance) to|my pick is to|worth)\s+)+/i

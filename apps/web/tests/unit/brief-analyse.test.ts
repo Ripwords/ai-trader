@@ -1,3 +1,5 @@
+import { filterDraft } from '../../server/lib/briefs/support'
+import { DEFAULT_PLANNING_SETTINGS } from '../../server/lib/planning'
 import { isDataOnly } from '../../server/lib/briefs/present'
 import type { LanguageModelV2, LanguageModelV2CallOptions, LanguageModelV2Content } from '@ai-sdk/provider'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -493,6 +495,7 @@ describe('analyse', () => {
     const model = scripted([say('n'), write(content())])
     await analyse(await dossier(), { resolve: agentWith(model).resolve, tools })
     const format = model.calls.at(-1)!.responseFormat
+    expect(JSON.stringify(format)).toContain('"options"')
     expect(JSON.stringify(format)).not.toMatch(/"figures"|minLength|maxLength|minItems|maxItems|"minimum"|"maximum"/)
   })
 
@@ -520,6 +523,16 @@ describe('analyse', () => {
     expect(model.calls).toHaveLength(3)
     expect(JSON.stringify(model.calls[2]!.prompt)).toMatch(/summary.*40 words/)
     expect(out.summary).toBe(tooLong.summary)
+  })
+
+  it('repairs a bad option once then keeps the sound one', async () => {
+    const good = { symbol: null, text: 'Reserve MYR 2,000 for bonds.', sourceIds: ['data-plan'] }
+    const bad = { ...content(), options: [{ ...good, sourceIds: ['fake-id'] }, good] }
+    const model = scripted([say('n'), write(bad), write(bad)])
+    const result = await analyse(await dossier(), { resolve: agentWith(model).resolve, tools })
+    expect(model.calls).toHaveLength(3)
+    expect(JSON.stringify(model.calls[2]!.prompt)).toMatch(/fake-id is not a source id/)
+    expect(result.options).toEqual([good])
   })
 
   it('gives the mistakes back once, and publishes the repaired brief', async () => {
@@ -628,11 +641,38 @@ describe('analyse', () => {
 })
 
 describe('produceBrief', () => {
-  it('returns content, only the cited sources, and app-supplied prices for the calls', async () => {
-    const c = content({ calls: [{ symbol: 'NVDA', action: 'hold', confidence: 55, reason: 'Fine.', sourceIds: ['data-position-US.NVDA'], invalidation: 'A guide cut.' }] })
+  async function dataOnly(sources: Partial<GatherSources>) {
+    const made = await produceBrief(CLOSE, { ...deps(sources), resolve: async () => { throw new Error('limit') }, tools, now: NOW })
+    return filterDraft({ ...made, calls: [] }, new Map())
+  }
+
+  it('uses the largest plan shortfall and monthly contribution for a data-only brief', async () => {
+    const result = await dataOnly({})
+    expect(result.content.general).toMatchObject({ symbol: null, sourceIds: ['data-plan'] })
+    expect(result.content.general?.text).toMatch(/MYR 2,000.*Bonds.*5%/)
+    expect(result.sources.map(s => s.id)).toEqual(['data-plan'])
+    expect(result.calls).toEqual([])
+    const unset = await dataOnly({ planSettings: async () => DEFAULT_PLANNING_SETTINGS })
+    expect(unset.content.general?.text).toMatch(/Bonds.*5%/)
+    expect(unset.content.general?.text).not.toMatch(/MYR|2,000/)
+  })
+
+  it('omits the general view when both analysis and plan targets are missing', async () => {
+    const missing = await dataOnly({ planSettings: async () => { throw new Error('down') } })
+    expect(missing.content.general).toBeUndefined()
+    const empty = await dataOnly({ netWorth: async () => netWorth([], { cash_total: 0 }) })
+    expect(empty.content.general).toBeUndefined()
+  })
+
+  it('retains citations for options and the plan while supplying prices only for calls', async () => {
+    const c = content({ options: [
+      { symbol: 'US.AMZN', text: 'Review Amazon at 23 times earnings.', sourceIds: ['data-valuation-US.AMZN'] },
+      { symbol: null, text: 'Keep cash near 10%.', sourceIds: ['data-plan'] },
+    ], calls: [{ symbol: 'NVDA', action: 'hold', confidence: 55, reason: 'Fine.', sourceIds: ['data-position-US.NVDA'], invalidation: 'A guide cut.' }] })
     const r = await produceBrief(CLOSE, { ...deps(), resolve: agentWith(scripted([say('n'), write(c)])).resolve, tools, now: NOW })
     expect(r.analysisError).toBeNull()
-    expect(r.sources.map(s => s.id)).toEqual(['data-position-US.NVDA'])
+    expect(r.sources.map(s => s.id)).toEqual(['data-position-US.NVDA', 'data-valuation-US.AMZN', 'data-plan'])
+    expect(filterDraft({ ...r, calls: [] }, new Map()).sources.map(s => s.id)).toEqual(['data-position-US.NVDA', 'data-valuation-US.AMZN'])
     expect(r.positions).toEqual([{ symbol: 'US.NVDA', price: 100, currency: 'USD', heldQty: 10 }])
   })
 
@@ -740,6 +780,18 @@ describe('runBrief', () => {
     const runDeps = { settings: DEFAULT_BRIEF_SETTINGS, timezone: 'Asia/Kuala_Lumpur', finish, skip, signal: new AbortController().signal }
     return { ports, finish, skip, runDeps, model, tradingDay }
   }
+
+  it('carries the plan through checking when even the portfolio option advises a rejected trade', async () => {
+    const step = { text: 'Sell NVDA if margins fall below 20%.', sourceIds: ['data-position-US.NVDA'] }
+    const answer = { ...holding('sell'), options: [{ ...step, symbol: 'US.NVDA' }, { ...step, symbol: null }] }
+    const t = setup({ answer })
+    await runBrief(row(), t.runDeps, t.ports)
+    const draft = t.finish.mock.calls[0]![0]
+    const result = filterDraft(draft, new Map([['US.NVDA', { runId: 'r', rating: 'hold', ownerVerdict: 'hold', finishedAt: NOW.toISOString() }]]))
+    expect(result.content.general?.text).toMatch(/MYR 2,000.*Bonds/)
+    expect(result.sources.map(s => s.id)).toEqual(['data-plan'])
+    expect(result.calls).toEqual([])
+  })
 
   it('skips a market holiday before spending anything on it', async () => {
     const t = setup({ open: 'no' })

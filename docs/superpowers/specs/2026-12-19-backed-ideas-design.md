@@ -8,7 +8,7 @@ The owner asked for two things after using the short brief:
 ## Rules
 
 - A recommendation is a buy, add, trim or sell. Every one in a published brief rests on a finished agents debate that agrees with it. At 50% confidence or less it is not strong enough to be a recommendation and is dropped without a debate.
-- Holds and no views need no debate. A dropped call on a holding becomes `no_view` with the reason in plain words. A dropped idea disappears. Nothing dropped may remain in the headline, summary, watch list, email, push, grading or orders.
+- Holds and no views need no debate. A dropped call on a holding becomes `no_view` with the reason in plain words. A dropped idea disappears. Dropped calls stay out of the headline, summary, watch list, email, push, grading and orders.
 - A debate counts when it is the newest complete one for the symbol, finished at most 7 days ago, and has a decision. Never look further back for a more agreeable one.
 
 | Action | Rating after the valuation check | Owner verdict |
@@ -30,6 +30,16 @@ The owner asked for two things after using the short brief:
 - One debate runs at a time, across the whole app.
 - A failed, cancelled or late debate drops its call and never fails the brief. A run already in progress for the symbol is used, whoever started it. An expired brief never cancels a run. After a restart a lost run is not started again for the same brief.
 - A run started for a brief creates no order proposal and sends no push of its own.
+
+## General view
+
+Every kind of brief asks for two or three ranked next steps in the same answer as the calls. Each entry in `options` has a listing from the evidence or a null `symbol`, `text` of at most 35 words and 260 characters, and `sourceIds`. The last covers the portfolio and has a null symbol. Use the holding’s weight, a plan target or the monthly contribution where known. Give a concrete trigger for waiting. The usual source, listing, price and link checks apply. Advice is allowed here. Return errors once and discard individual options that still fail.
+
+At publication, a surviving buy, add, trim or sell rules out a general view. Otherwise choose the first usable option. Skip a listing rejected by a completed debate and skip advice to trade it in the text of any option. A listing at 50% confidence or less is eligible. Set `unchecked: true` only if the named listing had a call that needed a check and no decision was available in time.
+
+The private draft also carries a step built from the planning summary in case the analyst fails or no option works. Use the most negative drift in percentage points and include the monthly contribution only if set. If all targets are met, keep contributions aligned with the plan. With no usable targets there is no plan step.
+
+Only the selected step and its citations reach published content as `general`. Old drafts and published briefs may lack these fields. The page and email show the step alongside the morning screen result and explain that no order is queued. Push stays unchanged. A general view never enters the calls table, grading, debates or orders.
 
 ## New ideas
 

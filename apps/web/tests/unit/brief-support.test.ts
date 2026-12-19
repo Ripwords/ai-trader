@@ -239,3 +239,63 @@ it('does not carry a rejected idea into the reason for another order or its inva
   expect(published.content.gaps).toEqual(['Prices were delayed.'])
   expect(JSON.stringify(published)).not.toMatch(/NEW|Newcomer/)
 })
+
+const holdingStep = { symbol: 'US.AAA', text: 'Revisit AAA at 20 times earnings.', sourceIds: ['s2'] }
+const portfolioStep = { symbol: null, text: 'Keep this month’s contribution for Bonds until they reach 5%.', sourceIds: ['s3'] }
+
+function withOptions(confidence = 80) {
+  const made = draft('add', confidence)
+  return { ...made, content: { ...made.content, options: [holdingStep, { ...portfolioStep }] } }
+}
+
+it('skips rejected listings and trade advice about them under another symbol or none', () => {
+  const made = withOptions()
+  const denied = { ...research, rating: 'hold' }
+  const decisions = new Map([['US.AAA', denied], [idea.symbol, denied]])
+  for (const symbol of [null, 'US.BBB']) {
+    const advice = { symbol, text: 'Use this month’s contribution to buy Newcomer below 15 times earnings.', sourceIds: ['s2'] }
+    const result = filterDraft({ ...made, content: { ...made.content, options: [holdingStep, advice, portfolioStep] } }, decisions)
+    expect(result.content.general).toEqual(portfolioStep)
+    expect(result.content).not.toHaveProperty('options')
+    expect(result.sources.map(s => s.id)).toEqual(['s1', 's3'])
+    expect(result.calls.map(c => c.action)).toEqual(['hold'])
+  }
+})
+
+it('marks a step on a call the agents could not check and keeps only its citations', () => {
+  const result = filterDraft(withOptions(), new Map())
+  expect(result.content.general).toEqual({ ...holdingStep, unchecked: true })
+  expect(result.sources.map(s => s.id)).toEqual(['s1', 's2'])
+  expect(result.content.research).toEqual({})
+  expect(result.calls.map(c => c.action)).toEqual(['hold'])
+})
+
+it('allows a step at 50% without treating it as a missed debate', () => {
+  expect(filterDraft(withOptions(50), new Map()).content.general).toEqual(holdingStep)
+})
+
+it('publishes no options or general view if even one new idea survives', () => {
+  const result = filterDraft(withOptions(), new Map([[idea.symbol, research]]))
+  expect(result.content).not.toHaveProperty('general')
+  expect(result.content).not.toHaveProperty('options')
+  expect(result.sources.map(s => s.id)).toEqual(['s1', 's3'])
+})
+
+it.each([
+  'Consider buying AAA below 20 times earnings.',
+  'Put MYR 2,000 into AAA once earnings recover.',
+  'Top up AAA after its next report.',
+  'AAA should be sold after the filing.',
+])('blocks advice about a rejected trade in a portfolio option: %s', (text) => {
+  const made = withOptions()
+  made.content.options[1]!.text = text
+  const result = filterDraft(made, new Map([['US.AAA', { ...research, rating: 'hold' }]]))
+  expect(result.content.general).toBeUndefined()
+})
+
+it('allows a separate trigger about a rejected company without trading it', () => {
+  const made = withOptions()
+  made.content.options[1]!.text = 'Add to bonds until they reach 5%. Revisit AAA after earnings.'
+  const result = filterDraft(made, new Map([['US.AAA', { ...research, rating: 'hold' }]]))
+  expect(result.content.general).toEqual(made.content.options[1])
+})

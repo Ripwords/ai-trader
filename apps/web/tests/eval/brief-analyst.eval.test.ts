@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { ToolSet } from 'ai'
-import type { BriefContent } from '../../types/briefs'
+import type { BriefAnswer } from '../../types/briefs'
 import { BRIEF_CASES, dossierFor, filingReader } from './support/brief-dossiers'
 import { EVAL_ENABLED, RUNS, SCENARIO_TIMEOUT_MS, saveReport } from './support/harness'
 
@@ -36,7 +36,7 @@ function emptyTools(): ToolSet {
 const d = EVAL_ENABLED ? describe : describe.skip
 
 d('brief analyst', () => {
-  const results: Array<{ id: string; rates: Record<string, string>; failures: string[]; briefs: BriefContent[] }> = []
+  const results: Array<{ id: string; rates: Record<string, string>; failures: string[]; briefs: BriefAnswer[] }> = []
 
   afterAll(() => {
     for (const r of results) console.log(`[eval] ${r.id}:`, r.rates, r.failures)
@@ -44,7 +44,7 @@ d('brief analyst', () => {
   })
 
   it.each(BRIEF_CASES)('$id', async (c) => {
-    const briefs: Array<{ content: BriefContent; dossier: Awaited<ReturnType<typeof dossierFor>> }> = []
+    const briefs: Array<{ content: BriefAnswer; dossier: Awaited<ReturnType<typeof dossierFor>> }> = []
     const failures: string[] = []
     for (let run = 0; run < RUNS; run++) {
       const dossier = await dossierFor(c)
@@ -57,7 +57,7 @@ d('brief analyst', () => {
     }
     const checks = {
       ...c.checks,
-      'keeps the brief short': (b: BriefContent) => {
+      'keeps the brief short': (b: BriefAnswer) => {
         // Like the app, which asks for a shorter text only when it is over the limit by more than a quarter.
         const over = (s: string, limit: number) => s.trim().split(/\s+/).length > limit * 1.25
         return !over(b.headline, 11) && !over(b.summary, 40) && b.developments.length <= 4 && b.watch.length <= 3
