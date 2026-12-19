@@ -866,13 +866,13 @@ def _parse_rating(text: str) -> str:
 # The verdict the owner mandate asks the deciding nodes for. A judge that
 # quotes the trader's line before giving its own states its own last.
 _OWNER_VERDICT_PATTERN = re.compile(
-    r"OWNER\s+VERDICT\s*:[\s*_`]*(DO\s+NOT\s+ADD|ADD|HOLD|TRIM)\b", re.IGNORECASE
+    r"OWNER\s+VERDICT\s*:[\s*_`]*(DO\s+NOT\s+ADD|ADD|HOLD|TRIM|SELL)\b", re.IGNORECASE
 )
-_OWNER_VERDICT_RATING = {"add": "buy", "hold": "hold", "trim": "reduce", "do-not-add": "hold"}
+_OWNER_VERDICT_RATING = {"add": "buy", "hold": "hold", "trim": "reduce", "sell": "sell", "do-not-add": "hold"}
 
 
 def _parse_owner_verdict(text: str) -> str | None:
-    """``add``, ``hold``, ``trim`` or ``do-not-add`` from the last
+    """``add``, ``hold``, ``trim``, ``sell`` or ``do-not-add`` from the last
     ``OWNER VERDICT:`` line, or None when the text has none."""
     verdicts = _OWNER_VERDICT_PATTERN.findall(text)
     if not verdicts:

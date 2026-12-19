@@ -22,6 +22,8 @@ export class CodexRpc {
   private waiting = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>()
   private handlers = new Map<string, Handler[]>()
   private stderr = ''
+  private failure: Error | null = null
+  private resolveExit!: (code: number | null) => void
   readonly exited: Promise<number | null>
 
   constructor(config: Record<string, unknown>, cwd: string) {
@@ -32,18 +34,31 @@ export class CodexRpc {
       env: { ...engineEnv(), CODEX_HOME: codexHome() },
       stdio: ['pipe', 'pipe', 'pipe'],
     })
+    this.exited = new Promise((resolve) => { this.resolveExit = resolve })
+    const fail = (error: Error) => this.shutdown(error)
+    this.proc.on('error', fail)
+    this.proc.stdin.on('error', fail)
+    this.proc.stdout.on('error', fail)
+    this.proc.stderr.on('error', fail)
     this.proc.stderr.on('data', (c: Buffer) => { this.stderr = (this.stderr + c.toString()).slice(-4000) })
-    this.exited = new Promise((resolve) => {
-      this.proc.on('exit', (code) => {
-        for (const w of this.waiting.values()) w.reject(new Error(`codex app-server exited (${code}): ${this.stderr.slice(-500)}`))
-        this.waiting.clear()
-        resolve(code)
-      })
-    })
-    createInterface({ input: this.proc.stdout }).on('line', line => this.onLine(line))
+    this.proc.once('exit', code => this.shutdown(new Error(`codex app-server exited (${code}): ${this.stderr.slice(-500)}`), code))
+    const closed = () => fail(new Error(`codex app-server pipe closed: ${this.stderr.slice(-500)}`))
+    this.proc.stdin.once('close', closed)
+    this.proc.stdout.once('close', closed)
+    createInterface({ input: this.proc.stdout }).on('error', fail).on('close', closed).on('line', line => this.onLine(line))
+  }
+
+  private shutdown(error: Error, exitCode?: number | null) {
+    if (this.failure) return
+    this.failure = error
+    for (const w of this.waiting.values()) w.reject(error)
+    this.waiting.clear()
+    this.resolveExit(exitCode ?? null)
+    if (exitCode === undefined && this.proc.exitCode === null && this.proc.signalCode === null) this.proc.kill('SIGTERM')
   }
 
   private onLine(line: string) {
+    if (this.failure) return
     let msg: { id?: number | string; method?: string; params?: Record<string, unknown>; result?: unknown; error?: { message?: string } }
     try { msg = JSON.parse(line) }
     catch { return }
@@ -78,11 +93,20 @@ export class CodexRpc {
   }
 
   private send(msg: unknown) {
-    if (!this.proc.stdin.writable) return
-    this.proc.stdin.write(`${JSON.stringify(msg)}\n`)
+    if (this.failure) return
+    if (!this.proc.stdin.writable) return this.shutdown(new Error('codex app-server stdin is closed'))
+    try {
+      this.proc.stdin.write(`${JSON.stringify(msg)}\n`, (err) => {
+        if (err) this.shutdown(err)
+      })
+    }
+    catch (err) {
+      this.shutdown(err instanceof Error ? err : new Error(String(err)))
+    }
   }
 
   call<T = unknown>(method: string, params: unknown): Promise<T> {
+    if (this.failure) return Promise.reject(this.failure)
     const id = ++this.nextId
     return new Promise<T>((resolve, reject) => {
       this.waiting.set(id, { resolve: v => resolve(v as T), reject })
@@ -106,8 +130,8 @@ export class CodexRpc {
   }
 
   kill() {
-    if (this.proc.exitCode === null) this.proc.kill('SIGTERM')
+    this.shutdown(new Error('codex app-server stopped'))
   }
 
-  get lastStderr() { return this.stderr }
+  get error() { return this.failure }
 }

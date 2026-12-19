@@ -168,6 +168,8 @@ def test_the_mandate_is_an_editable_prompt_with_its_verdict_contract() -> None:
 
     assert default["placeholders"] == []
     assert "OWNER VERDICT: DO NOT ADD AT THIS SIZE" in default["text"]
+    assert "OWNER VERDICT: SELL" in default["text"]
+    assert "close the whole position" in default["text"]
     assert "FINAL TRANSACTION PROPOSAL" in default["text"]
     assert "do not estimate the weight after adding" in default["text"]
     assert owner_mandate() == default["text"]
@@ -237,6 +239,8 @@ def _decision(text: str) -> dict:
         ("OWNER VERDICT: ADD", "add", "buy"),
         ("OWNER VERDICT: **HOLD**", "hold", "hold"),
         ("Owner verdict: trim", "trim", "reduce"),
+        ("OWNER VERDICT: **SELL**", "sell", "sell"),
+        ("OWNER VERDICT: SELL\nOWNER VERDICT: TRIM", "trim", "reduce"),
         ("OWNER VERDICT: DO NOT ADD AT THIS SIZE", "do-not-add", "hold"),
     ],
 )

@@ -37,8 +37,8 @@ from app.settings import get_settings
 
 # Tool output kept per call when earlier turns are written out as text.
 _HISTORY_TOOL_CHARS = 2_000
-# Long enough for a tool call that waits on OpenD or a slow web page.
-_SEGMENT_TIMEOUT_S = 3_900
+# A runner segment emits only turn events. Tool execution happens between segments.
+_DEBATE_IDLE_SECONDS = 10 * 60
 
 
 class AgentUnavailable(RuntimeError):
@@ -54,11 +54,15 @@ class RunnerTurns:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._by_call: dict[str, str] = {}
+        self._released = False
 
-    def remember(self, turn_id: str, call_ids: Sequence[str]) -> None:
+    def remember(self, turn_id: str, call_ids: Sequence[str]) -> bool:
         with self._lock:
+            if self._released:
+                return False
             for call_id in call_ids:
                 self._by_call[call_id] = turn_id
+            return True
 
     def take(self, call_ids: Sequence[str]) -> str | None:
         """The turn waiting on exactly these calls, forgotten once taken."""
@@ -72,6 +76,7 @@ class RunnerTurns:
 
     def drain(self) -> list[str]:
         with self._lock:
+            self._released = True
             turns = sorted(set(self._by_call.values()))
             self._by_call.clear()
             return turns
@@ -160,7 +165,7 @@ class RunnerChatModel(BaseChatModel):
 
     def _http(self) -> httpx.Client:
         if self._client is None:
-            self._client = httpx.Client(timeout=httpx.Timeout(_SEGMENT_TIMEOUT_S, connect=10))
+            self._client = httpx.Client(timeout=httpx.Timeout(_DEBATE_IDLE_SECONDS, connect=10))
         return self._client
 
     def _base(self) -> tuple[str, dict[str, str]]:
@@ -186,6 +191,8 @@ class RunnerChatModel(BaseChatModel):
                 for line in res.iter_lines():
                     if line.strip():
                         yield json.loads(line)
+        except httpx.ReadTimeout as e:
+            raise AgentUnavailable("No event from the debate model for 10 minutes.") from e
         except httpx.TransportError as e:
             raise AgentUnavailable(f"The agent runner is unreachable: {e}") from e
 
@@ -239,7 +246,9 @@ class RunnerChatModel(BaseChatModel):
             elif kind == "usage":
                 usage = {"input_tokens": int(ev["inputTokens"]), "output_tokens": int(ev["outputTokens"])}
             elif kind == "paused":
-                self.turns.remember(ev["turnId"], [c["id"] for c in calls])
+                # A synchronous analyst may pause after its graph was cancelled.
+                if not self.turns.remember(ev["turnId"], [c["id"] for c in calls]):
+                    self._cancel_turns([ev["turnId"]])
                 break
             elif kind == "finish":
                 outcome = ev.get("outcome") or {}
@@ -259,7 +268,9 @@ class RunnerChatModel(BaseChatModel):
 
     def release(self) -> None:
         """Ends turns still paused on a tool call, freeing their debate slots."""
-        turn_ids = self.turns.drain()
+        self._cancel_turns(self.turns.drain())
+
+    def _cancel_turns(self, turn_ids: Sequence[str]) -> None:
         if not turn_ids:
             return
         try:
