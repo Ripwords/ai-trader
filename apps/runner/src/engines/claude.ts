@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { query, type EffortLevel, type Options, type SDKMessage } from '@anthropic-ai/claude-agent-sdk'
@@ -51,19 +52,39 @@ export function claudeOptions(req: TurnRequest, ctx: Pick<EngineContext, 'mcpUrl
     env,
     abortController,
     persistSession: false,
+    spawnClaudeCodeProcess({ command, args, cwd, env, signal }) {
+      const child = spawn(command, args, { cwd, env, signal, stdio: ['pipe', 'pipe', 'ignore'] })
+      // The SDK marks stdin unready on EPIPE but can still be waiting for output.
+      const fail = (err: Error) => abortController.abort(err)
+      child.on('error', fail)
+      child.stdin.on('error', fail)
+      child.stdout.on('error', fail)
+      const closed = () => {
+        if (child.exitCode === null && child.signalCode === null && !child.stdin.writableEnded) {
+          fail(new Error('Claude Code closed its pipe.'))
+        }
+      }
+      child.stdin.once('close', closed)
+      child.stdout.once('end', closed)
+      child.stdout.once('close', closed)
+      return child
+    },
   }
 }
 
 export async function runClaude(req: TurnRequest, ctx: EngineContext): Promise<void> {
   const abortController = new AbortController()
-  ctx.signal.addEventListener('abort', () => abortController.abort(), { once: true })
+  const stop = () => abortController.abort()
+  ctx.signal.addEventListener('abort', stop, { once: true })
   const options = claudeOptions(req, ctx, await claudeEnv(), abortController)
 
   let limitInfo: { resetsAt?: number } | null = null
   let assistantError: string | null = null
   let finished = false
   try {
+    if (ctx.signal.aborted) stop()
     for await (const msg of query({ prompt: req.transcript, options })) {
+      if (abortController.signal.aborted) break
       handle(msg)
       if (finished) break
     }
@@ -74,8 +95,12 @@ export async function runClaude(req: TurnRequest, ctx: EngineContext): Promise<v
       ctx.emit({ type: 'finish', outcome: { kind: 'stopped' } })
       return
     }
-    throw err
+    throw abortController.signal.reason ?? err
   }
+  finally {
+    ctx.signal.removeEventListener('abort', stop)
+  }
+  if (!finished && !ctx.signal.aborted) abortController.signal.throwIfAborted()
   if (!finished) ctx.emit({ type: 'finish', outcome: ctx.signal.aborted ? { kind: 'stopped' } : { kind: 'failed', message: 'Claude Code ended without a result.' } })
 
   function handle(msg: SDKMessage) {

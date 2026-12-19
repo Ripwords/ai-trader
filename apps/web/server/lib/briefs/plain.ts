@@ -1,6 +1,7 @@
 import type { BriefContent } from '../../../types/briefs'
 import { toYahooSymbol } from '../yahoo'
 import type { Dossier } from './gather'
+import { mentionsSymbol } from './subjects'
 
 const signed = (n: number) => `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`
 
@@ -40,4 +41,32 @@ export function plainIntroduction(d: Dossier, developments: BriefContent['develo
     headline: developments[0]?.title ?? (move === null ? 'The investment move is unknown' : `Investments ${signed(move)} since the previous close`),
     summary: shorten(summary, 320),
   }
+}
+
+const INTRO = /^(?:(?:please|now|then|let['’]s|you (?:can|should|must|could)|(?:i|we)(?:['’]d| (?:would|should|can|recommend))|consider|time to|a good time to|an? (?:opportunity|chance) to|my pick is to|worth)\s+)+/i
+const ACTION = /^(buy|add|trim|sell|accumulate|exit|reduce|buying|adding|trimming|selling|accumulating|exiting|reducing)\s+(.+)/i
+const RATING = /^(.+?)\s+(?:(?:is|looks like|remains|becomes) (?:now |still )?(?:a |an )?(?:strong )?(?:buy|add|trim|sell)|(?:should|must) be (?:bought|added to(?=[.!?]?$)|trimmed|sold))\b(?!-)/i
+
+/** Whether the words name a company this brief is about. */
+export function namesCompany(d: Dossier): (words: string) => boolean {
+  const symbols = new Set([...d.names.keys(), ...d.positions.keys(), ...d.quotes.keys(), ...d.mentions, ...d.openCalls.map(c => c.symbol)])
+  return words => [...symbols].some(symbol => mentionsSymbol(words, symbol, d.names))
+}
+
+/** Advice to trade, as opposed to news about what others bought or sold. */
+export function tradeAdvice(text: string, named: (words: string) => boolean): boolean {
+  const target = (words: string) => /\b(?:shares?|stock|stake|position|holdings?|exposure)\b/i.test(words) || named(words)
+  const line = text.replace(/[*_#]/g, '').replace(/\s+/g, ' ').trim()
+  // Start at a clause boundary so reports of what another investor should do stay intact.
+  return line.split(/(?:[.!?](?=\s)|[,:;–—])\s*/).some(clause => {
+    const direct = clause.replace(INTRO, '')
+    const action = ACTION.exec(direct)
+    if (action) {
+      if (direct === clause && /ing$/i.test(action[1]!)) return false
+      const object = action[2]!.split(/\s+(?:with|from|for|by)\s+/i, 1)[0]!
+      return target(object.split(' ', 4).join(' '))
+    }
+    const subject = RATING.exec(clause)?.[1]
+    return !!subject && !/(?:['’]s|\b(?:says?|said|thinks?|believes?|rates?|its|their))\b/i.test(subject) && target(subject)
+  })
 }

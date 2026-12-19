@@ -4,9 +4,10 @@ import { readMigrationFiles } from 'drizzle-orm/migrator'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { Pool } from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { adviceCalls, adviceGrades, agentDecisions, agentRuns, appSettings, briefs, notifications, orderProposals, users } from '../../db/schema'
-import { queueBriefOrders, reserveDebate, sweepResponses, type OrderFacts } from '../../server/lib/briefs/orders'
+import { adviceCalls, adviceGrades, agentDecisions, agentMessages, agentRuns, appSettings, briefResearch, briefs, notifications, orderProposals, users } from '../../db/schema'
+import { queueBriefOrders, sweepResponses, type OrderFacts } from '../../server/lib/briefs/orders'
 import { createProposal, drizzleProposalStore } from '../../server/lib/order-proposals'
+import { checkBriefs } from '../../server/lib/briefs/checks'
 import { claimFilingCheck } from '../../server/lib/briefs/events'
 import { BRIEFS_PER_PAGE } from '../../server/lib/briefs/present'
 import { EXPIRY_MINUTES } from '../../server/lib/briefs/slots'
@@ -14,12 +15,17 @@ import { getBriefDetail, getScorecardView, listBriefPage, requestMorningBrief } 
 import type { BriefContent, BriefSlot } from '../../types/briefs'
 import {
   claimBrief, insertEvent, failBrief, finishBrief, getBrief, latestCompletedBrief, listBriefs, openCalls,
-  planBriefs, recordCalls, renewBriefLease, skipBrief,
+  planBriefs, recordCalls, renewBriefLease, skipBrief, stageBrief,
 } from '../../server/lib/briefs/store'
 
 const working = vi.hoisted(() => vi.fn(async (): Promise<import('../../server/lib/open-orders').OpenOrders> => ({
   orders: [], failures: [], accounts: [],
 })))
+vi.mock('../../server/lib/agents/owner-context', () => ({ buildOwnerContext: async () => null }))
+vi.mock('../../server/lib/yahoo', async original => ({
+  ...await original<typeof import('../../server/lib/yahoo')>(),
+  resolveSymbol: async (symbol: string) => ({ status: 'resolved', symbol, name: symbol }),
+}))
 vi.mock('../../server/lib/open-orders', () => ({ loadOpenOrders: working }))
 vi.mock('../../server/llm/http', () => ({ getApiClient: () => ({}) }))
 let db: ReturnType<typeof drizzle>
@@ -143,17 +149,15 @@ describe.skipIf(!url)('brief store on Postgres', () => {
     expect((await listBriefs()).map(b => b.status)).toEqual(['skipped', 'skipped', 'skipped'])
   })
 
-  it('shares the filing interval and daily debate budget across processes', async () => {
+  it('shares the filing interval across processes', async () => {
     expect((await Promise.all([claimFilingCheck(now), claimFilingCheck(now)])).filter(Boolean)).toHaveLength(1)
     expect(await claimFilingCheck(new Date(+now + 1_799_999))).toBe(false)
     expect(await claimFilingCheck(new Date(+now + 1_800_000))).toBe(true)
-    const starts = await Promise.all(['a', 'b'].map(id => reserveDebate(slot.localDate, id)))
-    expect(starts.filter(Boolean)).toHaveLength(1)
   })
 
   const trimFacts = async (calls: OrderFacts['call'][]): Promise<OrderFacts[]> => calls.map(call => ({
     call, locked: false, pending: false, working: false, trdEnv: 'SIMULATE', accId: 'paper',
-    held: 32, sellable: 32, lot: 1, price: 10, fx: 1, cash: null, planned: null, debate: null,
+    held: 32, sellable: 32, lot: 1, price: 10, fx: 1, cash: null, planned: null,
   }))
 
   async function claimAt(at: Date) {
@@ -161,10 +165,20 @@ describe.skipIf(!url)('brief store on Postgres', () => {
     return (await claimBrief(at))!
   }
 
+  function backed(runId: string, rating = 'buy') {
+    const research = { [call.symbol]: { runId, rating, ownerVerdict: rating === 'buy' ? 'add' : 'sell', finishedAt: now.toISOString() } }
+    return { ...result, content: { ...result.content, research } }
+  }
+
+  async function saleResult() {
+    const runId = await debate('complete', now, 'sell')
+    return backed(runId, 'sell')
+  }
+
   async function publishTrim(at: Date, reason: string, priceAtCall: number) {
     const brief = await claimAt(at)
     const trim = { ...call, action: 'trim' as const, reason }
-    const content = { ...result.content, calls: [{ ...trim, sourceIds: [] }] }
+    const content = { ...(await saleResult()).content, calls: [{ ...trim, sourceIds: [] }] }
     expect(await finishBrief(brief, { ...result, content }, async tx => {
       await recordCalls(tx, brief.id, [{ ...trim, priceAtCall }], at)
     }, at)).toBe(true)
@@ -222,13 +236,13 @@ describe.skipIf(!url)('brief store on Postgres', () => {
   ])('recovers after commit, queues once across retries and sweeps %s repeatedly', async (status, response) => {
     await planBriefs({ due: [slot], expired: [] }, now)
     const brief = (await claimBrief(now))!
-    await finishBrief(brief, result, async tx => {
+    await finishBrief(brief, await saleResult(), async tx => {
       await recordCalls(tx, brief.id, [{ ...call, action: 'trim' }], now)
     }, now)
     await Promise.all([queueBriefOrders(now, trimFacts), queueBriefOrders(now, trimFacts)])
     const proposals = await db.select().from(orderProposals)
     expect(proposals).toHaveLength(1)
-    expect(proposals[0]).toMatchObject({ qty: 10, source: 'brief', status: 'pending' })
+    expect(proposals[0]).toMatchObject({ decisionId: expect.any(String), qty: 10, source: 'brief', status: 'pending' })
     expect(await openCalls()).toMatchObject([{ proposalId: proposals[0]!.id, qty: 10, ownerResponse: null }])
     await db.update(orderProposals).set(status === 'expired' ? { expiresAt: new Date(0) } : { status })
     await sweepResponses()
@@ -241,33 +255,25 @@ describe.skipIf(!url)('brief store on Postgres', () => {
   it('prevents the debate tee from using its fixed notional for a brief-started decision', async () => {
     const [owner] = await db.insert(users).values({ name: 'owner' }).returning()
     const common = { userId: owner!.id, tradeDate: slot.localDate, symbol: call.symbol }
-    const [run] = await db.insert(agentRuns).values({ ...common, config: {}, status: 'running' }).returning()
+    const [run] = await db.insert(agentRuns).values({ ...common, config: {}, origin: 'brief', status: 'running' }).returning()
     const [decision] = await db.insert(agentDecisions).values({
       ...common, runId: run!.id, rating: 'buy', rationale: 'test',
     }).returning()
-    await db.insert(appSettings).values([
-      { key: 'brief:order:active', value: { runId: run!.id } },
-      { key: `brief:debate:${slot.localDate}`, value: { runId: run!.id } },
-    ])
     const fromTee = () => createProposal({
       source: 'debate', decisionId: decision!.id, symbol: call.symbol, side: 'BUY', qty: 10, price: 10,
       trdEnv: 'SIMULATE', accId: null,
     }, drizzleProposalStore())
     await expect(fromTee()).rejects.toThrow(/brief/)
     expect(await db.select().from(orderProposals)).toEqual([])
-    await pool.query("delete from app_settings where key = 'brief:order:active'")
-    expect(await fromTee()).toMatchObject({ source: 'debate' })
-    await db.delete(orderProposals)
     await db.update(agentRuns).set({ status: 'complete', finishedAt: now })
     await planBriefs({ due: [slot], expired: [] }, now)
     const brief = (await claimBrief(now))!
-    await finishBrief(brief, result, async tx => {
+    await finishBrief(brief, backed(run!.id), async tx => {
       await recordCalls(tx, brief.id, [call], now)
     }, now)
     await queueBriefOrders(now, async calls => calls.map(call => ({
       call, locked: false, pending: false, working: false, trdEnv: 'SIMULATE', accId: 'paper',
       held: 0, lot: 1, price: 10, fx: 1, cash: 50, planned: 3,
-      debate: { decisionId: decision!.id, rating: 'buy', ownerVerdict: null, finishedAt: now },
     })))
     expect(await fromTee()).toMatchObject({ source: 'brief', qty: 3 })
     expect(await db.select().from(orderProposals)).toHaveLength(1)
@@ -458,12 +464,12 @@ describe.skipIf(!url)('brief store on Postgres', () => {
   it.each(['enabled', 'queueOrders'])('expires pending advice without recording ignored when %s is off', async flag => {
     await planBriefs({ due: [slot], expired: [] }, now)
     const brief = (await claimBrief(now))!
-    await finishBrief(brief, result, async tx => {
+    await finishBrief(brief, await saleResult(), async tx => {
       await recordCalls(tx, brief.id, [{ ...call, action: 'sell' }], now)
     }, now)
     await queueBriefOrders(now, async calls => calls.map(call => ({
       call, locked: false, pending: false, working: false, trdEnv: 'SIMULATE', accId: 'paper',
-      held: 2, sellable: 2, lot: 1, price: 10, fx: 1, cash: null, planned: null, debate: null,
+      held: 2, sellable: 2, lot: 1, price: 10, fx: 1, cash: null, planned: null,
     })))
     await db.insert(appSettings).values({ key: 'briefs', value: { [flag]: false } })
     await sweepResponses()
@@ -479,12 +485,10 @@ describe.skipIf(!url)('brief store on Postgres', () => {
     expect(await db.select().from(orderProposals)).toMatchObject([{ source: 'brief' }])
   })
 
-  it('rechecks opposite-side orders under the lock and prunes old debate reservations', async () => {
-    await reserveDebate('2025-12-01', 'old')
-    await reserveDebate('2026-03-08', 'new')
+  it('rechecks opposite-side orders under the lock', async () => {
     await planBriefs({ due: [slot], expired: [] }, now)
     const brief = (await claimBrief(now))!
-    await finishBrief(brief, result, async tx => {
+    await finishBrief(brief, await saleResult(), async tx => {
       await recordCalls(tx, brief.id, [{ ...call, action: 'sell' }], now)
     }, now)
     await queueBriefOrders(now, async calls => {
@@ -493,23 +497,23 @@ describe.skipIf(!url)('brief store on Postgres', () => {
       }, drizzleProposalStore())
       return calls.map(call => ({
         call, locked: false, pending: false, working: false, trdEnv: 'SIMULATE', accId: 'paper',
-        held: 2, sellable: 2, lot: 1, price: 10, fx: 1, cash: null, planned: null, debate: null,
+        held: 2, sellable: 2, lot: 1, price: 10, fx: 1, cash: null, planned: null,
       }))
     })
     expect(await db.select().from(orderProposals)).toMatchObject([{ source: 'debate' }])
-    expect(await db.select().from(appSettings)).toMatchObject([{ key: 'brief:debate:2026-03-08' }])
+    expect(await db.select().from(appSettings)).toEqual([])
   })
 
   it('accounts for competing pending and partially filled buys between pricing and insertion', async () => {
     const [owner] = await db.insert(users).values({ name: 'owner' }).returning()
     const common = { userId: owner!.id, tradeDate: slot.localDate, symbol: call.symbol }
     const [run] = await db.insert(agentRuns).values({ ...common, config: {}, status: 'complete' }).returning()
-    const [decision] = await db.insert(agentDecisions).values({
+    await db.insert(agentDecisions).values({
       ...common, runId: run!.id, rating: 'buy', rationale: 'test',
-    }).returning()
+    })
     await planBriefs({ due: [slot], expired: [] }, now)
     const brief = (await claimBrief(now))!
-    await finishBrief(brief, result, async tx => {
+    await finishBrief(brief, backed(run!.id), async tx => {
       await recordCalls(tx, brief.id, [call], now)
     }, now)
     await queueBriefOrders(now, async calls => {
@@ -525,9 +529,180 @@ describe.skipIf(!url)('brief store on Postgres', () => {
       return calls.map(call => ({
         call, locked: false, pending: false, working: false, trdEnv: 'SIMULATE', accId: 'paper',
         held: 0, lot: 1, price: 10, fx: 1, cash: 100, planned: 10,
-        debate: { decisionId: decision!.id, rating: 'buy', ownerVerdict: null, finishedAt: now },
-      }))
+        }))
     })
     expect(await openCalls()).toMatchObject([{ qty: 3 }])
+  })
+
+  const draft = {
+    content: { ...result.content, calls: [{ ...call, sourceIds: [] }] }, sources: [],
+    calls: [{ ...call, priceAtCall: 15, currency: 'USD', benchmarkSymbol: 'SPY', benchmarkAtCall: 20, qty: null }],
+  }
+  const clock = () => now
+
+  async function stageMorning() {
+    const { id } = await requestMorningBrief('UTC', now)
+    const brief = (await claimBrief(now))!
+    expect(await stageBrief(brief, draft, now)).toBe(true)
+    expect(await stageBrief(brief, draft, now)).toBe(false)
+    return id
+  }
+
+  async function debate(status: string, finishedAt: Date | null, rating?: string) {
+    const [owner] = await db.select().from(users)
+    const userId = owner?.id ?? (await db.insert(users).values({ name: 'owner' }).returning())[0]!.id
+    const common = { userId, symbol: call.symbol, tradeDate: slot.localDate }
+    const [run] = await db.insert(agentRuns).values({ ...common, config: {}, status, finishedAt }).returning()
+    if (rating) {
+      await db.insert(agentDecisions).values({ ...common, runId: run!.id, rating, rationale: 'test' })
+      await db.insert(agentMessages).values({ runId: run!.id, seq: 1, kind: 'decision', payload: { owner_verdict: 'add' } })
+    }
+    return run!.id
+  }
+
+  it('publishes at once when no research is needed, dropping weak ideas before notifying', async () => {
+    const brief = await claimAt(now)
+    const weak = { ...draft, content: { ...draft.content, headline: 'Buy US.X', calls: [{ ...call, confidence: 50, sourceIds: [] }] } }
+    expect(await stageBrief(brief, weak, now)).toBe(true)
+    expect((await getBriefDetail(brief.id))?.status).toBe('complete')
+    expect(await db.select().from(briefResearch)).toEqual([])
+    expect(await openCalls()).toEqual([])
+    const messages = await db.select().from(notifications)
+    expect(messages).toHaveLength(1)
+    expect(JSON.stringify(messages)).not.toContain('Buy US.X')
+  })
+
+  it('stages early with no lease or public advice and publishes exactly once at delivery', async () => {
+    const early = new Date(+now - 45 * 60000)
+    await planBriefs({ due: [{ ...slot, slotKey: 'morning:ALL:2026-03-09', kind: 'morning', market: null }], expired: [] }, early)
+    expect(await claimBrief(new Date(+early - 1))).toBeNull()
+    const brief = (await claimBrief(early))!
+    const runId = await debate('complete', early, 'buy')
+    await stageBrief(brief, draft, early)
+    await checkBriefs('UTC', () => early)
+    const detail = await getBriefDetail(brief.id, early)
+    expect(detail).toMatchObject({ status: 'checking', content: null, calls: [], sources: [], checking: { total: 1, done: 1 } })
+    expect(JSON.stringify(detail)).not.toContain(call.symbol)
+    expect((await listBriefPage(1, null, early)).active).toMatchObject([{ id: brief.id, checking: { total: 1, done: 1 } }])
+    expect(await db.select().from(notifications)).toEqual([])
+    expect(await db.select().from(briefs)).toMatchObject([{ leaseUntil: null }])
+    expect(await requestMorningBrief('UTC', early)).toEqual({ id: brief.id, added: false })
+    await Promise.all([checkBriefs('UTC', clock), checkBriefs('UTC', clock)])
+    expect(await db.select().from(briefs)).toMatchObject([{ draft: null, status: 'complete', content: { research: { [call.symbol]: { runId } } } }])
+    expect(await openCalls()).toMatchObject([{ ...call, priceAtCall: 15 }])
+    expect(await db.select().from(notifications)).toHaveLength(1)
+    expect(await db.select().from(appSettings)).toHaveLength(1)
+  })
+
+  it('uses only the newest complete decision and leaves no job for a rejected call', async () => {
+    await stageMorning()
+    await debate('complete', new Date(+now - 1), 'buy')
+    await debate('complete', now, 'hold')
+    const start = vi.fn()
+    await checkBriefs('UTC', clock, start)
+    expect(start).not.toHaveBeenCalled()
+    expect(await openCalls()).toEqual([])
+    expect(await db.select().from(appSettings)).toEqual([])
+    expect(await db.select().from(briefs)).toMatchObject([{ status: 'complete', content: { calls: [] } }])
+  })
+
+  it.each([true, false])('attaches a shared run without charge, including on a raced 409 (%s)', async raced => {
+    const id = await stageMorning()
+    let runId = raced ? null : await debate('running', null)
+    const start = vi.fn(async () => {
+      runId = await debate('running', null)
+      throw { statusCode: 409, data: { run_id: runId } }
+    })
+    await checkBriefs('UTC', clock, start)
+    expect(start).toHaveBeenCalledTimes(raced ? 1 : 0)
+    expect(await db.select().from(briefResearch)).toMatchObject([{ runId, started: false }])
+    await db.update(agentRuns).set({ status: 'cancelled', finishedAt: now })
+    await checkBriefs('UTC', clock, start)
+    expect((await getBriefDetail(id))?.status).toBe('complete')
+    expect(start).toHaveBeenCalledTimes(raced ? 1 : 0)
+    expect(await openCalls()).toEqual([])
+  })
+
+  it('commits the run link and last daily place before dispatch, even across concurrent ticks', async () => {
+    const id = await stageMorning()
+    await db.insert(users).values({ name: 'owner' })
+    const [prior] = await db.insert(briefs).values({ ...slot, status: 'complete' }).returning()
+    const zone = 'Asia/Kuala_Lumpur'
+    await db.insert(briefResearch).values(Array.from({ length: 5 }, (_, i) => ({
+      briefId: prior!.id, symbol: 'US.B' + i, started: true,
+      createdAt: new Date(i === 0 ? '2026-03-08T15:59Z' : '2026-03-08T16:00Z'),
+    })))
+    const dispatch = vi.fn(async () => {
+      const [linked] = await db.select().from(briefResearch).where(eq(briefResearch.briefId, id))
+      return linked
+    })
+    vi.stubGlobal('fetch', async () => {
+      await dispatch()
+      return new Response(null, { status: 502 })
+    })
+    try {
+      await Promise.all([checkBriefs(zone, clock), checkBriefs(zone, clock)])
+      await checkBriefs(zone, clock)
+      expect(dispatch).toHaveBeenCalledOnce()
+      const [run] = await db.select().from(agentRuns)
+      expect(run).toMatchObject({ origin: 'brief', status: 'failed' })
+      expect(await dispatch.mock.results[0]!.value).toMatchObject({ runId: run!.id, started: true, createdAt: now })
+      expect((await getBriefDetail(id))?.status).toBe('complete')
+      const later = new Date(+now + 60000)
+      await requestMorningBrief(zone, later)
+      await stageBrief((await claimBrief(later))!, draft, later)
+      await checkBriefs(zone, () => later)
+      expect(dispatch).toHaveBeenCalledOnce()
+      expect(await db.select().from(notifications)).toHaveLength(2)
+      expect(await openCalls()).toEqual([])
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('does not reach past a newer run without a decision or accept a late finish after restart', async () => {
+    await stageMorning()
+    await debate('complete', new Date(+now - 1000), 'buy')
+    await debate('complete', now)
+    const deadline = new Date(+now + 2700000)
+    await checkBriefs('UTC', () => deadline, vi.fn())
+    expect(await openCalls()).toEqual([])
+    const later = new Date(+deadline + 60000)
+    await requestMorningBrief('UTC', later)
+    await stageBrief((await claimBrief(later))!, draft, later)
+    const late = new Date(+later + 2700001)
+    await debate('complete', late, 'buy')
+    await checkBriefs('UTC', () => late, vi.fn())
+    expect(await openCalls()).toEqual([])
+    expect(await db.select().from(notifications)).toHaveLength(2)
+  })
+
+  it('skips legacy jobs that lack published research', async () => {
+    const brief = await claimAt(now)
+    await finishBrief(brief, result, async tx => {
+      await recordCalls(tx, brief.id, [call], now)
+    }, now)
+    const load = vi.fn()
+    await queueBriefOrders(now, load)
+    expect(load).not.toHaveBeenCalled()
+    expect(await db.select().from(appSettings)).toEqual([])
+  })
+
+  it('never restarts a lost reservation or cancels an overdue shared run', async () => {
+    const id = await stageMorning()
+    await db.update(briefResearch).set({ started: true })
+    const start = vi.fn()
+    await checkBriefs('UTC', clock, start)
+    expect((await getBriefDetail(id))?.status).toBe('complete')
+    const later = new Date(+now + 60000)
+    await requestMorningBrief('UTC', later)
+    await stageBrief((await claimBrief(later))!, draft, later)
+    await debate('running', null)
+    await checkBriefs('UTC', () => later, start)
+    await checkBriefs('UTC', () => new Date(+later + 2700000), start)
+    expect(start).not.toHaveBeenCalled()
+    expect(await db.select().from(agentRuns)).toMatchObject([{ status: 'running' }])
+    expect(await db.select().from(notifications)).toHaveLength(2)
+    expect(await openCalls()).toEqual([])
   })
 })

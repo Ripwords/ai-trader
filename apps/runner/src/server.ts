@@ -95,9 +95,13 @@ async function route(req: IncomingMessage, res: ServerResponse) {
       const header = req.headers['x-turn-class']
       const cls: TurnClass = header === 'debate' || header === 'small' ? header : 'chat'
       const gone = new AbortController()
-      req.on('close', () => { if (!res.writableEnded && !res.headersSent) gone.abort() })
+      const disconnect = () => gone.abort()
+      res.once('close', disconnect)
+      if (res.destroyed) gone.abort()
       const turn = await registry.create(body, cls, gone.signal)
+      res.off('close', disconnect)
       if (!turn) return
+      if (gone.signal.aborted) return turn.cancel()
       turn.start(ENGINE_RUN[body.engine], t => relay.urlFor(t))
       return streamSegment(turn, req, res)
     }

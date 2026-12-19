@@ -6,7 +6,7 @@ import BriefReader from '../../app/components/briefs/BriefReader.vue'
 import BriefScorecard from '../../app/components/briefs/BriefScorecard.vue'
 import { DATA_ONLY_GAP } from '../../server/lib/briefs/present'
 import type { BriefCallView, BriefDetail, BriefListItem, ScorecardView } from '../../server/lib/briefs/read'
-import { briefCall, briefContent, briefFigures, briefSource } from './support/brief-fixtures'
+import { briefCall, briefContent, briefFigures, briefIdeas, briefSource, callResearch } from './support/brief-fixtures'
 
 const ID = '3f2a9c10-aaaa-4bbb-8ccc-1234567890ab'
 const stubs = {
@@ -16,8 +16,8 @@ const stubs = {
 const call = (symbol: string, action: BriefCallView['action'], over: Partial<BriefCallView> = {}): BriefCallView =>
   ({ ...briefCall(symbol, action), priceAtCall: 100, currency: 'USD', standingSince: null, ownerResponse: null, grades: [], proposal: null, ...over })
 
-function read(over: Partial<BriefDetail> = {}) {
-  const brief: BriefDetail & { timezone: string } = {
+function read(over: Partial<BriefDetail> & { checking?: { total: number, done: number } } = {}) {
+  const brief: BriefDetail & { timezone: string, checking?: { total: number, done: number } } = {
     id: ID, kind: 'morning', market: null, localDate: '2026-12-19', status: 'complete', trigger: null, error: null,
     dueAt: '2026-12-18T23:30:00.000Z', startedAt: '2026-12-18T23:30:00.000Z', finishedAt: '2026-12-18T23:34:00.000Z',
     content: briefContent(), sources: [briefSource('s1')], timezone: 'Asia/Kuala_Lumpur',
@@ -77,6 +77,50 @@ describe('BriefReader', () => {
     const w = read({ content: briefContent({ figures: briefFigures() }) })
     for (const t of ['sell 1 of 4 shares', 'you sold 1 on 14 Dec', 'reason for US.AAA']) expect(atAGlance(w)).toContain(t)
     expect(w.get('a[href="/orders?tab=approvals"]').text()).toBe('review order to sell 10')
+  })
+
+  it('links the debate behind a decision, and says nothing when there is none', () => {
+    const w = read({ content: briefContent({ research: { 'US.AAA': callResearch({ rating: 'reduce' }) } }) })
+    expect(w.get('a[href="/research/US.AAA?run=run-1"]').text()).toBe('Agents agree: reduce, 20 Dec')
+    expect(atAGlance(w)).toContain('Agents agree')
+    expect(w.text().match(/Agents agree/g)).toHaveLength(1)
+    expect(read().text()).not.toContain('Agents agree')
+  })
+
+  describe('new ideas', () => {
+    const idea = call('US.NEW', 'buy', { proposal: { status: 'pending', side: 'BUY', qty: 2, reason: null, error: null } })
+    const ideaContent = () => briefContent({ ideas: briefIdeas(), research: { 'US.NEW': callResearch() } })
+    const section = (w: ReturnType<typeof read>, title: string) => w.findAll('section').find(s => s.find('h2').text() === title)
+
+    it('gives an idea its own section after the decisions', () => {
+      const w = read({ calls: [call('US.AAA', 'trim'), idea], content: ideaContent() })
+      expect(w.findAll('h2').map(h => h.text())).toEqual(['what happened', 'to decide', 'new idea'])
+      expect(section(w, 'to decide')!.text()).not.toContain('US.NEW')
+      const shown = section(w, 'new idea')!
+      for (const t of ['Buy', 'US.NEW', 'Newcomer Inc. · not in your portfolio', 'reason for US.NEW', 'Agents agree: buy, 20 Dec']) expect(shown.text()).toContain(t)
+      expect(shown.get('a[href="/orders?tab=approvals"]').text()).toBe('review order to buy 2')
+      expect(shown.get('details').attributes('open')).toBeUndefined()
+      expect(shown.get('details').text()).toContain('limit for US.NEW')
+    })
+    it('does not claim there is nothing to decide beside an idea', () => {
+      const w = read({ calls: [idea], content: ideaContent() })
+      expect(section(w, 'new idea')).toBeDefined()
+      expect(section(w, 'to decide')).toBeUndefined()
+      expect(w.text()).not.toContain('No call needs a decision')
+      expect(w.text()).not.toContain('No new idea')
+    })
+    it('says when none passed or none could be looked for, and nothing in an old brief', () => {
+      const none = (screened: number | null) => read({ content: briefContent({ ideas: briefIdeas({ screened, shown: [] }) }) })
+      expect(atAGlance(none(15))).toContain('No new idea passed today.')
+      expect(atAGlance(none(null))).toContain('New ideas could not be looked for today.')
+      expect(read().text()).not.toMatch(/new idea/i)
+    })
+  })
+
+  it('shows only how far the agents are while a brief is checked', () => {
+    const w = read({ status: 'checking', checking: { total: 3, done: 1 }, content: null, calls: [], sources: [], finishedAt: null })
+    expect(w.get('[role="status"]').text()).toBe('The agents are checking 3 recommendations, 1 done.')
+    expect(w.find('section').exists()).toBe(false)
   })
 
   it('says so when some recent trades could not be read', () => {

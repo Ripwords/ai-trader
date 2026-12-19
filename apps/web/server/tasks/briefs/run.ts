@@ -4,10 +4,11 @@ import { getDb } from '../../../db/client'
 import { investmentSnapshots } from '../../../db/schema'
 import type { BriefSettings } from '../../../types/briefs'
 import { marketForSymbol } from '../../lib/briefs/calendar'
+import { checkBriefs } from '../../lib/briefs/checks'
 import { getBriefSettings } from '../../lib/briefs/settings'
 import { planSlots } from '../../lib/briefs/slots'
 import {
-  claimBrief, failBrief, finishBrief, LEASE_MS, planBriefs, renewBriefLease, skipBrief, type BriefRunner, type ClaimedBrief,
+  claimBrief, failBrief, LEASE_MS, planBriefs, renewBriefLease, skipBrief, stageBrief, type BriefRunner, type ClaimedBrief,
 } from '../../lib/briefs/store'
 import { withDeadline } from '../../lib/investment-history'
 import { getInvestmentPortfolio } from '../../lib/investment-portfolio'
@@ -114,7 +115,7 @@ async function runClaim(brief: ClaimedBrief, settings: BriefSettings, timezone: 
   })
   const running = Promise.resolve().then(() => runBrief(brief, {
     settings, timezone, signal,
-    finish: (result, publish) => complete(() => finishBrief(brief, result, publish)),
+    finish: draft => complete(() => stageBrief(brief, draft)),
     skip: reason => complete(() => skipBrief(brief, reason)),
   }))
   try {
@@ -131,15 +132,23 @@ async function runClaim(brief: ClaimedBrief, settings: BriefSettings, timezone: 
   }
 }
 
+const check = createScheduledJob('briefs:check', async () => {
+  const { timezone } = await getNotificationSettings()
+  await checkBriefs(timezone)
+}, { timeoutMs: 55_000 })
+
 const job = createScheduledJob('briefs:run', () => runBriefTick(async (brief, deps) => {
   const { runBrief } = await import('../../lib/briefs/run')
   await runBrief(brief, deps)
+  void check()
 }), { timeoutMs: 17 * 60_000 })
 
 export default defineTask({
   meta: { name: 'briefs:run', description: 'Plan due briefs and run the oldest available slot' },
   async run() {
-    await job()
+    // Nitro won't tick again until this task returns. The guarded writer can take 15 minutes.
+    void job()
+    await check()
     return { result: 'ok' }
   },
 })

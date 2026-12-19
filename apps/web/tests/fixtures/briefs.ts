@@ -1,3 +1,4 @@
+import { candidateFor } from '../../server/lib/briefs/ideas'
 import type { BriefContent } from '../../types/briefs'
 import type { EvidenceRecord, EvidenceStore } from '../../server/lib/briefs/evidence'
 import type { BriefHistory, BriefRequest, GatherSources } from '../../server/lib/briefs/gather'
@@ -98,6 +99,10 @@ export function quietSources(over: Partial<GatherSources> = {}): GatherSources {
     ttmCashflow: async () => null,
     debate: async () => null,
     fedReleases: async () => [],
+    ideaScreen: async () => ({ at: NOW, candidates: [] }),
+    ideaExclusions: async () => [],
+    watchlist: async () => [],
+    lookupIdea: async () => null,
     ...over,
   }
 }
@@ -123,4 +128,19 @@ export function memoryEvidenceStore(): EvidenceStore & { rows: Map<string, Evide
 
 export function content(over: Partial<BriefContent> = {}): BriefContent {
   return { headline: 'A quiet session', summary: 'Nothing material changed.', developments: [], calls: [], watch: [], gaps: [], ...over }
+}
+
+export const ideaQuote = (symbol: string) => ({
+  symbol, longName: symbol + ' Inc.', currency: 'USD', quoteType: 'EQUITY', exchange: 'NMS',
+  marketCap: 5e9, regularMarketPrice: 5, averageDailyVolume3Month: 4e6, epsTrailingTwelveMonths: 0.3,
+  firstTradeDateMilliseconds: Date.parse('2024-12-18'), forwardPE: 15,
+})
+
+export const ideaDetails = () => ({
+  sector: 'Technology', freeCashFlow: 250e6, financialCurrency: 'USD', industry: 'Software', country: 'United States',
+  returnOnAssets: 0.1, operatingMargin: 0.2, revenueGrowth: 0.12, debtToEquity: 40, current: 1, d30: 0.98, d90: 0.95,
+})
+
+export function idea(symbol: string, details: Partial<ReturnType<typeof ideaDetails>> = {}, quote: Partial<ReturnType<typeof ideaQuote>> = {}, score = 72.5) {
+  return { ...candidateFor({ ...ideaQuote(symbol), ...quote }, { ...ideaDetails(), ...details }, NOW)!, score }
 }

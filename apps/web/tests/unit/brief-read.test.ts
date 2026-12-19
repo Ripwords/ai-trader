@@ -46,3 +46,13 @@ describe('worthByCurrency', () => {
     ])
   })
 })
+
+it('shows progress without the draft or trigger symbol while checking', async () => {
+  limit.mockResolvedValueOnce([{
+    id: 'b2', status: 'checking', dueAt: at('10'), trigger: { symbol: 'US.AAA', reason: 'US.AAA fell' },
+    draft: { content: briefContent() }, content: null, sources: [], checking: { total: 2, done: 1 },
+  }])
+  const detail = await getBriefDetail('b2')
+  expect(detail).toMatchObject({ status: 'checking', content: null, calls: [], sources: [], checking: { total: 2, done: 1 } })
+  expect(JSON.stringify(detail)).not.toContain('AAA')
+})

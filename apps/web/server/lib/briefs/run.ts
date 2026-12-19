@@ -1,9 +1,9 @@
-import type { BriefContent, BriefSource, CallAction, Market } from '../../../types/briefs'
+import type { BriefContent, BriefSource, CallAction, DraftCall, Market } from '../../../types/briefs'
 import { analyse, type AnalyseDeps } from './analyse'
 import { toBriefSource, type EvidenceStore } from './evidence'
 import { figuresOf, gather, liveSources, type BriefHistory, type BriefRequest, type Dossier, type GatherDeps } from './gather'
 import { DATA_ONLY_GAP, firstSentence } from './present'
-import type { BriefTransaction, ClaimedBrief, NewCall, RunBriefDeps } from './store'
+import type { ClaimedBrief, RunBriefDeps } from './store'
 import { untilAborted, within } from '../within'
 import { clipGap, plainIntroduction, shorten } from './plain'
 import { noView } from './validate'
@@ -13,6 +13,8 @@ export type ProduceDeps = GatherDeps & AnalyseDeps
 
 export interface ProducedBrief {
   content: BriefContent
+  intro: ReturnType<typeof plainIntroduction>
+  names: Record<string, string>
   /** The evidence the brief cites. */
   sources: BriefSource[]
   /** What the app knows about each called symbol. The model never supplies these. */
@@ -60,7 +62,9 @@ export async function produceBrief(request: BriefRequest, deps: ProduceDeps): Pr
     ;({ content, cited } = plainBrief(d, whyNoAnalysis(err, request.timezone)))
   }
   return {
-    content: { ...content, figures: figuresOf(d) },
+    content: { ...content, figures: figuresOf(d), ideas: d.ideas?.summary(content.calls) },
+    intro: plainIntroduction(d, []),
+    names: Object.fromEntries(content.calls.map(c => [c.symbol, d.names.get(c.symbol) ?? ''])),
     sources: [...new Set(cited)].flatMap(id => d.book.get(id) ?? []).map(toBriefSource),
     positions: content.calls.map(({ symbol }) => {
       const quote = d.quotes.get(symbol)
@@ -81,7 +85,6 @@ export interface RunPorts extends Omit<ProduceDeps, 'now' | 'signal'> {
   quote(symbol: string): Promise<{ price: number; at: Date | null } | null>
   tradingDay(market: Market, date: string, indexTime: Date | null): 'yes' | 'no' | 'unknown'
   benchmarkFor(symbol: string): string | null
-  recordCalls(tx: BriefTransaction, briefId: string, calls: NewCall[]): Promise<unknown>
 }
 
 const INDEX: Record<Market, string> = { US: '^GSPC', HK: '^HSI', SG: '^STI', MY: '^KLSE', CN: '000300.SS', JP: '^N225' }
@@ -98,7 +101,7 @@ function triggerOf(raw: ClaimedBrief['trigger']): BriefRequest['trigger'] {
 const RUN_MS = 14 * 60_000
 const QUOTE_MS = 10_000
 
-async function callsToRecord(made: ProducedBrief, ports: RunPorts): Promise<NewCall[]> {
+async function callsToRecord(made: ProducedBrief, ports: RunPorts): Promise<DraftCall[]> {
   const judged = made.content.calls.filter(c => c.action !== 'no_view')
   const benchmarks = new Map<string, number | null>()
   await Promise.all([...new Set(judged.map(c => ports.benchmarkFor(c.symbol)))].map(async (symbol) => {
@@ -119,7 +122,7 @@ async function callsToRecord(made: ProducedBrief, ports: RunPorts): Promise<NewC
   })
 }
 
-/** Runs one claimed brief to its end: skipped on a holiday, else finished with its calls in the same transaction. */
+/** Writes the private draft unless the exchange was closed. */
 export async function runBrief(brief: ClaimedBrief, deps: RunBriefDeps, given?: RunPorts): Promise<void> {
   const { signal } = deps
   signal.throwIfAborted()
@@ -144,10 +147,8 @@ export async function runBrief(brief: ClaimedBrief, deps: RunBriefDeps, given?: 
 
   const calls = await callsToRecord(made, ports)
   signal.throwIfAborted()
-  const published = await deps.finish({ content: made.content, sources: made.sources }, async (tx) => {
-    await ports.recordCalls(tx, brief.id, calls)
-  })
-  if (!published) console.warn(`[briefs] ${brief.slotKey} lost its lease and was not published`)
+  const staged = await deps.finish({ content: made.content, sources: made.sources, calls, intro: made.intro, names: made.names })
+  if (!staged) console.warn(`[briefs] ${brief.slotKey} lost its lease before checking`)
 }
 
 interface Tally { total: number; right: number; wrong: number; flat: number; ratePct: number | null }
@@ -193,7 +194,6 @@ async function livePorts(): Promise<RunPorts> {
     },
     tradingDay: isTradingDay,
     benchmarkFor: benchmarkForSymbol,
-    recordCalls: store.recordCalls,
   }
 }
 

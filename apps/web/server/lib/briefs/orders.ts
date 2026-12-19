@@ -1,12 +1,10 @@
-import { and, desc, eq, gte, inArray, isNull, like, lt, lte, or, sql } from 'drizzle-orm'
+import { and, desc, eq, gte, inArray, isNull, lte, or, sql } from 'drizzle-orm'
 import { getDb } from '../../../db/client'
-import { adviceCalls, agentDecisions, agentMessages, agentRuns, appSettings, briefs, orderProposals } from '../../../db/schema'
+import { adviceCalls, agentDecisions, appSettings, briefs, orderProposals } from '../../../db/schema'
 import { utcToZonedLocal, zonedLocalToUtc } from '../../../types/zoned-time'
-import { getOwnerId } from '../../db/repo'
 import { getApiClient } from '../../llm/http'
 import type { FullPortfolio } from '../holdings'
 import type { BrokerSnapshot } from '../investment-portfolio'
-import { getNotificationSettings } from '../notification-settings'
 import { loadOpenOrders, paperAccountFor, type OpenOrders } from '../open-orders'
 import { createProposal, drizzleProposalStore, lockProposalSymbol, outstandingProposals, type ProposalInput } from '../order-proposals'
 import { buildPlanningSummary, normalizeAssetClass, type PlanningSummary } from '../planning'
@@ -21,13 +19,7 @@ import { boardLot, saleShares } from './positions'
 import { getBriefSettings } from './settings'
 
 const DAY = 86_400_000
-type Call = Pick<typeof adviceCalls.$inferSelect, 'id' | 'symbol' | 'action' | 'reason' | 'confidence'>
-interface Debate {
-  decisionId: string
-  rating: string
-  ownerVerdict: string | null
-  finishedAt: Date
-}
+type Call = Pick<typeof adviceCalls.$inferSelect, 'id' | 'symbol' | 'action' | 'reason' | 'confidence'> & { decisionId: string }
 
 export interface OrderFacts {
   call: Call
@@ -44,20 +36,12 @@ export interface OrderFacts {
   fx: number | null
   cash: number | null
   planned: number | null
-  debate: Debate | null
-  debated?: boolean
   problem?: string
   retry?: boolean
 }
 
 const buying = (call: Call) => call.action === 'buy' || call.action === 'add'
 const positive = (value: number | null): value is number => value != null && Number.isFinite(value) && value > 0
-
-function confirmed(debate: Debate | null, now: Date): debate is Debate {
-  return !!debate && +debate.finishedAt <= +now && +now - +debate.finishedAt <= 7 * DAY
-    && ['buy', 'strong-buy'].includes(debate.rating.toLowerCase())
-    && (debate.ownerVerdict == null || debate.ownerVerdict === 'add')
-}
 
 const currencies = { US: 'USD', HK: 'HKD', CN: 'CNY', MY: 'MYR', SG: 'SGD', JP: 'JPY' }
 
@@ -114,14 +98,11 @@ function workingOrders(open: OpenOrders): Outstanding[] {
   }))
 }
 
-export function decideOrders(facts: OrderFacts[], now: Date) {
+export function decideOrders(facts: OrderFacts[]) {
   const proposals: { call: Call, input: ProposalInput, facts: OrderFacts }[] = []
   const skipped: { call: Call, reason: string, retry: boolean }[] = []
   const spent = new Map<string, number>()
-  let debate: Call | undefined
-  const needsDebate = (f: OrderFacts) => buying(f.call) && !confirmed(f.debate, now)
-  // Price the confirmed orders first so a debate cannot use their cash.
-  const sorted = [...facts].sort((a, b) => Number(needsDebate(a)) - Number(needsDebate(b)) || b.call.confidence - a.call.confidence)
+  const sorted = [...facts].sort((a, b) => b.call.confidence - a.call.confidence)
   for (const f of sorted) {
     const { call, accId, trdEnv, lot, price, planned, cash, fx } = f
     const skip = (reason: string, retry = false) => { skipped.push({ call, reason, retry }) }
@@ -146,26 +127,16 @@ export function decideOrders(facts: OrderFacts[], now: Date) {
       qty = saleShares(f.held, lot, call.action === 'trim', f.sellable ?? 0)
     }
     if (!Number.isSafeInteger(qty) || qty < 1) { skip('less than one board lot'); continue }
-    if (needsDebate(f)) {
-      if (f.debated) skip('debate did not confirm the buy')
-      else if (debate) skip('higher confidence call selected', true)
-      else {
-        debate = call
-        skip('needs debate', true)
-      }
-      continue
-    }
     if (buy) spent.set(key, used + qty * price)
     proposals.push({ call, facts: f, input: {
-      source: 'brief', decisionId: buy ? f.debate?.decisionId : null,
+      source: 'brief', decisionId: call.decisionId,
       accId, trdEnv, symbol: call.symbol, side: buy ? 'BUY' : 'SELL', qty, price, rationale: call.reason,
     } })
   }
-  return { proposals, skipped, debate }
+  return { proposals, skipped }
 }
 
 interface OrderDeps {
-  start(call: Call): Promise<void>
   queue(call: Call, input: ProposalInput, facts: OrderFacts): Promise<void>
 }
 
@@ -175,8 +146,8 @@ function temporary(error: unknown) {
   return !status || status < 400 || status >= 500 || status === 408 || status === 429
 }
 
-export async function processOrders(facts: OrderFacts[], now: Date, deps: OrderDeps) {
-  const result = decideOrders(facts, now)
+export async function processOrders(facts: OrderFacts[], deps: OrderDeps) {
+  const result = decideOrders(facts)
   for (const { call, input, facts } of result.proposals) {
     try {
       await deps.queue(call, input, facts)
@@ -185,30 +156,7 @@ export async function processOrders(facts: OrderFacts[], now: Date, deps: OrderD
       result.skipped.push({ call, reason: 'proposal failed', retry: temporary(err) })
     }
   }
-  if (result.debate) {
-    try {
-      await deps.start(result.debate)
-    } catch (err) {
-      console.warn('[briefs:orders]', result.debate.symbol, 'debate failed', err)
-      const job = result.skipped.find(s => s.call === result.debate)
-      if (job) job.retry = temporary(err)
-    }
-  }
   return result.skipped
-}
-
-async function latestDebate(symbol: string, userId: string): Promise<Debate | null> {
-  const [row] = await getDb().select({
-    finishedAt: agentRuns.finishedAt, decisionId: agentDecisions.id, rating: agentDecisions.rating,
-    ownerVerdict: sql<string | null>`(
-      select m.payload->>'owner_verdict' from ${agentMessages} m
-      where m.run_id = ${agentRuns.id} and m.kind = 'decision' order by m.seq desc limit 1
-    )`,
-  }).from(agentRuns).leftJoin(agentDecisions, eq(agentDecisions.runId, agentRuns.id))
-    .where(and(eq(agentRuns.userId, userId), eq(agentRuns.status, 'complete'), eq(agentRuns.symbol, symbol)))
-    .orderBy(desc(agentRuns.finishedAt)).limit(1)
-  if (!row?.finishedAt || !row.decisionId || !row.rating) return null
-  return { ...row, finishedAt: row.finishedAt, decisionId: row.decisionId, rating: row.rating }
 }
 
 interface OrderLimits {
@@ -218,9 +166,9 @@ interface OrderLimits {
 
 export async function loadOrderFacts(calls: Call[], now: Date): Promise<OrderFacts[]> {
   const client = getApiClient()
-  const [settings, plan, portfolio, open, pending, userId] = await Promise.all([
+  const [settings, plan, portfolio, open, pending] = await Promise.all([
     getTradingSettings(), getPlanningSettings(), getFullPortfolioCached(), loadOpenOrders(client),
-    getDb().select().from(orderProposals).where(outstandingProposals()), getOwnerId(),
+    getDb().select().from(orderProposals).where(outstandingProposals()),
   ])
   const working = workingOrders(open)
   const summary = buildPlanningSummary(portfolio, plan)
@@ -240,7 +188,7 @@ export async function loadOrderFacts(calls: Call[], now: Date): Promise<OrderFac
     const f: OrderFacts = {
       call, accId, trdEnv, locked: locked.has(key),
       pending: pending.some(p => p.symbol === symbol), working: working.some(o => o.symbol === symbol),
-      held: 0, lot: null, price: null, fx: null, cash: null, planned: null, debate: null,
+      held: 0, lot: null, price: null, fx: null, cash: null, planned: null,
     }
     const market = marketForSymbol(symbol)
     if (!market || !accId || f.locked || f.pending || f.working) return f
@@ -258,7 +206,6 @@ export async function loadOrderFacts(calls: Call[], now: Date): Promise<OrderFac
           ? (await accountFor(accId)).cash_by_currency[currencies[market]] ?? null
           : limits.max_cash_buy * f.price
         f.reserved = reservedCash({ symbol, accId, trdEnv }, [...pending, ...working])
-        f.debate = await latestDebate(symbol, userId)
       } else {
         const account = await accountFor(accId)
         f.held = account.positions.find(p => p.code === symbol)?.qty ?? 0
@@ -347,77 +294,28 @@ async function queue(call: Call, input: ProposalInput, facts: OrderFacts) {
   })
 }
 
-export async function reserveDebate(date: string, callId: string) {
-  const key = `brief:debate:${date}`
-  const rows = await getDb().insert(appSettings).values({ key, value: { callId } }).onConflictDoNothing().returning()
-  return rows.length > 0
-}
-
-export async function launchDebate<T>(deps: {
-  start(): Promise<T>
-  release(): Promise<void>
-  record(run: T): Promise<void>
-  drain(run: T): void
-}) {
-  const started = await deps.start().catch(async err => {
-    await deps.release()
-    throw err
-  })
-  try {
-    await deps.record(started)
-  } finally {
-    deps.drain(started)
-  }
-}
-
-async function start(call: Call, date: string) {
-  const { startAgentRun, drainIntoTee } = await import('../agents/start-run')
-  if (!await reserveDebate(date, call.id)) return
-  const key = `brief:debate:${date}`
-  await launchDebate({
-    start: () => startAgentRun({ symbol: call.symbol }),
-    async release() {
-      await getDb().delete(appSettings).where(and(eq(appSettings.key, key),
-        sql`${appSettings.value}->>'callId' = ${call.id} and ${appSettings.value}->>'runId' is null`))
-    },
-    async record({ run }) {
-      // The tee proposes on decision, before run-end.
-      await getDb().update(appSettings).set({ value: { callId: call.id, runId: run.id } })
-        .where(inArray(appSettings.key, [key, jobKey(call.id)]))
-    },
-    drain({ upstream, run, userId }) {
-      void drainIntoTee(upstream, run.id, userId).catch(err => console.error('[briefs:orders] debate failed', err))
-    },
-  })
-}
-
 export async function queueBriefOrders(now = new Date(), load = loadOrderFacts) {
   const db = getDb()
-  const [settings, { timezone }] = await Promise.all([getBriefSettings(), getNotificationSettings()])
-  const date = utcToZonedLocal(now, timezone).slice(0, 10)
-  const cutoff = new Date(Date.parse(date) - 30 * DAY).toISOString().slice(0, 10)
-  await db.delete(appSettings).where(and(like(appSettings.key, 'brief:debate:%'), lt(appSettings.key, `brief:debate:${cutoff}`)))
-  const rows = await db.select({ call: adviceCalls, status: agentRuns.status }).from(adviceCalls)
+  const settings = await getBriefSettings()
+  const rows = await db.select({ call: adviceCalls, decisionId: agentDecisions.id }).from(adviceCalls)
     .innerJoin(appSettings, sql`${appSettings.key} = 'brief:order:' || ${adviceCalls.id}::text`)
-    .leftJoin(agentRuns, sql`${agentRuns.id} = (${appSettings.value}->>'runId')::uuid`)
+    .innerJoin(briefs, eq(briefs.id, adviceCalls.briefId))
+    .leftJoin(agentDecisions, and(eq(agentDecisions.symbol, adviceCalls.symbol),
+      sql`${agentDecisions.runId} = (${briefs.content}->'research'->${adviceCalls.symbol}->>'runId')::uuid`))
   const active: Call[] = []
-  const debated = new Set<string>()
   const remove: string[] = []
-  for (const { call, status } of rows) {
-    if (!settings.enabled || !settings.queueOrders || call.supersededAt || call.proposalId || +now - +call.createdAt >= DAY) {
+  for (const { call, decisionId } of rows) {
+    if (!settings.enabled || !settings.queueOrders || !decisionId || call.supersededAt || call.proposalId || +now - +call.createdAt >= DAY) {
       remove.push(jobKey(call.id))
       continue
     }
-    if (status === 'running') continue
-    if (status) debated.add(call.id)
-    active.push(call)
+    active.push({ ...call, decisionId })
   }
   if (active.length) {
-    const facts = (await load(active, now)).map(f => ({ ...f, debated: debated.has(f.call.id) }))
-    const skipped = await processOrders(facts, now, { queue, start: call => start(call, date) })
+    const skipped = await processOrders(await load(active, now), { queue })
     for (const { call, reason, retry } of skipped) {
       if (!retry) remove.push(jobKey(call.id))
-      if (reason !== 'needs debate' && reason !== 'proposal failed') console.warn('[briefs:orders]', call.symbol, reason)
+      if (reason !== 'proposal failed') console.warn('[briefs:orders]', call.symbol, reason)
     }
   }
   if (remove.length) await db.delete(appSettings).where(inArray(appSettings.key, remove))

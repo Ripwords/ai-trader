@@ -51,6 +51,7 @@ describe('prompt registry', () => {
     expect(findPrompt('agents.risk_manager')?.contract).toBe('FINAL TRANSACTION PROPOSAL')
     expect(findPrompt('agents.confidence_judge')?.contract).toBe('CONFIDENCE:')
     expect(findPrompt('agents.owner_mandate')?.contract).toBe('OWNER VERDICT')
+    expect(webDefault('chat.system')).toContain('add/hold/trim/sell/do-not-add')
   })
 
   it('keeps the runtime parts out of the editable chat body', () => {

@@ -1,10 +1,11 @@
 import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, not, notExists, or, sql } from 'drizzle-orm'
 import { getDb } from '../../../db/client'
-import { adviceCalls, appSettings, briefs, orderProposals } from '../../../db/schema'
+import { adviceCalls, appSettings, briefResearch, briefs, orderProposals } from '../../../db/schema'
 import type { BriefContent, BriefSettings, BriefSlot, BriefSource, BriefView } from '../../../types/briefs'
 import { appPublicUrl, enqueueNotification } from '../notifications'
 import { briefMessage } from './message'
-import { EXPIRY_MINUTES, type SlotPlan } from './slots'
+import { filterDraft, needsCheck, publicationWindow, type WrittenBrief } from './support'
+import { EXPIRY_MINUTES, MORNING_LEAD_MS, type SlotPlan } from './slots'
 
 export type ClaimedBrief = typeof briefs.$inferSelect
 export type BriefTransaction = Parameters<Parameters<ReturnType<typeof getDb>['transaction']>[0]>[0]
@@ -19,7 +20,7 @@ export interface RunBriefDeps {
   signal: AbortSignal
   settings: BriefSettings
   timezone: string
-  finish: (result: BriefResult, publish: Publish) => Promise<boolean>
+  finish: (draft: WrittenBrief) => Promise<boolean>
   skip: (reason: string) => Promise<boolean>
 }
 export type BriefRunner = (brief: ClaimedBrief, deps: RunBriefDeps) => Promise<void>
@@ -42,9 +43,8 @@ function expired(now: Date) {
     and(eq(briefs.kind, kind as keyof typeof expiry), lte(briefs.dueAt, new Date(+now - minutes * 60_000)))))
 }
 
-/** Waiting with time left to start, or being written under a live lease. */
 export function inProgress(now: Date) {
-  return or(and(eq(briefs.status, 'pending'), not(expired(now)!)), leased(now))
+  return or(and(eq(briefs.status, 'pending'), not(expired(now)!)), leased(now), eq(briefs.status, 'checking'))
 }
 
 export type EventSlot = BriefSlot & { kind: 'event', trigger: Record<string, unknown> }
@@ -84,8 +84,9 @@ export async function claimBrief(now = new Date()): Promise<ClaimedBrief | null>
     // Serialize candidate selection even if another planner inserts an earlier
     // slot between two ticks. The UPDATE gets a fresh snapshot after the lock.
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext('briefs:run'))`)
+    const due = or(lte(briefs.dueAt, now), and(eq(briefs.kind, 'morning'), lte(briefs.dueAt, new Date(+now + MORNING_LEAD_MS))))
     const next = tx.select({ id: briefs.id }).from(briefs)
-      .where(and(available(now), lte(briefs.dueAt, now), lt(briefs.attempts, MAX_ATTEMPTS), not(expired(now)!)))
+      .where(and(available(now), due, lt(briefs.attempts, MAX_ATTEMPTS), not(expired(now)!)))
       .orderBy(asc(briefs.dueAt), asc(briefs.slotKey)).limit(1)
     const live = tx.select({ id: briefs.id }).from(briefs).where(gt(briefs.leaseUntil, now))
     const [row] = await tx.update(briefs).set({
@@ -110,14 +111,40 @@ export async function renewBriefLease(brief: ClaimedBrief, now = new Date()): Pr
   return rows.length > 0
 }
 
-export async function finishBrief(brief: ClaimedBrief, result: BriefResult, publish: Publish, now = new Date()): Promise<boolean> {
+export async function stageBrief(brief: ClaimedBrief, draft: WrittenBrief, now = new Date()): Promise<boolean> {
+  const window = publicationWindow(brief, now)
+  const symbols = new Set(draft.content.calls.filter(needsCheck).map(c => c.symbol))
+  if (!symbols.size && now >= window.publishAt) {
+    const result = filterDraft(draft, new Map())
+    return finishBrief(brief, result, async tx => {
+      await recordCalls(tx, brief.id, result.calls, now)
+    }, now)
+  }
   return getDb().transaction(async tx => {
     const rows = await tx.update(briefs).set({
-      status: 'complete', content: result.content, sources: result.sources, finishedAt: now, leaseUntil: null,
+      status: 'checking', leaseUntil: null, draft, ...window,
     }).where(ownsLease(brief, now)).returning({ id: briefs.id })
     if (!rows.length) return false
+    if (symbols.size) await tx.insert(briefResearch).values([...symbols].map(symbol => ({ briefId: brief.id, symbol, createdAt: now })))
+    return true
+  })
+}
+
+export async function finishBrief(
+  brief: ClaimedBrief, result: BriefResult, publish: Publish, now = new Date(),
+  db: ReturnType<typeof getDb> | BriefTransaction = getDb(),
+  timezone?: string,
+): Promise<boolean> {
+  const eligible = brief.status === 'checking'
+    ? and(eq(briefs.id, brief.id), eq(briefs.status, 'checking'), lte(briefs.publishAt, now))
+    : ownsLease(brief, now)
+  return db.transaction(async tx => {
+    const rows = await tx.update(briefs).set({
+      status: 'complete', draft: null, content: result.content, sources: result.sources, finishedAt: now, leaseUntil: null,
+    }).where(eligible).returning({ id: briefs.id })
+    if (!rows.length) return false
     await publish(tx)
-    await enqueueNotification(briefMessage({ ...brief, ...result }, appPublicUrl()), tx)
+    await enqueueNotification(briefMessage({ ...brief, ...result }, appPublicUrl(), timezone), tx)
     return true
   })
 }
@@ -167,6 +194,8 @@ export function openCalls() {
 }
 
 export async function recordCalls(tx: BriefTransaction, briefId: string, calls: NewCall[], now = new Date()) {
+  // A writer and a checker can both publish the first call on a symbol, when there is no row to lock yet.
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext('briefs:publish'))`)
   // Queueing locks the same call before linking its order. Whichever runs second sees the other's work.
   const open = await tx.select().from(adviceCalls)
     .where(and(isNull(adviceCalls.supersededAt), inArray(adviceCalls.symbol, calls.map(c => c.symbol)))).for('update')

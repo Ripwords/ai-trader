@@ -1,10 +1,11 @@
 export type Rating = 'strong-buy' | 'buy' | 'hold' | 'reduce' | 'sell'
-export type OwnerVerdict = 'add' | 'hold' | 'trim' | 'do-not-add'
+export type OwnerVerdict = 'add' | 'hold' | 'trim' | 'sell' | 'do-not-add'
 
 export const OWNER_VERDICT_LABEL: Record<OwnerVerdict, string> = {
   'add': 'Add',
   'hold': 'Hold',
   'trim': 'Trim',
+  'sell': 'Sell all',
   'do-not-add': 'Do not add',
 }
 

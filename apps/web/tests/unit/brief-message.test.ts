@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { briefMessage, type BriefToSend } from '../../server/lib/briefs/message'
 import { DATA_ONLY_GAP } from '../../server/lib/briefs/present'
 import { pushPayload } from '../../server/lib/notifications-messages'
-import { briefCall, briefContent, briefFigures, briefSource } from './support/brief-fixtures'
+import { briefCall, briefContent, briefFigures, briefIdeas, briefSource, callResearch } from './support/brief-fixtures'
 
 const brief: BriefToSend = {
   id: 'b1', kind: 'morning', market: null, localDate: '2026-12-19', trigger: null, content: briefContent(), sources: [briefSource('s1')],
@@ -35,6 +35,44 @@ describe('briefMessage', () => {
     }
   })
 
+  it('links the debate behind a decision, in the owner\'s day', () => {
+    const content = briefContent({ research: { 'US.AAA': callResearch({ rating: 'reduce' }) } })
+    const m = briefMessage({ ...brief, content }, APP, 'Asia/Kuala_Lumpur')
+    expect(m.bodyText).toContain(`reason for US.AAA\nAgents agree: reduce, 20 Dec: ${APP}/research/US.AAA?run=run-1`)
+    expect(m.bodyHtml).toMatch(/<a href="https:\/\/t\.example\.com\/research\/US\.AAA\?run=run-1"[^>]*>Agents agree: reduce, 20 Dec<\/a>/)
+    const unlinked = briefMessage({ ...brief, content }, null, 'Asia/Kuala_Lumpur')
+    for (const body of [unlinked.bodyText, unlinked.bodyHtml]) {
+      expect(body).toContain('Agents agree: reduce, 20 Dec')
+      expect(body).not.toContain('/research/')
+    }
+    expect(briefMessage(brief, APP).bodyText).not.toContain('Agents agree')
+  })
+
+  it('puts a new idea after the decisions, and does not call the day quiet because of it', () => {
+    const send = (calls: ReturnType<typeof briefCall>[]) => briefMessage({
+      ...brief, content: briefContent({ calls, ideas: briefIdeas(), research: { 'US.NEW': callResearch() } }),
+    }, APP)
+    const both = send([briefCall('US.NEW', 'buy'), briefCall('US.AAA', 'trim')])
+    for (const body of [both.bodyText, both.bodyHtml]) {
+      const order = ['Trim US.AAA', 'Buy US.NEW', 'Newcomer Inc. · not in your portfolio', 'reason for US.NEW', 'Agents agree: buy', 'Read the full brief'].map(t => body.indexOf(t))
+      expect(order).not.toContain(-1)
+      expect(order).toEqual([...order].sort((x, y) => x - y))
+      expect(body.match(/Buy US\.NEW/g)).toHaveLength(1)
+    }
+    const alone = send([briefCall('US.NEW', 'buy')])
+    expect(alone.bodyText).toContain('NEW IDEA')
+    for (const body of [alone.bodyText, alone.bodyHtml]) expect(body).not.toMatch(/to decide|No call needs a decision/i)
+    expect(pushPayload(both).body).toBe('Two holdings are exposed.')
+  })
+
+  it('says when no idea passed and when none could be looked for', () => {
+    const send = (screened: number | null) => briefMessage({ ...brief, content: briefContent({ ideas: briefIdeas({ screened, shown: [] }) }) }, APP)
+    for (const [m, line] of [[send(15), 'No new idea passed today.'], [send(null), 'New ideas could not be looked for today.']] as const) {
+      for (const body of [m.bodyText, m.bodyHtml]) expect(body).toContain(line)
+    }
+    expect(briefMessage(brief, APP).bodyText).not.toMatch(/new idea/i)
+  })
+
   it('leaves the rest to the page', () => {
     const m = briefMessage(brief, APP)
     for (const body of [m.bodyText, m.bodyHtml]) {
@@ -62,7 +100,9 @@ describe('briefMessage', () => {
       ...brief,
       content: briefContent({
         headline: evil, summary: evil, gaps: [evil],
-        calls: [briefCall(evil, 'sell', { reason: evil, invalidation: evil })],
+        calls: [briefCall(evil, 'sell', { reason: evil, invalidation: evil }), briefCall('US.NEW', 'buy')],
+        ideas: briefIdeas({ shown: [{ symbol: 'US.NEW', name: evil, watched: false }] }),
+        research: { [evil]: callResearch({ rating: evil, runId: evil }) },
         developments: [{ title: evil, evidence: 'reported', sourceIds: ['s1', 's2'], meaning: evil, counterpoint: evil, symbols: [evil], isNew: true }],
       }),
       sources: [

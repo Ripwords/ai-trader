@@ -2,20 +2,27 @@
 import { computed } from 'vue'
 import BriefSources from './BriefSources.vue'
 import BriefText from './BriefText.vue'
-import { ACTION_LABELS, positionNotes, positionOf } from '../../../server/lib/briefs/present'
+import { ACTION_LABELS, agentsLine, callNotes, positionOf } from '../../../server/lib/briefs/present'
 import type { BriefCallView } from '../../../server/lib/briefs/read'
-import type { BriefFigures, BriefSource } from '../../../types/briefs'
+import type { BriefContent, BriefSource } from '../../../types/briefs'
 import { callPriceLine, gradeLine, proposalLine, reviewLabel, TEXT_LIMITS } from '~/utils/briefs-view'
 
-const props = defineProps<{ call: BriefCallView; figures?: BriefFigures; sources: BriefSource[]; timezone: string }>()
+const props = defineProps<{
+  call: BriefCallView
+  /** What the brief recorded about its calls. Left out for a hold, which needs neither figures nor a debate. */
+  content?: Pick<BriefContent, 'figures' | 'research' | 'ideas'>
+  sources: BriefSource[]
+  timezone: string
+}>()
 
 const tone = computed(() => {
   if (props.call.action === 'buy' || props.call.action === 'add') return 'text-[var(--tape-up)]'
   return 'text-[var(--tape-down)]'
 })
 const isHold = computed(() => props.call.action === 'hold')
-const notes = computed(() => isHold.value ? [] : positionNotes(props.call, props.figures))
-const salesUnread = computed(() => !isHold.value && positionOf(props.call.symbol, props.figures)?.salesRead === false)
+const notes = computed(() => callNotes(props.call, props.content?.figures, props.content?.ideas))
+const agents = computed(() => agentsLine(props.call.symbol, props.content?.research, props.timezone))
+const salesUnread = computed(() => positionOf(props.call.symbol, props.content?.figures)?.salesRead === false)
 </script>
 
 <template>
@@ -30,6 +37,7 @@ const salesUnread = computed(() => !isHold.value && positionOf(props.call.symbol
           <p v-if="notes.length > 0" class="min-w-0 text-sm text-[var(--paper-1)] break-words">{{ notes.join(' · ') }}</p>
         </div>
         <BriefText :text="call.reason" :limit="TEXT_LIMITS.reason" class="text-sm text-[var(--paper-1)]" />
+        <p v-if="agents" class="text-sm"><NuxtLink :to="agents.path" class="tap text-[var(--paper-2)] underline underline-offset-2 hover:text-[var(--paper-0)]">{{ agents.text }}</NuxtLink></p>
       </div>
       <UButton v-if="call.proposal?.status === 'pending'" to="/orders?tab=approvals" :label="reviewLabel(call.proposal)" size="md" class="tap" />
     </div>

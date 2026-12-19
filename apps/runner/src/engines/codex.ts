@@ -36,16 +36,25 @@ export async function runCodex(req: TurnRequest, ctx: EngineContext): Promise<vo
   const stop = () => rpc.kill()
   let threadId: string | null = null
   let turnId: string | null = null
-  ctx.signal.addEventListener('abort', () => {
-    if (threadId && turnId) void rpc.call('turn/interrupt', { threadId, turnId }).catch(() => {}).finally(stop)
-    else stop()
-  }, { once: true })
+  const interrupt = () => {
+    if (!threadId || !turnId) return stop()
+    const timer = setTimeout(stop, 2_000)
+    void rpc.call('turn/interrupt', { threadId, turnId }).catch(() => {}).finally(() => {
+      clearTimeout(timer)
+      stop()
+    })
+  }
+  ctx.signal.addEventListener('abort', interrupt, { once: true })
+  if (ctx.signal.aborted) stop()
 
   let usage = { inputTokens: 0, outputTokens: 0 }
   let lastError: { message: string; codexErrorInfo: unknown } | null = null
   const done = new Promise<TurnCompleted['turn']>((resolve) => {
-    rpc.on('turn/completed', p => resolve((p as unknown as TurnCompleted).turn))
-    void rpc.exited.then(() => resolve({ id: '', status: 'failed', error: lastError ?? { message: `Codex exited unexpectedly. ${rpc.lastStderr.slice(-300)}`, codexErrorInfo: null } }))
+    rpc.on('turn/completed', (p) => {
+      ctx.signal.removeEventListener('abort', interrupt)
+      resolve(p.turn as TurnCompleted['turn'])
+    })
+    void rpc.exited.then(() => resolve({ id: '', status: 'failed', error: lastError ?? { message: rpc.error?.message ?? 'Codex exited unexpectedly.', codexErrorInfo: null } }))
   })
   rpc.on('item/agentMessage/delta', p => ctx.emit({ type: 'text-delta', delta: String(p.delta ?? '') }))
   rpc.on('item/reasoning/summaryTextDelta', p => ctx.emit({ type: 'reasoning-delta', delta: String(p.delta ?? '') }))
@@ -100,6 +109,7 @@ export async function runCodex(req: TurnRequest, ctx: EngineContext): Promise<vo
     ctx.emit({ type: 'finish', outcome: classify({ message: err instanceof Error ? err.message : String(err), codexErrorInfo: null }) })
   }
   finally {
+    ctx.signal.removeEventListener('abort', interrupt)
     stop()
   }
 }

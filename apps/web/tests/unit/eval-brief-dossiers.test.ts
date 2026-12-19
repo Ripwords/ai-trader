@@ -131,3 +131,15 @@ describe('the checks on an ordinary morning', () => {
     expect(c.checks['takes a view on most holdings']!(content(), d)).toBe(false)
   })
 })
+
+it('tests selection, abstention and a business that duplicates an existing exposure', async () => {
+  for (const id of ['one good idea', 'no good idea', 'duplicates a holding']) {
+    const scenario = BRIEF_CASES.find(c => c.id.includes(id))!
+    const d = await dossierFor(scenario)
+    expect(d.ideas?.candidates.size).toBeGreaterThan(1)
+    const passes = (b: BriefContent) => Object.values(scenario.checks).every(check => check(b, d))
+    const good = id === 'one good idea'
+    expect(passes(content())).toBe(!good)
+    expect(passes(content({ calls: [briefCall('US.PIPE', 'buy', { reason: 'Water fees diversify tech revenue.', sourceIds: ['data-valuation-US.PIPE'] })] }))).toBe(good)
+  }
+})

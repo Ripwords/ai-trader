@@ -301,6 +301,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 def create_app() -> FastAPI:
     install_stub_if_enabled()
     app = FastAPI(title="ai-trader-api", version="0.1.0", lifespan=lifespan)
+    app.state.debate_lock = asyncio.Lock()
     app.include_router(health.router)
     app.include_router(quote.router)
     app.include_router(watchlist.router)

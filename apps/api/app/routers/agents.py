@@ -10,7 +10,7 @@ to ``thread_id == run_id``. Two endpoints leverage that:
   process-local task registry. Returns ``cancelled=False`` for unknown ids
   (no error: the registry is intentionally short-lived).
 
-The cancellation registry (:data:`_active_runs`) is **process-local** — fine
+Admission and cancellation are **process-local** — fine
 for v1's single-process api container, but wrong for a scaled-out deployment.
 A scaled deployment needs a broadcast cancel signal (Postgres LISTEN/NOTIFY,
 Redis pub/sub, etc); call out the assumption when scaling planning happens.
@@ -22,11 +22,13 @@ import asyncio
 import json
 import logging
 import uuid
+from contextlib import aclosing
 from datetime import date as date_t
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Awaitable, Callable
 
 from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
+from starlette.types import Send
 
 from app.schemas.agents import BacktestRequest, RunRequest, owner_context_from_config
 from app.services.agents import backtest as backtest_mod
@@ -35,6 +37,7 @@ from app.services.agents import llm_config
 from app.services.agents import pricing as pricing_mod
 from app.services.agents import prompts as prompts_mod
 from app.services.agents import toolkit as toolkit_mod
+from app.services.agents.admission import debate_slot
 from app.services.agents.cost_cap import DailyCapExceeded, assert_under_daily_cap
 from app.services.agents.heartbeat import HEARTBEAT, with_heartbeats
 from app.services.agents.llm_config import RoleModel
@@ -47,8 +50,7 @@ router = APIRouter(prefix="/agents", tags=["agents"])
 
 
 # Process-local registry of in-flight ``run_id -> asyncio.Task`` pairs. Only
-# populated by :func:`run_agents` while a stream is live; entries are cleared
-# in the streaming finally-block.
+# populated while a graph is waiting or running.
 _active_runs: dict[str, asyncio.Task[Any]] = {}
 
 # Well under undici's 300 s body timeout and nginx's 60 s read timeout.
@@ -125,6 +127,83 @@ async def prompt_defaults(
     return prompts_mod.prompt_defaults()
 
 
+class _DebateResponse(StreamingResponse):
+    async def stream_response(self, send: Send) -> None:
+        # Starlette can lose the client while sending a yielded line.
+        async with aclosing(self.body_iterator):
+            await super().stream_response(send)
+
+
+def _debate_response(
+    request: Request,
+    run_id: str,
+    symbol: str,
+    config: dict,
+    build: Callable[[UsageAccumulator], Awaitable[AsyncIterator[dict]]],
+    *,
+    user_id: str | None = None,
+    resume: bool = False,
+) -> StreamingResponse:
+    usage = UsageAccumulator()
+    lock = request.app.state.debate_lock
+    waiting_node = "Waiting for another debate to finish"
+    start = {"type": "run-start", "run_id": run_id, "symbol": symbol, "config": config}
+
+    async def events(models: llm_config.RunModels) -> AsyncIterator[dict]:
+        task = asyncio.current_task()
+        if task is not None:
+            _active_runs[run_id] = task
+        try:
+            waiting = lock.locked()
+            if waiting:
+                if not resume:
+                    yield start
+                yield {"type": "node-start", "node": waiting_node}
+            async with debate_slot(lock, models):
+                if waiting:
+                    if await request.is_disconnected():
+                        return
+                    yield {"type": "node-end", "node": waiting_node, "summary": "Starting debate"}
+                async with request.app.state.pg_pool.acquire() as conn:
+                    await assert_under_daily_cap(conn, user_id, get_settings().AGENTS_DAILY_COST_USD_CAP)
+                chunks = await build(usage)
+                async for event in translate_chunks(chunks, run_id=run_id, symbol=symbol, config=config):
+                    if event["type"] != "run-start" or not (resume or waiting):
+                        yield event
+        except DailyCapExceeded as exc:
+            if not resume and not waiting:
+                yield start
+            yield {"type": "error", "message": str(exc)}
+        except asyncio.CancelledError:
+            yield {"type": "error", "message": "cancelled"}
+        except Exception as exc:  # noqa: BLE001 - surface graph failures on the stream
+            logger.exception("agents run %s failed: %s", run_id, exc)
+            yield {"type": "error", "message": str(exc)}
+        finally:
+            if _active_runs.get(run_id) is task:
+                _active_runs.pop(run_id, None)
+
+    async def stream() -> AsyncIterator[bytes]:
+        models = llm_config.track_run_models()
+        async with aclosing(with_heartbeats(events(models), HEARTBEAT_INTERVAL_S)) as beats:
+            async for event in beats:
+                if await request.is_disconnected():
+                    return
+                yield _heartbeat_line() if event is HEARTBEAT else _line(event)
+        cost = _compute_run_cost(usage.tokens_in, usage.tokens_out, _api_role(models))
+        yield _line({
+            "type": "run-end",
+            "run_id": run_id,
+            "tokens_in": usage.tokens_in,
+            "tokens_out": usage.tokens_out,
+            "cost_usd": cost,
+            "plan_tokens_in": usage.plan_tokens_in,
+            "plan_tokens_out": usage.plan_tokens_out,
+        })
+
+    return _DebateResponse(stream(), media_type="application/x-ndjson")
+
+
 @router.post("/run")
 async def run_agents(
     body: RunRequest,
@@ -155,157 +234,46 @@ async def run_agents(
             detail="db not ready — cost cap cannot be enforced, refusing run",
         )
 
-    async def _stream() -> AsyncIterator[bytes]:
-        # Register the current task so DELETE /agents/run/{run_id} can cancel
-        # it. We register inside ``_stream`` (rather than around the call to
-        # ``StreamingResponse``) because ``current_task()`` here is the task
-        # actually iterating the stream — that's what we want to cancel.
-        task = asyncio.current_task()
-        if task is not None:
-            _active_runs[run_id] = task
-        run_models = llm_config.track_run_models()
+    if not x_user_id:
+        logger.warning("agents run %s has no x-user-id; enforcing the global daily cap", run_id)
+    config = {
+        "max_debate_rounds": body.max_debate_rounds,
+        "max_risk_discuss_rounds": body.max_risk_discuss_rounds,
+        "deep_thinking": body.deep_thinking,
+        "reasoning_effort": body.reasoning_effort,
+        "response_language": body.response_language,
+        "selected_analysts": body.selected_analysts,
+    }
 
-        # Cost-cap check happens *before* graph construction so we don't pay
-        # for compiling a doomed run. A missing ``x-user-id`` no longer skips
-        # the check — spend is enforced against the global bucket (today's
-        # spend across all users) instead, which is fail-closed. On cap
-        # exceeded we still emit ``run-start`` first so the wire stream's
-        # event taxonomy is well-formed (the client expects run-start as the
-        # opener); then ``error``; then the ``finally`` block emits run-end.
-        settings = get_settings()
-        if not x_user_id:
-            logger.warning(
-                "agents run %s has no x-user-id; enforcing the daily cap "
-                "against the global bucket",
-                run_id,
-            )
-        try:
-            async with pool.acquire() as conn:
-                await assert_under_daily_cap(
-                    conn, x_user_id, settings.AGENTS_DAILY_COST_USD_CAP
-                )
-        except DailyCapExceeded as e:
-            yield (
-                json.dumps(
-                    {
-                        "type": "run-start",
-                        "run_id": run_id,
-                        "symbol": body.symbol,
-                        "config": {
-                            "max_debate_rounds": body.max_debate_rounds,
-                            "deep_thinking": body.deep_thinking,
-                        },
-                    }
-                )
-                + "\n"
-            ).encode()
-            yield (
-                json.dumps({"type": "error", "message": str(e)}) + "\n"
-            ).encode()
-            if _active_runs.get(run_id) is task:
-                _active_runs.pop(run_id, None)
-            yield (
-                json.dumps(
-                    {
-                        "type": "run-end",
-                        "run_id": run_id,
-                        "tokens_in": 0,
-                        "tokens_out": 0,
-                        "cost_usd": 0.0,
-                    }
-                )
-                + "\n"
-            ).encode()
-            return
+    async def build(usage: UsageAccumulator) -> AsyncIterator[dict]:
+        opend = getattr(request.app.state, "opend_client", None)
+        checkpointer = getattr(request.app.state, "checkpointer", None)
+        # The Nuxt proxy resolves and forwards company_name; a direct API
+        # caller may not, so resolve it here before the graph starts (fail
+        # soft — None just means ticker-only labelling).
+        company_name = body.company_name
+        if not company_name:
+            company_name = await toolkit_mod.resolve_company_name(body.symbol)
+        graph = await graph_mod.build_graph_locked(
+            opend,
+            max_debate_rounds=body.max_debate_rounds,
+            max_risk_discuss_rounds=body.max_risk_discuss_rounds,
+            deep_thinking=body.deep_thinking,
+            reasoning_effort=body.reasoning_effort,
+            response_language=body.response_language,
+            selected_analysts=body.selected_analysts,
+            company_name=company_name,
+            owner_context=body.owner_context,
+            checkpointer=checkpointer,
+            run_id=run_id,
+        )
+        config["models"] = getattr(getattr(graph, "config", None), "llm_provider", None)
+        return graph_mod.run_graph(
+            graph, body.symbol, trade_date, body.max_debate_rounds, body.deep_thinking,
+            run_id=run_id, usage=usage,
+        )
 
-        accumulator = UsageAccumulator()
-        try:
-            opend = getattr(request.app.state, "opend_client", None)
-            checkpointer = getattr(request.app.state, "checkpointer", None)
-            # The Nuxt proxy resolves and forwards company_name; a direct API
-            # caller may not, so resolve it here before the graph starts (fail
-            # soft — None just means ticker-only labelling).
-            company_name = body.company_name
-            if not company_name:
-                company_name = await toolkit_mod.resolve_company_name(body.symbol)
-            graph = await graph_mod.build_graph_locked(
-                opend,
-                max_debate_rounds=body.max_debate_rounds,
-                max_risk_discuss_rounds=body.max_risk_discuss_rounds,
-                deep_thinking=body.deep_thinking,
-                reasoning_effort=body.reasoning_effort,
-                response_language=body.response_language,
-                selected_analysts=body.selected_analysts,
-                company_name=company_name,
-                owner_context=body.owner_context,
-                checkpointer=checkpointer,
-                run_id=run_id,
-            )
-            config = {
-                "max_debate_rounds": body.max_debate_rounds,
-                "max_risk_discuss_rounds": body.max_risk_discuss_rounds,
-                "deep_thinking": body.deep_thinking,
-                "reasoning_effort": body.reasoning_effort,
-                "response_language": body.response_language,
-                "selected_analysts": body.selected_analysts,
-                # ``graph`` may be an opaque test double; only real
-                # TradingAgentsGraph instances expose ``.config``.
-                "models": getattr(getattr(graph, "config", None), "llm_provider", None),
-            }
-            events = translate_chunks(
-                graph_mod.run_graph(
-                    graph,
-                    body.symbol,
-                    trade_date,
-                    body.max_debate_rounds,
-                    body.deep_thinking,
-                    run_id=run_id,
-                    usage=accumulator,
-                ),
-                run_id=run_id,
-                symbol=body.symbol,
-                config=config,
-            )
-            async for event in with_heartbeats(events, HEARTBEAT_INTERVAL_S):
-                # request.is_disconnected exists on FastAPI's Request and is
-                # cheap to call between events; saves us continuing a paid run
-                # after the client gives up.
-                if await request.is_disconnected():
-                    return
-                yield _heartbeat_line() if event is HEARTBEAT else _line(event)
-        except DailyCapExceeded as e:
-            yield (json.dumps({"type": "error", "message": str(e)}) + "\n").encode()
-        except asyncio.CancelledError:
-            yield (
-                json.dumps({"type": "error", "message": "cancelled"}) + "\n"
-            ).encode()
-            raise
-        except Exception as e:  # noqa: BLE001  # surface any error to the client as an event
-            logger.exception("agents run failed: %s", e)
-            yield (json.dumps({"type": "error", "message": str(e)}) + "\n").encode()
-        finally:
-            if _active_runs.get(run_id) is task:
-                _active_runs.pop(run_id, None)
-            llm_config.release_run_models(run_models)
-            tokens_in = accumulator.tokens_in
-            tokens_out = accumulator.tokens_out
-            cost_usd = _compute_run_cost(tokens_in, tokens_out, _api_role(run_models))
-            yield (
-                json.dumps(
-                    {
-                        "type": "run-end",
-                        "run_id": run_id,
-                        "tokens_in": tokens_in,
-                        "tokens_out": tokens_out,
-                        "cost_usd": cost_usd,
-                        "plan_tokens_in": accumulator.plan_tokens_in,
-                        "plan_tokens_out": accumulator.plan_tokens_out,
-                    }
-                )
-                + "\n"
-            ).encode()
-
-    return StreamingResponse(_stream(), media_type="application/x-ndjson")
+    return _debate_response(request, run_id, body.symbol, config, build, user_id=x_user_id)
 
 
 @router.post("/backtest")
@@ -352,6 +320,7 @@ async def trigger_backtest(
         response_language=body.response_language,
         selected_analysts=body.selected_analysts,
         cap_check=cap_check,
+        debate_lock=request.app.state.debate_lock,
     )
     return {
         "n_runs":         agg.n_runs,
@@ -442,94 +411,20 @@ async def resume_run(
         except json.JSONDecodeError:
             cfg = {}
 
-    async def _stream() -> AsyncIterator[bytes]:
-        task = asyncio.current_task()
-        if task is not None:
-            _active_runs[run_id] = task
-        run_models = llm_config.track_run_models()
-        # A resume spends like a fresh run, so it obeys the same daily cap.
-        settings = get_settings()
-        try:
-            async with pool.acquire() as conn:
-                await assert_under_daily_cap(
-                    conn, None, settings.AGENTS_DAILY_COST_USD_CAP
-                )
-        except DailyCapExceeded as e:
-            if _active_runs.get(run_id) is task:
-                _active_runs.pop(run_id, None)
-            yield (json.dumps({"type": "error", "message": str(e)}) + "\n").encode()
-            yield (
-                json.dumps(
-                    {
-                        "type": "run-end",
-                        "run_id": run_id,
-                        "tokens_in": 0,
-                        "tokens_out": 0,
-                        "cost_usd": 0.0,
-                    }
-                )
-                + "\n"
-            ).encode()
-            return
-        accumulator = UsageAccumulator()
+    async def build(usage: UsageAccumulator) -> AsyncIterator[dict]:
+        graph = await graph_mod.build_graph_locked(
+            getattr(request.app.state, "opend_client", None),
+            max_debate_rounds=int(cfg.get("max_debate_rounds", 1)),
+            max_risk_discuss_rounds=int(cfg.get("max_risk_discuss_rounds", 1)),
+            deep_thinking=bool(cfg.get("deep_thinking", True)),
+            reasoning_effort=cfg.get("reasoning_effort", "medium"),
+            response_language=cfg.get("response_language", "en-US"),
+            selected_analysts=cfg.get("selected_analysts"),
+            company_name=cfg.get("company_name"),
+            owner_context=owner_context_from_config(cfg.get("owner_context")),
+            checkpointer=getattr(request.app.state, "checkpointer", None),
+            run_id=run_id,
+        )
+        return graph_mod.resume_graph(graph, symbol, trade_date, run_id=run_id, usage=usage)
 
-        async def payloads() -> AsyncIterator[dict]:
-            graph = await graph_mod.build_graph_locked(
-                getattr(request.app.state, "opend_client", None),
-                max_debate_rounds=int(cfg.get("max_debate_rounds", 1)),
-                max_risk_discuss_rounds=int(cfg.get("max_risk_discuss_rounds", 1)),
-                deep_thinking=bool(cfg.get("deep_thinking", True)),
-                reasoning_effort=cfg.get("reasoning_effort", "medium"),
-                response_language=cfg.get("response_language", "en-US"),
-                selected_analysts=cfg.get("selected_analysts"),
-                company_name=cfg.get("company_name"),
-                owner_context=owner_context_from_config(cfg.get("owner_context")),
-                checkpointer=getattr(request.app.state, "checkpointer", None),
-                run_id=run_id,
-            )
-            async for chunk in graph_mod.resume_graph(
-                graph, symbol, trade_date, run_id=run_id, usage=accumulator
-            ):
-                yield chunk
-
-        try:
-            events = translate_chunks(payloads(), run_id=run_id, symbol=symbol, config=cfg)
-            async for ev in with_heartbeats(events, HEARTBEAT_INTERVAL_S):
-                if await request.is_disconnected():
-                    return
-                if ev is HEARTBEAT:
-                    yield _heartbeat_line()
-                # The client already holds this run's run-start.
-                elif ev.get("type") != "run-start":
-                    yield _line(ev)
-        except asyncio.CancelledError:
-            yield (
-                json.dumps({"type": "error", "message": "cancelled"}) + "\n"
-            ).encode()
-            raise
-        except Exception as e:  # noqa: BLE001
-            logger.exception("agents resume failed: %s", e)
-            yield (json.dumps({"type": "error", "message": str(e)}) + "\n").encode()
-        finally:
-            if _active_runs.get(run_id) is task:
-                _active_runs.pop(run_id, None)
-            llm_config.release_run_models(run_models)
-            tokens_in = accumulator.tokens_in
-            tokens_out = accumulator.tokens_out
-            cost_usd = _compute_run_cost(tokens_in, tokens_out, _api_role(run_models))
-            yield (
-                json.dumps(
-                    {
-                        "type": "run-end",
-                        "run_id": run_id,
-                        "tokens_in": tokens_in,
-                        "tokens_out": tokens_out,
-                        "cost_usd": cost_usd,
-                        "plan_tokens_in": accumulator.plan_tokens_in,
-                        "plan_tokens_out": accumulator.plan_tokens_out,
-                    }
-                )
-                + "\n"
-            ).encode()
-
-    return StreamingResponse(_stream(), media_type="application/x-ndjson")
+    return _debate_response(request, run_id, symbol, cfg, build, resume=True)

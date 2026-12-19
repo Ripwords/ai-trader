@@ -1,5 +1,5 @@
 /** How a brief reads, shared by the Briefs page and the notification. Pure. */
-import type { BriefContent, BriefFigures, BriefKind, BriefSource, CallAction, EVIDENCE_LEVELS, Market } from '../../../types/briefs'
+import type { BriefContent, BriefFigures, BriefIdeas, BriefKind, BriefSource, CallAction, EVIDENCE_LEVELS, Market } from '../../../types/briefs'
 
 export const BRIEFS_PER_PAGE = 20
 
@@ -33,9 +33,16 @@ export const EVIDENCE_LABELS: Record<typeof EVIDENCE_LEVELS[number], string> = {
   confirmed: 'Confirmed', reported: 'Reported', speculative: 'Speculative',
 }
 
-export function callGroups<T extends { action: CallAction }>(calls: T[]) {
+type Named = { symbol: string, action: CallAction }
+
+function ideaBehind(call: Named, ideas: BriefIdeas | undefined) {
+  return call.action === 'buy' ? ideas?.shown.find(i => i.symbol === call.symbol) : undefined
+}
+
+export function callGroups<T extends Named>(calls: T[], ideas?: BriefIdeas) {
   return {
-    decisions: calls.filter(c => c.action !== 'hold' && c.action !== 'no_view'),
+    decisions: calls.filter(c => c.action !== 'hold' && c.action !== 'no_view' && !ideaBehind(c, ideas)),
+    ideas: calls.filter(c => ideaBehind(c, ideas)),
     holds: calls.filter(c => c.action === 'hold'),
     noView: calls.filter(c => c.action === 'no_view'),
   }
@@ -96,6 +103,30 @@ export function positionNotes(call: { symbol: string, action: CallAction }, figu
     notes.push(`you sold ${count(lastSale.shares)} on ${day}`)
   }
   return notes
+}
+
+/** The line beside a call: the company and where it stands for a new idea, else what it does to the position. */
+export function callNotes(call: Named, figures: BriefFigures | undefined, ideas: BriefIdeas | undefined): string[] {
+  const idea = ideaBehind(call, ideas)
+  return [...(idea ? [idea.name, idea.watched ? 'on your watchlist' : 'not in your portfolio'] : []), ...positionNotes(call, figures)]
+}
+
+/** The debate behind a call, and its page. Null in briefs from before calls were debated. */
+export function agentsLine(symbol: string, research: BriefContent['research'], timeZone: string): { text: string, path: string } | null {
+  if (!research || !Object.hasOwn(research, symbol)) return null
+  const { runId, rating, finishedAt } = research[symbol]!
+  const day = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone }).format(new Date(finishedAt))
+  return {
+    text: `Agents agree: ${rating.replace('-', ' ')}, ${day}`,
+    path: `/research/${encodeURIComponent(symbol)}?run=${encodeURIComponent(runId)}`,
+  }
+}
+
+/** Why a morning brief has no new idea. A data-only brief looked for none, so it says nothing. */
+export function ideasNote(kind: BriefKind, content: Pick<BriefContent, 'gaps' | 'ideas'>): string | null {
+  const { ideas } = content
+  if (kind !== 'morning' || !ideas || ideas.shown.length > 0 || isDataOnly(content)) return null
+  return ideas.screened === null ? 'New ideas could not be looked for today.' : 'No new idea passed today.'
 }
 
 /** A full stop after initials or a company suffix does not end the sentence. */

@@ -6,6 +6,7 @@ import type { RunEngine, ToolResult, TurnClass, TurnEvent, TurnRequest } from '.
 
 /** After a tool call, wait this long for parallel calls before pausing the segment. */
 const PAUSE_DEBOUNCE_MS = 150
+const DEBATE_IDLE_MS = 10 * 60 * 1000
 /** A paused turn nobody resumes is cancelled after this. Longer than the slowest tool (a debate). */
 const IDLE_TTL_MS = 70 * 60 * 1000
 
@@ -97,7 +98,8 @@ export class Turn {
           }
           continue
         }
-        const waitFor = sawCall && this.pending.size > 0 ? PAUSE_DEBOUNCE_MS : null
+        const pausing = sawCall && this.pending.size > 0
+        const waitFor = pausing ? PAUSE_DEBOUNCE_MS : this.cls === 'debate' ? DEBATE_IDLE_MS : null
         const timedOut = await new Promise<boolean>((resolve) => {
           const timer = waitFor === null ? null : setTimeout(() => resolve(true), waitFor)
           this.wake = () => {
@@ -106,6 +108,11 @@ export class Turn {
           }
         })
         this.wake = null
+        if (timedOut && this.queue.length === 0 && !pausing) {
+          this.cancel()
+          yield { type: 'finish', outcome: { kind: 'failed', message: 'No event from the debate model for 10 minutes.' } }
+          return
+        }
         if (timedOut && this.queue.length === 0 && this.pending.size > 0) {
           yield { type: 'paused', turnId: this.id }
           this.armIdle()
@@ -156,7 +163,20 @@ export class TurnRegistry {
   async create(req: TurnRequest, cls: TurnClass, signal: AbortSignal): Promise<Turn | null> {
     if (cls === 'debate') {
       while (this.debateRunning >= this.maxDebate) {
-        await new Promise<void>(resolve => this.debateWaiters.push(resolve))
+        if (signal.aborted) return null
+        const freed = await new Promise<boolean>((resolve) => {
+          const wake = () => {
+            signal.removeEventListener('abort', leave)
+            resolve(true)
+          }
+          const leave = () => {
+            this.debateWaiters.splice(this.debateWaiters.indexOf(wake), 1)
+            resolve(false)
+          }
+          this.debateWaiters.push(wake)
+          signal.addEventListener('abort', leave, { once: true })
+        })
+        if (!freed) return null
         if (signal.aborted) {
           // Hand the freed slot on rather than losing it.
           this.debateWaiters.shift()?.()

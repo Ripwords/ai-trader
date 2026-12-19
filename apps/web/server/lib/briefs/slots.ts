@@ -2,6 +2,7 @@ import type { BriefSettings, BriefSlot, Market } from '../../../types/briefs'
 import { utcToZonedLocal, zonedLocalToUtc } from '../../../types/zoned-time'
 import { isWeekday, SESSIONS, sessionDueTimes } from './calendar'
 
+export const MORNING_LEAD_MS = 45 * 60_000
 export const EXPIRY_MINUTES = { morning: 240, market_open: 45, midday: 45, market_close: 360 }
 
 export interface SlotPlan {
@@ -32,7 +33,7 @@ export function planSlots(now: Date, ownerZone: string, settings: BriefSettings,
   const plan: SlotPlan = { due: [], expired: [] }
   if (!settings.enabled) return plan
   function add(kind: keyof typeof EXPIRY_MINUTES, market: Market | null, localDate: string, dueAt: Date) {
-    if (!settings.kinds[kind] || dueAt > now) return
+    if (!settings.kinds[kind] || +dueAt > +now + (kind === 'morning' ? MORNING_LEAD_MS : 0)) return
     const slotKey = `${kind}:${market ?? 'ALL'}:${localDate}`
     const expired = now.getTime() >= dueAt.getTime() + EXPIRY_MINUTES[kind] * 60_000
     plan[expired ? 'expired' : 'due'].push({ kind, market, localDate, dueAt, slotKey })
@@ -47,6 +48,8 @@ export function planSlots(now: Date, ownerZone: string, settings: BriefSettings,
       if (now.getTime() - prior.getTime() < EXPIRY_MINUTES.morning * 60_000) add('morning', null, yesterday, prior)
     }
     add('morning', null, today, due)
+    const next = utcToZonedLocal(new Date(+now + MORNING_LEAD_MS), ownerZone).slice(0, 10)
+    if (next !== today) add('morning', null, next, morningDue(next, settings.morningTime, ownerZone))
   }
   for (const market of new Set(settings.markets ?? held)) {
     const date = utcToZonedLocal(now, SESSIONS[market].zone).slice(0, 10)

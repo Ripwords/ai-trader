@@ -65,6 +65,7 @@ export default defineNuxtConfig({
       '* * * * *': ['alerts:evaluate', 'reminders:dispatch', 'notify:send', 'briefs:run'],
       '*/5 * * * *': ['briefs:events'],
       '0 * * * *': ['portfolio:snapshot'],
+      '25 * * * *': ['ideas:screen'],
       '30 22 * * *': ['calls:grade'],
     },
   },

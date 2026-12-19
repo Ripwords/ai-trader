@@ -17,12 +17,15 @@ at typical Sonnet+Haiku rates costs ~$3-8 and takes 5-15 minutes.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Awaitable, Callable
 
 from app.services.agents import graph as graph_mod
+from app.services.agents import llm_config
+from app.services.agents.admission import debate_slot
 from app.services.agents.realized_return import RealizedReturn, compute_realized_return
 from app.services.agents.toolkit import OpenDClient
 from app.services.agents.usage import UsageAccumulator
@@ -105,6 +108,7 @@ async def run_backtest(
     response_language: str = "en-US",
     selected_analysts: list[str] | None = None,
     cap_check: Callable[[], Awaitable[None]] | None = None,
+    debate_lock: asyncio.Lock | None = None,
 ) -> BacktestAggregate:
     """Run each (symbol, date) sequentially. Returns aggregate stats.
 
@@ -119,14 +123,10 @@ async def run_backtest(
     ``error`` rows instead of being run.
     """
     agg = BacktestAggregate()
+    lock = debate_lock or asyncio.Lock()
     cap_error: str | None = None
 
     for p in pairs:
-        if cap_check is not None and cap_error is None:
-            try:
-                await cap_check()
-            except Exception as e:  # noqa: BLE001
-                cap_error = str(e)
         result = BacktestRunResult(
             symbol=p.symbol,
             trade_date=p.trade_date,
@@ -140,28 +140,34 @@ async def run_backtest(
             tokens_out=0,
         )
         try:
-            if cap_error is not None:
-                raise RuntimeError(cap_error)
-            graph = await graph_mod.build_graph_locked(
-                opend,
-                max_debate_rounds=max_debate_rounds,
-                max_risk_discuss_rounds=max_risk_discuss_rounds,
-                deep_thinking=deep_thinking,
-                reasoning_effort=reasoning_effort,
-                response_language=response_language,
-                selected_analysts=selected_analysts,
-            )
-            usage = UsageAccumulator()
-            rating, confidence, _rationale = await _consume_decision(
-                graph_mod.run_graph(
-                    graph,
-                    p.symbol,
-                    p.trade_date,
-                    max_debate_rounds,
-                    deep_thinking,
-                    usage=usage,
+            async with debate_slot(lock, llm_config.track_run_models()):
+                if cap_check is not None and cap_error is None:
+                    try:
+                        await cap_check()
+                    except Exception as e:  # noqa: BLE001
+                        cap_error = str(e)
+                if cap_error is not None:
+                    raise RuntimeError(cap_error)
+                graph = await graph_mod.build_graph_locked(
+                    opend,
+                    max_debate_rounds=max_debate_rounds,
+                    max_risk_discuss_rounds=max_risk_discuss_rounds,
+                    deep_thinking=deep_thinking,
+                    reasoning_effort=reasoning_effort,
+                    response_language=response_language,
+                    selected_analysts=selected_analysts,
                 )
-            )
+                usage = UsageAccumulator()
+                rating, confidence, _rationale = await _consume_decision(
+                    graph_mod.run_graph(
+                        graph,
+                        p.symbol,
+                        p.trade_date,
+                        max_debate_rounds,
+                        deep_thinking,
+                        usage=usage,
+                    )
+                )
             result.rating = rating
             result.confidence = confidence
             result.tokens_in = usage.tokens_in

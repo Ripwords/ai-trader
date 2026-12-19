@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm'
-import { bigserial, boolean, date, index, integer, jsonb, numeric, pgEnum, pgTable, primaryKey, serial, text, timestamp, uniqueIndex, uuid, varchar } from 'drizzle-orm/pg-core'
+import { bigserial, boolean, date, doublePrecision, index, integer, jsonb, numeric, pgEnum, pgTable, primaryKey, serial, text, timestamp, uniqueIndex, uuid, varchar } from 'drizzle-orm/pg-core'
 import type {
-  BriefContent, BriefKind, BriefSource, BriefStatus, CallAction, CallHorizon, CallOutcome, Market, OwnerResponse,
+  BriefContent, BriefDraft, BriefKind, BriefSource, BriefStatus, CallAction, CallHorizon, CallOutcome, Market, OwnerResponse,
 } from '../types/briefs'
 import { PROVIDER_KINDS } from '../types/llm'
 import { encryptedText } from './encrypted-text'
@@ -213,6 +213,8 @@ export const agentRuns = pgTable('agent_runs', {
   tradeDate: date('trade_date').notNull(),
   config: jsonb('config').notNull(),
   status: text('status').notNull(),
+  // Who asked: 'research', 'chat' or 'brief'. A brief's run proposes no order and sends no push of its own.
+  origin: text('origin').notNull().default('research'),
   resumedFrom: uuid('resumed_from'),
   tokensIn: integer('tokens_in'),
   tokensOut: integer('tokens_out'),
@@ -510,6 +512,11 @@ export const briefs = pgTable('briefs', {
   leaseUntil: timestamp('lease_until', { withTimezone: true }),
   trigger: jsonb('trigger').$type<Record<string, unknown>>(),
   content: jsonb('content').$type<BriefContent>(),
+  draft: jsonb('draft').$type<BriefDraft>(),
+  // Not before: a morning brief is written early and held until the owner's chosen time.
+  publishAt: timestamp('publish_at', { withTimezone: true }),
+  // Debates still open by then are left out.
+  publishBy: timestamp('publish_by', { withTimezone: true }),
   sources: jsonb('sources').$type<BriefSource[]>().notNull().default([]),
   error: text('error'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -517,6 +524,34 @@ export const briefs = pgTable('briefs', {
   finishedAt: timestamp('finished_at', { withTimezone: true }),
 }, t => ({
   due: index('briefs_due_idx').on(t.dueAt).where(sql`status in ('pending', 'running')`),
+  checking: index('briefs_checking_idx').on(t.publishBy).where(sql`status = 'checking'`),
+}))
+
+/** Which debate each recommendation of a brief rests on. One row per symbol, so a retry never starts a second. */
+export const briefResearch = pgTable('brief_research', {
+  briefId: uuid('brief_id').notNull().references(() => briefs.id, { onDelete: 'cascade' }),
+  symbol: varchar('symbol', { length: 32 }).notNull(),
+  // Null until a debate exists, or when none could be started.
+  runId: uuid('run_id').references(() => agentRuns.id, { onDelete: 'set null' }),
+  // True when this brief started the run, which counts toward the daily limit.
+  started: boolean('started').notNull().default(false),
+  error: text('error'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, t => ({
+  pk: primaryKey({ columns: [t.briefId, t.symbol] }),
+  startedIdx: index('brief_research_started_idx').on(t.createdAt).where(sql`started`),
+}))
+
+/** Stocks outside the portfolio that passed the daily screen, best first by score. */
+export const ideaCandidates = pgTable('idea_candidates', {
+  screenedOn: date('screened_on').notNull(),
+  symbol: varchar('symbol', { length: 32 }).notNull(),
+  name: text('name').notNull(),
+  score: doublePrecision('score').notNull(),
+  facts: jsonb('facts').$type<Record<string, number | string | null>>().notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, t => ({
+  pk: primaryKey({ columns: [t.screenedOn, t.symbol] }),
 }))
 
 export const evidence = pgTable('evidence', {
