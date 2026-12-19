@@ -14,7 +14,11 @@ The owner's Tavily plan (1,000 searches a month) was 80% used. They asked: Tavil
 | Sector and peer news | Yahoo Finance, by peer symbol or a topic of at most three words |
 | Follow-up searches by the brief analyst | Yahoo Finance, by symbol or short topic |
 
-No background job ever calls Tavily or Brave. A Yahoo failure is reported as a gap; it does not fall back to them.
+Background news falls back to a web search, Brave first and then Tavily, so the owner's chat allowance is the last one used. (The owner asked for a fallback on 2026-12-20; the first version of this design had none.)
+
+- It runs when Yahoo, or the Malay Mail feed, fails, and when a stock has no story from the last 30 days. An empty sector, peer or market topic is an answer and does not fall back.
+- At most 30 fallback searches in a Malaysia calendar day across the app, counted in shared storage so a restart does not reset it. Past that, or when both providers fail, the gap is reported as it is today.
+- A repeated fallback within 15 minutes uses the stored answer and does not count.
 
 Yahoo's search answers a symbol, a company name or a short topic ("Federal Reserve", "US stock market today", "Hang Seng"). It returns nothing for a long query. Its RSS feed answers a symbol with up to 20 stories, each with a direct link and a summary.
 
