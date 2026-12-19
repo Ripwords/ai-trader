@@ -13,6 +13,11 @@ import {
   planBriefs, recordCalls, renewBriefLease, skipBrief,
 } from '../../server/lib/briefs/store'
 
+const working = vi.hoisted(() => vi.fn(async (): Promise<import('../../server/lib/open-orders').OpenOrders> => ({
+  orders: [], failures: [], accounts: [],
+})))
+vi.mock('../../server/lib/open-orders', () => ({ loadOpenOrders: working }))
+vi.mock('../../server/llm/http', () => ({ getApiClient: () => ({}) }))
 let db: ReturnType<typeof drizzle>
 vi.mock('../../db/client', () => ({ getDb: () => db }))
 const now = new Date('2026-03-09T13:50Z')
@@ -152,7 +157,7 @@ describe.skipIf(!url)('brief store on Postgres', () => {
     }, now)
     const facts = async (calls: OrderFacts['call'][]): Promise<OrderFacts[]> => calls.map(call => ({
       call, locked: false, pending: false, working: false, trdEnv: 'SIMULATE', accId: 'paper',
-      held: 32, lot: 1, price: 10, fx: 1, cash: null, planned: null, debate: null,
+      held: 32, sellable: 32, lot: 1, price: 10, fx: 1, cash: null, planned: null, debate: null,
     }))
     await Promise.all([queueBriefOrders(now, facts), queueBriefOrders(now, facts)])
     const proposals = await db.select().from(orderProposals)
@@ -174,13 +179,19 @@ describe.skipIf(!url)('brief store on Postgres', () => {
     const [decision] = await db.insert(agentDecisions).values({
       ...common, runId: run!.id, rating: 'buy', rationale: 'test',
     }).returning()
-    await db.insert(appSettings).values({ key: `brief:debate:${slot.localDate}`, value: { runId: run!.id } })
+    await db.insert(appSettings).values([
+      { key: 'brief:order:active', value: { runId: run!.id } },
+      { key: `brief:debate:${slot.localDate}`, value: { runId: run!.id } },
+    ])
     const fromTee = () => createProposal({
       source: 'debate', decisionId: decision!.id, symbol: call.symbol, side: 'BUY', qty: 10, price: 10,
       trdEnv: 'SIMULATE', accId: null,
     }, drizzleProposalStore())
     await expect(fromTee()).rejects.toThrow(/brief/)
     expect(await db.select().from(orderProposals)).toEqual([])
+    await pool.query("delete from app_settings where key = 'brief:order:active'")
+    expect(await fromTee()).toMatchObject({ source: 'debate' })
+    await db.delete(orderProposals)
     await db.update(agentRuns).set({ status: 'complete', finishedAt: now })
     await planBriefs({ due: [slot], expired: [] }, now)
     const brief = (await claimBrief(now))!
@@ -194,5 +205,81 @@ describe.skipIf(!url)('brief store on Postgres', () => {
     })))
     expect(await fromTee()).toMatchObject({ source: 'brief', qty: 3 })
     expect(await db.select().from(orderProposals)).toHaveLength(1)
+  })
+
+  it.each(['enabled', 'queueOrders'])('expires pending advice without recording ignored when %s is off', async flag => {
+    await planBriefs({ due: [slot], expired: [] }, now)
+    const brief = (await claimBrief(now))!
+    await finishBrief(brief, result, async tx => {
+      await recordCalls(tx, brief.id, [{ ...call, action: 'sell' }], now)
+    }, now)
+    await queueBriefOrders(now, async calls => calls.map(call => ({
+      call, locked: false, pending: false, working: false, trdEnv: 'SIMULATE', accId: 'paper',
+      held: 2, sellable: 2, lot: 1, price: 10, fx: 1, cash: null, planned: null, debate: null,
+    })))
+    await db.insert(appSettings).values({ key: 'briefs', value: { [flag]: false } })
+    await sweepResponses()
+    await sweepResponses()
+    expect(await db.select().from(orderProposals)).toMatchObject([{ status: 'expired', decisionReason: expect.stringMatching(/off/) }])
+    expect(await openCalls()).toMatchObject([{ ownerResponse: null }])
+  })
+
+  it('keeps the existing proposal when a different debate arrives on the opposite side', async () => {
+    const input = { symbol: call.symbol, qty: 10, price: 10, trdEnv: 'SIMULATE' as const, accId: 'paper' }
+    await createProposal({ ...input, source: 'brief', side: 'SELL' }, drizzleProposalStore())
+    await expect(createProposal({ ...input, source: 'debate', side: 'BUY' }, drizzleProposalStore())).rejects.toThrow(/pending/)
+    expect(await db.select().from(orderProposals)).toMatchObject([{ source: 'brief' }])
+  })
+
+  it('rechecks opposite-side orders under the lock and prunes old debate reservations', async () => {
+    await reserveDebate('2025-12-01', 'old')
+    await reserveDebate('2026-03-08', 'new')
+    await planBriefs({ due: [slot], expired: [] }, now)
+    const brief = (await claimBrief(now))!
+    await finishBrief(brief, result, async tx => {
+      await recordCalls(tx, brief.id, [{ ...call, action: 'sell' }], now)
+    }, now)
+    await queueBriefOrders(now, async calls => {
+      await createProposal({
+        source: 'debate', symbol: call.symbol, side: 'BUY', qty: 1, price: 10, trdEnv: 'SIMULATE', accId: 'paper',
+      }, drizzleProposalStore())
+      return calls.map(call => ({
+        call, locked: false, pending: false, working: false, trdEnv: 'SIMULATE', accId: 'paper',
+        held: 2, sellable: 2, lot: 1, price: 10, fx: 1, cash: null, planned: null, debate: null,
+      }))
+    })
+    expect(await db.select().from(orderProposals)).toMatchObject([{ source: 'debate' }])
+    expect(await db.select().from(appSettings)).toMatchObject([{ key: 'brief:debate:2026-03-08' }])
+  })
+
+  it('accounts for competing pending and partially filled buys between pricing and insertion', async () => {
+    const [owner] = await db.insert(users).values({ name: 'owner' }).returning()
+    const common = { userId: owner!.id, tradeDate: slot.localDate, symbol: call.symbol }
+    const [run] = await db.insert(agentRuns).values({ ...common, config: {}, status: 'complete' }).returning()
+    const [decision] = await db.insert(agentDecisions).values({
+      ...common, runId: run!.id, rating: 'buy', rationale: 'test',
+    }).returning()
+    await planBriefs({ due: [slot], expired: [] }, now)
+    const brief = (await claimBrief(now))!
+    await finishBrief(brief, result, async tx => {
+      await recordCalls(tx, brief.id, [call], now)
+    }, now)
+    await queueBriefOrders(now, async calls => {
+      await createProposal({
+        source: 'ticket', symbol: 'US.Y', side: 'BUY', qty: 3, price: 10, trdEnv: 'SIMULATE', accId: 'paper',
+      }, drizzleProposalStore())
+      working.mockResolvedValueOnce({
+        accounts: [], failures: [], orders: [{
+          order_id: '1', code: 'US.Z', acc_id: 'paper', trd_env: 'SIMULATE', side: 'BUY', qty: 5,
+          dealt_qty: 1, price: 10, status: 'SUBMITTED', created_at: now.toISOString(),
+        }],
+      })
+      return calls.map(call => ({
+        call, locked: false, pending: false, working: false, trdEnv: 'SIMULATE', accId: 'paper',
+        held: 0, lot: 1, price: 10, fx: 1, cash: 100, planned: 10,
+        debate: { decisionId: decision!.id, rating: 'buy', ownerVerdict: null, finishedAt: now },
+      }))
+    })
+    expect(await openCalls()).toMatchObject([{ qty: 3 }])
   })
 })

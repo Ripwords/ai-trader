@@ -59,7 +59,8 @@ function portfolio(over: Partial<MockPortfolio> = {}): MockPortfolio {
 interface SetupArgs {
   accounts: MockAccount[]
   portfolios: Record<string, MockPortfolio | Error>
-  snapshots?: Record<string, { prevClosePrice: number } | Error>
+  yahoo?: { lastPrice: number, prevClosePrice: number, updateTime: string | null }
+  snapshots?: Record<string, { prevClosePrice: number, lastPrice?: number, quoteTime?: string | null } | Error>
   fx?: Record<string, number | null>
 }
 
@@ -82,6 +83,7 @@ async function setup(args: SetupArgs) {
     getApiClient: () => ({ listAccounts, getPortfolio, getSnapshot }),
   }))
   vi.doMock('../../server/lib/yahoo', () => ({
+    getYahooQuote: vi.fn(async () => args.yahoo ?? null),
     getFxRate: vi.fn(async (from: string, to: string) => {
       if (from === to) return 1
       return args.fx?.[`${from}${to}`] ?? null
@@ -397,4 +399,35 @@ describe('investment portfolio (Moomoo live layer)', () => {
     expect(tencent.weight_pct).toBeCloseTo(79.8165, 3)
     expect(nvda.weight_pct! + tencent.weight_pct!).toBeCloseTo(100, 6)
   })
+})
+
+it.each([
+  ['broker', 100.51, false],
+  ['yahoo', 99.49, false],
+  ['broker', 99.5, true],
+  ['yahoo', 100.5, true],
+  ['missing', 100, false],
+] as const)('keeps broker valuations and checks the %s timestamp at %s', async (source, lastPrice, matches) => {
+  vi.resetModules()
+  const time = '2026-03-09T16:15:00Z'
+  const { result } = await setup({
+    accounts: [{ acc_id: 'live', trd_env: 'REAL', acc_role: 'OWNER' }],
+    portfolios: { live: portfolio({ positions: [
+      pos({ code: 'US.X', qty: 2, current_price: 100, market_val: 199, pl_val: 9 }),
+      pos({ code: 'US.Y', qty: 1, current_price: 199, market_val: 199 }),
+    ] }) },
+    snapshots: {
+      'US.X': source === 'broker' ? { prevClosePrice: 90, lastPrice, quoteTime: time } : new Error('offline'),
+      'US.Y': { prevClosePrice: 199 },
+    },
+    yahoo: source === 'yahoo' ? { prevClosePrice: 90, lastPrice, updateTime: time } : undefined,
+    fx: { USDMYR: 4 },
+  })
+  expect(result.positions[0]).toMatchObject({
+    last_price: 100, market_value: 199, weight_pct: 50, unrealized_pl: 9, quote_time: matches ? time : null,
+    prev_close: source === 'missing' ? null : 90, day_change_value: source === 'missing' ? null : 19,
+  })
+  expect(result.total_market_value_reporting).toBe(1592)
+  expect(result.total_unrealized_pl_reporting).toBe(36)
+  expect(result.total_day_change_reporting).toBe(source === 'missing' ? 0 : 76)
 })

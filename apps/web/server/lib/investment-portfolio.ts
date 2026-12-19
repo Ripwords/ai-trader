@@ -1,5 +1,11 @@
 import { getApiClient } from '../llm/http'
-import type { Portfolio } from '../llm/http'
+import type { Portfolio, Snapshot } from '../llm/http'
+import { snapshotWithFallback, type YahooSnapshot } from './market-fallback'
+
+export interface BrokerSnapshot extends Snapshot {
+  quoteTime?: string | null
+  lotSize?: number | null
+}
 
 /**
  * The INVESTMENTS layer: what the user actually owns on Moomoo live.
@@ -26,6 +32,7 @@ export interface InvestmentPosition {
   /** Native settlement currency (USD / HKD / …). null when the broker omits it. */
   currency: string | null
   last_price: number
+  quote_time: string | null
   /** Previous close from the quote snapshot. null when the quote was unavailable. */
   prev_close: number | null
   /** Market value in the position's native currency. */
@@ -230,29 +237,24 @@ export async function getInvestmentPortfolio(): Promise<InvestmentPortfolio> {
     }
   }
 
-  // Previous close is the only thing the quote layer is needed for; market
-  // value comes from the broker so the two can't drift apart.
-  const prevCloseBySymbol = new Map<string, number | null>()
   const snaps = await Promise.allSettled(
-    merged.map(m => client.getSnapshot({ code: m.symbol })),
+    merged.map(m => snapshotWithFallback(client, { code: m.symbol })),
   )
-  snaps.forEach((res, i) => {
-    const symbol = merged[i]!.symbol
-    if (res.status === 'fulfilled' && Number.isFinite(res.value?.prevClosePrice)) {
-      prevCloseBySymbol.set(symbol, res.value.prevClosePrice)
-    } else {
-      prevCloseBySymbol.set(symbol, null)
+  const positions: InvestmentPosition[] = merged.map((m, i) => {
+    const result = snaps[i]!
+    const snap: BrokerSnapshot | YahooSnapshot | null = result.status === 'fulfilled' ? result.value : null
+    const prevClose = snap?.prevClosePrice
+    const prevValue = prevClose != null && Number.isFinite(prevClose) && prevClose > 0 ? prevClose * m.qty : null
+    if (prevValue == null) {
       caveats.push(
-        `No previous close for ${symbol}, so its day change is unknown${
-          res.status === 'rejected' ? `: ${errMessage(res.reason)}` : ''
+        `No previous close for ${m.symbol}, so its day change is unknown${
+          result.status === 'rejected' ? `: ${errMessage(result.reason)}` : ''
         }.`,
       )
     }
-  })
-
-  const positions: InvestmentPosition[] = merged.map((m) => {
-    const prevClose = prevCloseBySymbol.get(m.symbol) ?? null
-    const prevValue = prevClose != null && prevClose > 0 ? prevClose * m.qty : null
+    const tolerance = m.lastPrice * 0.005
+    const matches = snap && m.lastPrice > 0 && Number.isFinite(snap.lastPrice)
+      && snap.lastPrice >= m.lastPrice - tolerance && snap.lastPrice <= m.lastPrice + tolerance
     const dayChangeValue = prevValue != null ? m.marketValue - prevValue : null
     const costPrice = m.qty > 0 ? m.costTotal / m.qty : 0
     return {
@@ -260,6 +262,7 @@ export async function getInvestmentPortfolio(): Promise<InvestmentPortfolio> {
       qty: m.qty,
       currency: m.currency,
       last_price: m.lastPrice,
+      quote_time: matches ? ('source' in snap ? snap.updateTime : snap.quoteTime ?? null) : null,
       prev_close: prevClose != null && prevClose > 0 ? prevClose : null,
       market_value: m.marketValue,
       day_change_value: dayChangeValue,

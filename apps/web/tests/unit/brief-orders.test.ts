@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { decideOrders, processOrders, cashInBase, type OrderFacts } from '../../server/lib/briefs/orders'
+import { decideOrders, processOrders, boardLot, brokerPrice, reservedCash, launchDebate, type OrderFacts } from '../../server/lib/briefs/orders'
 
 const now = new Date('2026-03-09T16:30Z')
 const buy = { id: 'c', symbol: 'US.X', action: 'buy' as const, reason: 'growth', confidence: 75 }
@@ -7,7 +7,7 @@ const sell = { ...buy, action: 'sell' as const }
 const debate = { decisionId: 'decision', rating: 'strong-buy', ownerVerdict: 'add', finishedAt: now }
 const facts: OrderFacts = {
   call: buy, locked: false, working: false, pending: false, accId: 'target', trdEnv: 'REAL',
-  held: 1050, lot: 100, price: 10, fx: 2, cash: 5500, planned: 500, debate,
+  held: 1050, lot: 100, price: 10, fx: 2, cash: 2750, sellable: 1050, planned: 500, debate,
 }
 
 it('never sells locked shares or more than the target holds, rounding down to lots', () => {
@@ -18,11 +18,8 @@ it('never sells locked shares or more than the target holds, rounding down to lo
   expect(decideOrders([{ ...sale, call: { ...sell, action: 'trim' } }], now).proposals[0]?.input.qty).toBe(300)
 })
 
-it('caps the plan by converted cash, sharing the balance across calls', async () => {
-  const cash = await cashInBase({ USD: 1500, MYR: -500 }, 'MYR', async c => c === 'USD' ? 4 : 1)
-  expect(cash).toBe(5500)
-  expect(await cashInBase({ USD: 1 }, 'MYR', async () => null)).toBeNull()
-  expect(await cashInBase({}, 'MYR', async () => 1)).toBeNull()
+it('caps the plan by the broker cash limit in trading currency, sharing it across calls', () => {
+  const cash = 2750
   const other = { ...facts, call: { ...buy, id: '2', symbol: 'US.Y', confidence: 60 } }
   const result = decideOrders([other, { ...facts, cash }], now)
   expect(result.proposals).toHaveLength(1)
@@ -62,4 +59,94 @@ it('does not keep starting debates for the same call after its own run finishes'
   const afterRun = { ...facts, debated: true, debate: { ...debate, rating: 'hold' } }
   expect(decideOrders([afterRun], now).debate).toBeUndefined()
   expect(decideOrders([{ ...afterRun, debate }], now).proposals).toHaveLength(1)
+})
+
+it.each(['lot', 'price', 'cash', 'fx', 'planned'] as const)('checks %s before spending the debate', key => {
+  const lower = { ...facts, call: { ...buy, symbol: 'US.Y', confidence: 50 }, debate: null }
+  expect(decideOrders([{ ...facts, debate: null, [key]: null }, lower], now).debate).toEqual(lower.call)
+  expect(decideOrders([{ ...facts, debate: null, cash: 999 }], now).debate).toBeUndefined()
+})
+
+it.each(['sell', 'trim'] as const)('caps %s at the sellable quantity before rounding', action => {
+  const sale = { ...facts, call: { ...sell, action }, sellable: 215 }
+  expect(decideOrders([sale], now).proposals[0]?.input.qty).toBe(200)
+  expect(decideOrders([{ ...sale, sellable: 0 }], now).proposals).toEqual([])
+})
+
+it('reserves only outstanding buys on this account in the trading currency, including unassigned paper buys', () => {
+  const order = { symbol: 'US.A', side: 'BUY', accId: 'target', trdEnv: 'SIMULATE', qty: 20, price: 5 }
+  expect(reservedCash({ ...order, symbol: buy.symbol }, [
+    order, { ...order, qty: 12, accId: null }, { ...order, side: 'SELL' }, { ...order, symbol: 'HK.00700' },
+    { ...order, accId: 'other' }, { ...order, trdEnv: 'REAL' },
+  ])).toBe(160)
+  expect(reservedCash(order, [{ ...order, price: null }])).toBe(Infinity)
+})
+
+it('takes fresh broker prices during a session and only the most recent close outside it', () => {
+  const snap = { lastPrice: 10, prevClosePrice: 9, quoteTime: '2026-03-09T16:10Z' }
+  const price = (quoteTime: string | null, at = now) => brokerPrice('US.X', { ...snap, quoteTime }, at)
+  expect(price(snap.quoteTime)).toBe(10)
+  for (const time of [null, '2026-03-09T16:09Z', '2026-03-09T16:29', '2026-03-09T16:31Z']) expect(price(time)).toBeNull()
+  const weekend = new Date('2026-03-08T14:00Z')
+  expect(price('2026-03-06T21:00Z', weekend)).toBe(10)
+  expect(price('2026-03-06T20:50Z', weekend)).toBe(10)
+  expect(price('2026-03-07T21:00Z', weekend)).toBeNull()
+  expect(price('2026-03-05T21:00Z', weekend)).toBeNull()
+  expect(price('2026-03-06T19:00Z', weekend)).toBeNull()
+  expect(price(null, weekend)).toBeNull()
+})
+
+it('accepts Hong Kong auction quotes and the last ten minutes before close or lunch', () => {
+  const price = (stamp: string, at = '16:20') => brokerPrice('HK.00700', {
+    lastPrice: 12, prevClosePrice: 9, quoteTime: `2026-03-09T${stamp}+08:00`,
+  }, new Date(`2026-03-09T${at}+08:00`))
+  expect(price('16:09')).toBe(12)
+  expect(price('16:21')).toBeNull()
+  expect(price('15:50')).toBe(12)
+  expect(price('15:49:59')).toBeNull()
+  expect(price('11:50', '12:15')).toBe(12)
+  expect(price('11:49:59', '12:15')).toBeNull()
+})
+
+it('isolates a bad proposal, retaining only temporary failures for retry and still starting the debate', async () => {
+  const queue = vi.fn().mockRejectedValueOnce({ statusCode: 422 }).mockRejectedValueOnce({ status: 503 }).mockResolvedValue(undefined)
+  const start = vi.fn()
+  const calls = ['A', 'B', 'C', 'D', 'E'].map((id, i) => ({
+    ...facts, planned: 100, cash: 10000, call: { ...buy, id, symbol: 'US.' + id }, debate: i < 3 ? debate : null,
+  }))
+  const skipped = await processOrders(calls, now, { queue, start })
+  expect(queue).toHaveBeenCalledTimes(3)
+  expect(start).toHaveBeenCalledWith(calls[3]?.call)
+  expect(skipped.filter(s => !s.retry).map(s => s.call.id)).toEqual(['A'])
+})
+
+it('releases only failed starts and always drains an opened stream even if recording fails', async () => {
+  const release = vi.fn()
+  const drain = vi.fn()
+  const start = vi.fn().mockRejectedValueOnce(new Error('start')).mockResolvedValue({ id: 'run' })
+  const record = vi.fn().mockRejectedValue(new Error('record'))
+  const deps = { start, release, record, drain }
+  await expect(launchDebate(deps)).rejects.toThrow('start')
+  expect(release).toHaveBeenCalledOnce()
+  expect(drain).not.toHaveBeenCalled()
+  await expect(launchDebate(deps)).rejects.toThrow('record')
+  expect(release).toHaveBeenCalledOnce()
+  expect(drain).toHaveBeenCalledWith({ id: 'run' })
+})
+
+it.each(['HK.00700', 'SG.D05', 'JP.7203', 'SH.600519', 'SZ.000001'])('requires the broker lot for %s', symbol => {
+  expect(boardLot(symbol, 200)).toBe(200)
+  expect(boardLot(symbol, null)).toBeNull()
+})
+
+it('does not spend a debate on cash already needed by a confirmed proposal', () => {
+  const unconfirmed = { ...facts, debate: null, call: { ...buy, symbol: 'US.Y', confidence: 98 } }
+  expect(decideOrders([unconfirmed, facts], now).debate).toBeUndefined()
+})
+
+it('rejects delayed intraday prints after the close and uses the latest session close', () => {
+  const after = new Date('2026-03-09T20:04Z')
+  const price = (quoteTime: string) => brokerPrice('US.X', { lastPrice: 12, prevClosePrice: 9, quoteTime }, after)
+  expect(price('2026-03-09T19:45Z')).toBeNull()
+  expect(price('2026-03-09T20:00Z')).toBe(12)
 })
