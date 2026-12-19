@@ -7,7 +7,8 @@ export type BriefKind = typeof BRIEF_KINDS[number]
 export const MARKETS = ['US', 'HK', 'SG', 'MY', 'CN', 'JP'] as const
 export type Market = typeof MARKETS[number]
 
-export const BRIEF_STATUSES = ['pending', 'running', 'complete', 'failed', 'skipped'] as const
+/** `checking`: written, and waiting for the agents to debate its recommendations. Never shown as advice. */
+export const BRIEF_STATUSES = ['pending', 'running', 'checking', 'complete', 'failed', 'skipped'] as const
 export type BriefStatus = typeof BRIEF_STATUSES[number]
 
 /** One scheduled brief. `localDate` is the owner's date for a morning brief, the exchange's date otherwise. */
@@ -105,8 +106,51 @@ export interface BriefFigures {
   positions: Record<string, PositionFacts>
 }
 
-/** Briefs written before 2026-12-20 have no figures and longer texts. */
-export type BriefContent = z.infer<typeof briefContentSchema> & { figures?: BriefFigures }
+/** The agents debate behind one recommendation. */
+export interface CallResearch {
+  runId: string
+  /** The rating after the valuation check. */
+  rating: string
+  ownerVerdict: string | null
+  finishedAt: string
+}
+
+/** What became of the ideas from outside the portfolio. Set by code. */
+export interface BriefIdeas {
+  /** Stocks that passed the screen. Null when the screen could not be read, so nothing was looked for. */
+  screened: number | null
+  /** The buys that are new ideas: held in no account. Watched says whether it is on the watchlist. */
+  shown: Array<{ symbol: string, name: string, watched: boolean }>
+}
+
+/** Briefs written before 2026-12-20 have no figures and longer texts; those before 2026-12-21 no research or ideas. */
+export type BriefContent = z.infer<typeof briefContentSchema> & {
+  figures?: BriefFigures
+  /** By symbol. Every buy, add, trim and sell in a published brief has an entry. */
+  research?: Record<string, CallResearch>
+  ideas?: BriefIdeas
+}
+
+/** A written brief while its recommendations are being debated. Private: never sent to the browser. */
+export interface BriefDraft {
+  content: BriefContent
+  sources: BriefSource[]
+  calls: DraftCall[]
+}
+
+/** A call as it will be recorded if it is published. */
+export interface DraftCall {
+  symbol: string
+  action: CallAction
+  confidence: number
+  reason: string
+  invalidation: string
+  priceAtCall: number | null
+  currency: string | null
+  benchmarkSymbol: string | null
+  benchmarkAtCall: number | null
+  qty: number | null
+}
 
 export interface BriefSource {
   id: string
