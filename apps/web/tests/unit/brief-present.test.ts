@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { briefTitle, callGroups, DATA_ONLY_GAP, describeTrigger, isDataOnly, safeHref } from '../../server/lib/briefs/present'
-import { briefCall, briefContent } from './support/brief-fixtures'
+import { briefTitle, callGroups, DATA_ONLY_GAP, describeTrigger, figureItems, firstSentence, isDataOnly, newestFirst, positionNotes, safeHref } from '../../server/lib/briefs/present'
+import type { PositionFacts } from '../../types/briefs'
+import { briefCall, briefContent, briefFigures } from './support/brief-fixtures'
 
 describe('briefTitle', () => {
   it('names each kind', () => {
@@ -46,4 +47,69 @@ describe('describeTrigger', () => {
     expect(describeTrigger({ reason: 3 })).toBeNull()
     expect(describeTrigger(null)).toBeNull()
   })
+})
+
+describe('figureItems', () => {
+  it('gives the day, then the movers', () => {
+    expect(figureItems(briefFigures())).toEqual([
+      { label: 'Investments', value: '-0.84% (-USD 1,234)', direction: -1 },
+      { label: 'US.AAA', value: '-5.20%', direction: -1 },
+      { label: 'US.BBB', value: '+1.05%', direction: 1 },
+    ])
+  })
+  it('leaves out whatever is unknown, and gives nothing when all of it is', () => {
+    const day = { changePct: null, change: null, currency: 'USD' }
+    expect(figureItems(undefined)).toEqual([])
+    expect(figureItems(briefFigures({ day: null, movers: [] }))).toEqual([])
+    expect(figureItems(briefFigures({ day, movers: [] }))).toEqual([])
+    expect(figureItems(briefFigures({ day: { ...day, changePct: 0.5 }, movers: [] }))[0]!.value).toBe('+0.50%')
+    expect(figureItems(briefFigures({ day: { ...day, change: 20 }, movers: [] }))[0]!.value).toBe('+USD 20')
+  })
+  it('gives no sign to a change that rounds to nothing', () => {
+    expect(figureItems(briefFigures({ day: { changePct: -0.001, change: -0.2, currency: 'USD' }, movers: [] })))
+      .toEqual([{ label: 'Investments', value: '0.00% (USD 0)', direction: 0 }])
+  })
+})
+
+describe('positionNotes', () => {
+  const facts: PositionFacts = { held: 4, trimShares: 1, lastSale: null, salesRead: true }
+  const notes = (action: Parameters<typeof briefCall>[1], over: Partial<PositionFacts> = {}) =>
+    positionNotes({ symbol: 'US.AAA', action }, briefFigures({ positions: { 'US.AAA': { ...facts, ...over } } }))
+
+  it('says what a trim or sell does in shares', () => {
+    expect(notes('trim')).toEqual(['sell 1 of 4 shares'])
+    expect(notes('sell')).toEqual(['closes the position of 4 shares'])
+    expect(notes('sell', { held: 1 })).toEqual(['closes the position of 1 share'])
+    expect(notes('trim', { held: 2, trimShares: 2 })).toEqual(['sell 2 of 2 shares, closes the position'])
+    expect(notes('trim', { held: 1, trimShares: null })).toEqual(['a third of 1 share is less than one lot'])
+  })
+  it('invents nothing for a buy, an unheld symbol or an old brief', () => {
+    expect(notes('buy')).toEqual([])
+    expect(notes('add')).toEqual([])
+    expect(notes('sell', { held: 0 })).toEqual([])
+    expect(positionNotes({ symbol: 'US.ZZZ', action: 'sell' }, briefFigures())).toEqual([])
+    expect(positionNotes({ symbol: 'toString', action: 'sell' }, briefFigures())).toEqual([])
+    expect(positionNotes({ symbol: 'US.AAA', action: 'trim' }, undefined)).toEqual([])
+  })
+  it('shows a recent sale, whatever the call', () => {
+    const lastSale = { date: '2026-12-14', shares: 1 }
+    expect(notes('trim', { lastSale })).toEqual(['sell 1 of 4 shares', 'you sold 1 on 14 Dec'])
+    expect(notes('add', { lastSale })).toEqual(['you sold 1 on 14 Dec'])
+  })
+})
+
+it('newestFirst puts what was already reported last and keeps the order otherwise', () => {
+  const items = [{ id: 1, isNew: false }, { id: 2, isNew: true }, { id: 3, isNew: false }, { id: 4, isNew: true }]
+  expect(newestFirst(items).map(i => i.id)).toEqual([2, 4, 1, 3])
+})
+
+describe('firstSentence', () => {
+  it.each([
+    ['Stocks fell 1.2% on the day. Two holdings led.', 'Stocks fell 1.2% on the day.'],
+    ['One sentence only', 'One sentence only'],
+    ['The U.S. Treasury sold bonds. Yields rose.', 'The U.S. Treasury sold bonds.'],
+    ['Apple Inc. Shares fell. More.', 'Apple Inc. Shares fell.'],
+    ['Is it over? Not yet.', 'Is it over?'],
+    ['It rose vs. peers. Then fell.', 'It rose vs. peers.'],
+  ])('reads %s', (text, first) => expect(firstSentence(text)).toBe(first))
 })
