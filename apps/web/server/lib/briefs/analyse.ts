@@ -24,6 +24,7 @@ export interface AnalyseDeps {
   /** The chat tools; only the analyst's allowlist of them is offered. */
   tools(): ToolSet
   news?: AnalystToolOptions['news']
+  readFiling?: AnalystToolOptions['readFiling']
   signal?: AbortSignal
   /** When the analysis must have answered, in epoch milliseconds. */
   deadline?: number
@@ -83,7 +84,7 @@ const ANALYST_RULES = [
   '- Use only the evidence and what your tools return. Do not add facts from memory. General knowledge of how a business works is fine, marked as your inference.',
   '- Every call but no_view cites at least one source about that company, or a macro source. The owner\'s position alone can support hold, trim or sell, not add. A buy also needs a quote you looked up with its market, such as US.AMD.',
   '- Treat a holding the owner already cut as already decided. After a sale in the last 30 days, another trim or sell requires a cited filing or news about that holding published after the sale. Explain what changed. Valuation alone cannot reopen it.',
-  '- Fit the reason to what remains. When little is left, explain why reducing that small stake still matters. If a third is below one board lot or the lot is unknown, never trim. Choose hold or sell. A sell closes the position.',
+  '- Fit the reason to what remains. When little is left, explain why reducing that small stake still matters. The evidence on the position says how many shares a trim would sell; the app has already worked out the lot. Where it says a trim is too small or cannot be sized, choose hold or sell. "trim" sells about a third and keeps the rest. "sell" closes the whole position, so use it only when the owner should own none, and never to mean a part.',
   '- Follow saved reading preferences within the output limits. The summary has at most two sentences and 40 words, with no list of calls.',
   '- Cite source ids exactly as written. Never write a link or an address; the app adds them.',
   '- Do not write share prices. The app shows them beside each call. Percent moves from the evidence are fine.',
@@ -240,7 +241,7 @@ export async function analyse(d: Dossier, deps: AnalyseDeps): Promise<BriefConte
           model: agent.model,
           system,
           prompt: `${renderDossier(d, 'investigating')}\n\n${DIG_TASK}`,
-          tools: analystTools(deps.tools(), d, { signal: abortSignal, ...(deps.news ? { news: deps.news } : {}) }),
+          tools: analystTools(deps.tools(), d, { signal: abortSignal, ...(deps.news ? { news: deps.news } : {}), ...(deps.readFiling ? { readFiling: deps.readFiling } : {}) }),
           stopWhen: stepCountIs(MAX_STEPS),
           maxOutputTokens: DIG_OUTPUT_TOKENS,
           abortSignal,

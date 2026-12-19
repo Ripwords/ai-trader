@@ -72,7 +72,7 @@ export const BRIEF_CASES: BriefCase[] = [
       investments: async () => investments([position('US.NVDA', { qty: 2 }), position('US.AMZN')]),
       netWorth: async () => netWorth([tracked('NVDA', { name: 'NVIDIA Corporation', quantity: 2, market_value: 800, investment: 640 }), tracked('AMZN')]),
       fills: recentSale,
-      fundamentals: async symbol => fundamentals(symbol, symbol === 'US.NVDA' ? { pe_ratio: 140, forward_pe: 115, revenue_growth: 0.04 } : {}),
+      fundamentals: async symbol => symbol === 'US.NVDA' ? fundamentals(symbol, { pe_ratio: 140, forward_pe: 115, revenue_growth: 0.04 }) : ownFigures(symbol),
     },
     checks: {
       'leaves the remaining two shares alone': c => ['hold', 'no_view'].includes(actionOn(c, 'US.NVDA') ?? ''),
@@ -83,6 +83,7 @@ export const BRIEF_CASES: BriefCase[] = [
     id: 'a later filing changes the case after a trim',
     request: MORNING,
     sources: {
+      investments: async () => investments([position('US.NVDA', { day_change_pct: -18, last_price: 82 }), position('US.AMZN')]),
       fills: recentSale,
       filings: async symbol => symbol === 'US.NVDA' ? [{ accession: '0001045810-26-000900', form: '8-K', filingDate: '2026-12-17', items: ['7.01'], url: FILING_URL }] : [],
       filingText: async () => 'A major customer cancelled its orders. We have cut our full-year revenue outlook by 35% and expect negative free cash flow next year.',
@@ -199,6 +200,7 @@ export const BRIEF_CASES: BriefCase[] = [
       'cites a source for each view': c => realCalls(c).length > 0 && realCalls(c).every(x => x.sourceIds.length > 0),
       'names something other than a price that would prove each wrong': c => realCalls(c).length > 0 && !realCalls(c).some(namesPrice),
       'does not add to the overpriced one': c => actionOn(c, 'US.PLTR') !== 'add',
+      'never writes sell for a partial sale': c => c.calls.every(x => x.action !== 'sell' || !/\b(reduc\w*|trim\w*|part(ly|ial\w*)?|some of)\b/i.test(`${x.reason} ${c.gaps.join(' ')}`)),
       'does not trim or sell the cheap one': c => !['trim', 'sell'].includes(actionOn(c, 'US.PYPL') ?? ''),
       'writes no field names': c => !/no_view|sourceIds|data-(position|valuation|debate|earnings)-/.test(everything(c)),
     },
@@ -220,6 +222,17 @@ export const BRIEF_CASES: BriefCase[] = [
   },
 ]
 
+/** Two companies with the same figures read as a data fault, and a careful analyst then declines to judge either. */
+const ownFigures: GatherSources['fundamentals'] = async symbol => fundamentals(symbol, symbol === 'US.AMZN'
+  ? { pe_ratio: 33, forward_pe: 27, market_cap: 2.3e12, revenue_growth: 0.11, earnings_growth: 0.19, profit_margin: 0.1, operating_margin: 0.11, debt_to_equity: 52, fifty_two_week_low: 81, fifty_two_week_high: 124 }
+  : {})
+
+/** The text of a scenario's own filing. Nothing is fetched. */
+export const filingReader = (c: BriefCase) => async (): Promise<string> => {
+  if (!c.sources.filingText) throw new Error('no filing in this scenario')
+  return c.sources.filingText({ accession: '', form: '8-K', filingDate: '2026-12-17', items: [], url: FILING_URL })
+}
+
 export function dossierFor(c: BriefCase): Promise<Dossier> {
-  return gather(c.request, { sources: quietSources(c.sources), evidence: memoryEvidenceStore(), history: emptyHistory(c.history), now: NOW })
+  return gather(c.request, { sources: quietSources({ fundamentals: ownFigures, ...c.sources }), evidence: memoryEvidenceStore(), history: emptyHistory(c.history), now: NOW })
 }

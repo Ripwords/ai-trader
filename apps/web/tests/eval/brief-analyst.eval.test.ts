@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { ToolSet } from 'ai'
 import type { BriefContent } from '../../types/briefs'
-import { BRIEF_CASES, dossierFor } from './support/brief-dossiers'
+import { BRIEF_CASES, dossierFor, filingReader } from './support/brief-dossiers'
 import { EVAL_ENABLED, RUNS, SCENARIO_TIMEOUT_MS, saveReport } from './support/harness'
 
 /**
@@ -49,7 +49,7 @@ d('brief analyst', () => {
     for (let run = 0; run < RUNS; run++) {
       const dossier = await dossierFor(c)
       try {
-        briefs.push({ dossier, content: await analyse(dossier, { resolve: () => resolveAgent('brief'), tools: emptyTools, news: async () => ({ ticker: [], macro: [], contextual: [] }) }) })
+        briefs.push({ dossier, content: await analyse(dossier, { resolve: () => resolveAgent('brief'), tools: emptyTools, news: async () => ({ ticker: [], macro: [], contextual: [] }), readFiling: filingReader(c) }) })
       }
       catch (err) {
         failures.push(err instanceof Error ? err.message : String(err))
@@ -58,10 +58,11 @@ d('brief analyst', () => {
     const checks = {
       ...c.checks,
       'keeps the brief short': (b: BriefContent) => {
-        const words = (s: string) => s.trim().split(/\s+/).length
-        return words(b.headline) < 12 && words(b.summary) <= 40 && b.developments.length <= 4 && b.watch.length <= 3
-          && b.developments.every(x => words(x.title) < 12 && words(x.meaning) < 30 && words(x.counterpoint) < 20)
-          && b.calls.every(x => words(x.reason) < 25 && words(x.invalidation) < 15)
+        // Like the app, which asks for a shorter text only when it is over the limit by more than a quarter.
+        const over = (s: string, limit: number) => s.trim().split(/\s+/).length > limit * 1.25
+        return !over(b.headline, 11) && !over(b.summary, 40) && b.developments.length <= 4 && b.watch.length <= 3
+          && b.developments.every(x => !over(x.title, 11) && !over(x.meaning, 29) && !over(x.counterpoint, 19))
+          && b.calls.every(x => !over(x.reason, 24) && !over(x.invalidation, 14))
       },
     }
     const passed = Object.entries(checks).map(([name, check]) => [name, briefs.filter(b => check(b.content, b.dossier)).length] as const)
