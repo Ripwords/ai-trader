@@ -5,7 +5,7 @@ import { createOpenAI } from '@ai-sdk/openai'
 import type { LanguageModelV2, LanguageModelV2CallOptions } from '@ai-sdk/provider'
 import { createError } from 'h3'
 import type { Agent, Billing, EngineKind, Job } from '../../types/agent-config'
-import { PROVIDER_KIND_META, type ModelRole, type ProviderKind } from '../../types/llm'
+import { PROVIDER_KIND_META, type ProviderKind } from '../../types/llm'
 import type { ModelConfig } from '../lib/llm-settings'
 import { ensureAgentsMigrated, getAgent, getJobAssignments } from '../lib/agents'
 import { getProviderConnection } from '../lib/llm-providers'
@@ -207,11 +207,6 @@ export async function resolveAgent(job: Job, opts: { agentId?: string | null } =
       await Promise.all([primary.release(), backupBuilt?.release()])
     },
   }
-}
-
-/** For callers that still think in the two old roles. */
-export function resolveModel(role: ModelRole): Promise<ResolvedAgent> {
-  return resolveAgent(role === 'chat' ? 'chat' : 'small')
 }
 
 /**

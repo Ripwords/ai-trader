@@ -8,13 +8,13 @@ describe('buildSystemPrompt — research suite guidance', () => {
     expect(p).toMatch(/Bull.*Bear/i)
     expect(p).toMatch(/preset/i)
   })
-  it('documents the dyp_ask reasoning structure', () => {
-    expect(p).toMatch(/dyp_ask/)
+  it('documents the question preset reasoning structure', () => {
+    expect(p).toMatch(/investment_research.*preset=question/)
     expect(p).toMatch(/first.principles/i)
     expect(p).toMatch(/what would change/i)
   })
-  it('lists the slash commands', () => {
-    expect(p).toMatch(/\/investment-research/)
-    expect(p).toMatch(/\/thesis-tracker/)
+  it('separates history from verdict reuse', () => {
+    expect(p).toMatch(/research_get.*view=history.*confidence trend.*stale/i)
+    expect(p).not.toMatch(/search_news|thesis_tracker|dyp_ask/)
   })
 })

@@ -36,6 +36,7 @@ describe('research_start tool', () => {
     const url = String(fetchSpy.mock.calls[0]?.[0])
     expect(url).toMatch(/\/api\/research\/agents-run$/)
     const init = (fetchSpy.mock.calls[0]?.[1] ?? {}) as RequestInit
+    expect(init.signal).toBeInstanceOf(AbortSignal)
     expect((init.headers as Record<string, string>).cookie).toBe('session=abc')
     // A background run keeps its own "research done" push: the chat reply ends long before it.
     expect(JSON.parse(String(init.body)).origin).toBeUndefined()

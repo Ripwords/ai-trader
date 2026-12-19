@@ -1,4 +1,5 @@
 import type { PromptView } from '../../../types/prompts'
+import { retiredToolWarnings } from '../../llm/tool-names'
 import { fetchAgentsDefaults, type AgentsDefaults } from './agents-defaults'
 import { PROMPT_REGISTRY, type PromptMeta } from './registry'
 
@@ -37,6 +38,7 @@ export function toView(meta: PromptMeta, def: PromptDefault | null, override: st
     default: def?.text ?? null,
     override: override ?? null,
     modified: override !== undefined,
+    retiredToolWarnings: retiredToolWarnings(override ?? null),
   }
 }
 

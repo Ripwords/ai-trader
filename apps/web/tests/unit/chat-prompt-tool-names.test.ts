@@ -37,12 +37,9 @@ describe('system prompt tool references', () => {
     }
   })
 
-  it('never mentions ghostfolio tools outside the read-only allowlist', async () => {
-    const { GHOSTFOLIO_TOOL_ALLOWLIST } = await import('../../server/llm/mcp')
+  it('names only the read-only Ghostfolio wrapper', () => {
     const mentioned = buildSystemPrompt('ok').match(/\bghostfolio_[a-z_]+\b/g) ?? []
-    for (const name of mentioned) {
-      expect(GHOSTFOLIO_TOOL_ALLOWLIST.has(name.replace(/^ghostfolio_/, ''))).toBe(true)
-    }
+    expect([...new Set(mentioned)]).toEqual(['ghostfolio_read'])
   })
 })
 

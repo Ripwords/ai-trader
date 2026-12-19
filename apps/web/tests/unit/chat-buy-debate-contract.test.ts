@@ -31,6 +31,10 @@ describe('chat.system default: debate before a buy', () => {
     expect(rule()).toMatch(/age_days is 7 or less/)
   })
 
+  it('never accepts a fresh thesis history as a completed seven-day verdict', () => {
+    expect(rule()).toMatch(/history.*cannot satisfy/i)
+  })
+
   it('looks for a reusable run before every debate', () => {
     expect(rule()).toMatch(/call research_get with the symbol before any agents_debate call/)
   })

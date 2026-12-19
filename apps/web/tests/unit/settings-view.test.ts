@@ -4,6 +4,7 @@ import type { PromptView } from '../../types/prompts'
 
 const view = (id: string, group: PromptView['group']): PromptView => ({
   id, group, label: id, description: '', engine: 'web', placeholders: [], contract: null, default: 'd', override: null, modified: false,
+  retiredToolWarnings: [],
 })
 
 describe('parseSettingsTab', () => {

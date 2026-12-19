@@ -17,12 +17,13 @@ export function slashDispatch(latestUserText: string): SlashDispatch | null {
   const parsed = parseSlashCommand(latestUserText)
   if (!parsed) return null
   const { command, args } = parsed
-  const argPairs = Object.entries(args)
-    .filter(([, v]) => v && v.length > 0)
-    .map(([k, v]) => `${k}="${v}"`)
-  const presetPart = command.preset ? `${argPairs.length ? ', ' : ''}preset="${command.preset}"` : ''
+  const input = {
+    ...Object.fromEntries(Object.entries(args).filter(([, value]) => value.length > 0)),
+    ...(command.preset ? { preset: command.preset } : {}),
+    ...(command.view ? { view: command.view } : {}),
+  }
   const directive =
-    `The user invoked the /${command.name} command. Call the ${command.tool} tool now with ` +
-    `${argPairs.join(', ')}${presetPart}. Then write the response from its result following the research-suite guidance.`
+    `The user invoked /${command.name}. Call ${command.tool} with ${JSON.stringify(input)}. ` +
+    'Write the response using the relevant research guidance.'
   return { toolName: command.tool, directive }
 }

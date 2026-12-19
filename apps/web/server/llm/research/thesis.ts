@@ -37,7 +37,7 @@ export async function buildThesisSummary(userId: string, symbol: string): Promis
   const db = getDb()
   const rows = await db
     .select({
-      runId: agentRuns.id, status: agentRuns.status, finishedAt: agentRuns.finishedAt,
+      runId: agentRuns.id, finishedAt: agentRuns.finishedAt,
       rating: agentDecisions.rating, confidence: agentDecisions.confidence,
     })
     .from(agentRuns)
@@ -46,9 +46,9 @@ export async function buildThesisSummary(userId: string, symbol: string): Promis
     .orderBy(desc(agentRuns.startedAt))
     .limit(20)
 
-  const runs: ThesisRun[] = rows
-    .filter(r => r.status !== 'running')
-    .map(r => ({ runId: r.runId, rating: r.rating, confidence: r.confidence, finishedAt: r.finishedAt ? r.finishedAt.toISOString() : null }))
+  const runs: ThesisRun[] = rows.map(r => ({
+    runId: r.runId, rating: r.rating, confidence: r.confidence, finishedAt: r.finishedAt?.toISOString() ?? null,
+  }))
 
   return summarizeThesis(symbol, runs, Date.now())
 }

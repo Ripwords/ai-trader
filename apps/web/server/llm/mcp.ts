@@ -2,32 +2,13 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { tool, type Tool } from 'ai'
 import { z } from 'zod'
+import { GHOSTFOLIO_PURPOSES, GHOSTFOLIO_TOOL_ALLOWLIST } from './tool-names'
+
+export { GHOSTFOLIO_TOOL_ALLOWLIST }
 
 // MCP tool args are dynamic (JSON Schema from the server), so we deliberately
 // erase the type to align with how `streamText` consumes the merged tool record.
 type McpTool = Tool
-
-/**
- * Ghostfolio MCP tools the chat model may call. Everything else the server
- * advertises is either a write (create/update/delete/import/transfer, which
- * would let a chat turn mutate the net-worth tracker with no confirmation
- * gate) or a read the native tools already cover better (symbol lookup,
- * market data, FX, watchlist). Keeping this list explicit also keeps the
- * per-request tool schema small: the live server advertises 38 tools.
- */
-export const GHOSTFOLIO_TOOL_ALLOWLIST: ReadonlySet<string> = new Set([
-  'get_accounts',
-  'get_account_balances',
-  'get_portfolio_details',
-  'get_portfolio_holdings',
-  'get_portfolio_performance',
-  'get_position',
-  'get_orders',
-  'get_dividends',
-  'get_investments',
-  'get_benchmarks',
-  'get_benchmark_performance',
-])
 
 /** Cached singleton — opening an MCP connection is non-trivial; we don't
  *  want to do it per request. The in-flight connect is memoised too, so two
@@ -78,15 +59,76 @@ async function getClient(): Promise<Client | null> {
   return _connecting
 }
 
-/**
- * Discovers tools exposed by the ghostfolio MCP server, keeps the read-only
- * subset in GHOSTFOLIO_TOOL_ALLOWLIST, and wraps each one as a Vercel AI SDK
- * `tool()` so the agent can call them as if they were native. Tool names are
- * prefixed with `ghostfolio_` to make their origin clear in the chat UI.
- *
- * Returns {} if Ghostfolio isn't configured — the agent simply doesn't
- * see those tools and can't invent calls to them.
- */
+interface ViewSchema {
+  properties?: Record<string, unknown>
+  required?: string[]
+  additionalProperties?: unknown
+}
+
+function describeArgument(schema: unknown): string {
+  if (!schema || typeof schema !== 'object') return 'unknown'
+  const field = schema as Record<string, unknown>
+  const choices = field.anyOf ?? field.oneOf
+  if (Array.isArray(choices)) return choices.map(describeArgument).join(' | ')
+  const type = field.items ? `array of ${describeArgument(field.items)}` : String(field.type ?? 'unknown')
+  if (Array.isArray(field.enum)) return `${type} ${JSON.stringify(field.enum)}`
+  if ('const' in field) return `${type} ${JSON.stringify(field.const)}`
+  return type
+}
+
+function describeView(name: string, schema: ViewSchema, description?: string): string {
+  const sentence = description?.trim().replace(/\s+/g, ' ').split(/(?<=[.!?]) /, 1)[0] || GHOSTFOLIO_PURPOSES[name]!
+  const purpose = sentence.length > 120 ? `${sentence.slice(0, 119).trimEnd()}…` : sentence
+  const keys = new Set([...Object.keys(schema.properties ?? {}), ...(schema.required ?? [])])
+  const args = [...keys].map((key) => {
+    const required = schema.required?.includes(key) ? 'required' : 'optional'
+    return `${key} (${describeArgument(schema.properties?.[key])}, ${required})`
+  })
+  return `${name}: ${purpose} Args: ${args.join(', ') || 'none listed'}`
+}
+
+function ghostfolioTools(
+  advertised: { name: string; description?: string; inputSchema?: ViewSchema }[],
+  read: typeof callGhostfolioTool,
+): Record<string, McpTool> {
+  const views = new Map(advertised
+    .filter(t => GHOSTFOLIO_TOOL_ALLOWLIST.has(t.name))
+    .map(({ name, description, inputSchema: schema = {} }) => [
+      name, { schema, description: describeView(name, schema, description) },
+    ]))
+  if (!views.size) return {}
+  const names = [...views.keys()] as [string, ...string[]]
+  return {
+    ghostfolio_read: tool({
+      description: [
+        'Read the Ghostfolio net-worth tracker. Choose a view and pass its arguments in args.',
+        ...Array.from(views.values(), v => v.description),
+      ].join('\n'),
+      inputSchema: z.object({
+        view: z.enum(names),
+        args: z.record(z.string(), z.unknown()).optional(),
+      }),
+      execute: async ({ view, args = {} }) => {
+        const selected = views.get(view)
+        if (!selected) return { error: `Unknown Ghostfolio view. Choose one of ${names.join(', ')}.` }
+        const { required, properties, additionalProperties } = selected.schema
+        const missing = required?.filter(key => !Object.hasOwn(args, key)) ?? []
+        const extra = properties && additionalProperties === false
+          ? Object.keys(args).filter(key => !Object.hasOwn(properties, key))
+          : []
+        if (missing.length || extra.length) {
+          return { error: [
+            missing.length ? `Missing required arguments: ${missing.join(', ')}.` : '',
+            extra.length ? `Unknown arguments: ${extra.join(', ')}.` : '',
+            selected.description,
+          ].filter(Boolean).join(' ') }
+        }
+        return read(view, args)
+      },
+    }) as McpTool,
+  }
+}
+
 export async function getGhostfolioTools(): Promise<Record<string, McpTool>> {
   if (_toolsCache) return _toolsCache
   if (!(await getClient())) return {}
@@ -99,35 +141,8 @@ export async function getGhostfolioTools(): Promise<Record<string, McpTool>> {
       // A server upgrade that renames a tool would otherwise degrade chat silently.
       console.warn('[mcp] ghostfolio server no longer advertises allowlisted tools:', missing.join(', '))
     }
-    const out: Record<string, McpTool> = {}
-    for (const t of list.tools) {
-      if (!GHOSTFOLIO_TOOL_ALLOWLIST.has(t.name)) continue
-      const safeName = `ghostfolio_${t.name.replace(/[^a-zA-Z0-9_-]/g, '_')}`
-      // MCP args are dynamic (JSON Schema from the server). Use a permissive
-      // record schema and erase the inferred type so this tool slots into the
-      // merged tool record alongside strictly-typed native tools.
-      out[safeName] = tool({
-        description: t.description || `Ghostfolio: ${t.name}`,
-        inputSchema: z.record(z.string(), z.unknown()),
-        execute: async (args: Record<string, unknown>) => {
-          // Resolve the client per-call (not the one captured at build time)
-          // so a reconnect after a dropped session is picked up transparently.
-          const result = await withSessionRetry(c => c.callTool({ name: t.name, arguments: args }))
-          // MCP returns content blocks; prefer text, otherwise stringified JSON
-          const blocks = result.content as Array<{ type: string; text?: string; data?: unknown }>
-          const text = blocks
-            .filter(b => b.type === 'text' && b.text)
-            .map(b => b.text!)
-            .join('\n')
-          if (text) {
-            try { return JSON.parse(text) } catch { return { text } }
-          }
-          return result
-        },
-      }) as McpTool
-    }
-    _toolsCache = out
-    return out
+    _toolsCache = ghostfolioTools(list.tools, callGhostfolioTool)
+    return _toolsCache
   } catch (err) {
     console.warn('[mcp] ghostfolio listTools failed:', err instanceof Error ? err.message : String(err))
     return {}

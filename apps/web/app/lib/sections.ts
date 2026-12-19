@@ -17,7 +17,7 @@ export const SECTIONS: readonly Section[] = [
 ] as const
 
 /** Resolve which section the current path belongs to. Longest-prefix wins
- *  so `/research/compare` correctly highlights `research`. The chat
+ *  so `/research/runs` correctly highlights `research`. The chat
  *  section (`/`) only matches an exact `/`. */
 export function activeSectionKey(path: string): Section['key'] {
   const exact = SECTIONS.find(s => s.to === path)

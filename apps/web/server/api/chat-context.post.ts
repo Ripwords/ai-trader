@@ -4,6 +4,7 @@ import { loadChatPromptInputs } from '../lib/prompts/chat-runtime'
 import { getApiClient } from '../llm/http'
 import { getGhostfolioStatus, getGhostfolioTools } from '../llm/mcp'
 import { getModelInfo, resolveAgent } from '../llm/model'
+import { toolsFor } from '../llm/tool-access'
 import { getThread } from '../db/repo'
 import { makeTools } from '../llm/tools'
 import { getOwnerId } from '../db/repo'
@@ -20,7 +21,8 @@ export default defineEventHandler(async (event) => {
   const messages = Array.isArray(body?.messages) ? body.messages : []
   const thread = typeof body?.chatId === 'string' ? await getThread(await getOwnerId(), body.chatId).catch(() => null) : null
   const agentId = typeof body?.agentId === 'string' ? body.agentId : thread?.agentId ?? null
-  const model = getModelInfo(await resolveAgent('chat', { agentId }))
+  const resolved = await resolveAgent('chat', { agentId })
+  const model = getModelInfo(resolved)
   const [ghostfolioStatus, ghostfolioTools, promptParts, memories] = await Promise.all([
     getGhostfolioStatus(),
     getGhostfolioTools(),
@@ -30,11 +32,11 @@ export default defineEventHandler(async (event) => {
   const modelMessages = messages.length
     ? await convertToModelMessages(messages as Parameters<typeof convertToModelMessages>[0])
     : []
-  const toolNames = Object.keys({ ...makeTools(getApiClient(), event), ...ghostfolioTools })
+  const tools = toolsFor(resolved.agent.toolAccess, { ...makeTools(getApiClient(), event), ...ghostfolioTools })
   const estimate = estimateChatInputTokens({
     system: buildSystemPrompt(ghostfolioStatus, undefined, { ...promptParts, memories }),
     modelMessages,
-    toolNames,
+    toolNames: Object.keys(tools),
   })
   const estimatedTotalTokens = estimate.totalInputTokens + model.outputReserve
   const remainingTokens = Math.max(0, model.contextWindow - estimatedTotalTokens)

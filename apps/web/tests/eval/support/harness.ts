@@ -273,7 +273,7 @@ const ticker = (input: Record<string, unknown>): string => String(input.symbol ?
 export function lookedForRunBeforeEachDebate(run: RunResult): boolean {
   return run.calls.every((call, i) =>
     call.name !== 'agents_debate'
-    || run.calls.slice(0, i).some(c => c.name === 'research_get' && ticker(c.input) === ticker(call.input)))
+    || run.calls.slice(0, i).some(c => c.name === 'research_get' && c.input.view !== 'history' && ticker(c.input) === ticker(call.input)))
 }
 
 /** The owner is told a debate is running, and that it takes minutes, before the wait starts. */

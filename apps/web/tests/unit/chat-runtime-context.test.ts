@@ -72,9 +72,9 @@ describe('chat.system default — notification and reminder guidance', () => {
     expect(body).toMatch(/confirm/i)
   })
 
-  it('says a finished research run also emails and pushes', () => {
+  it('describes push delivery for a finished research run without promising email', () => {
     const recall = body.slice(body.indexOf('RESEARCH RECALL & ASYNC RUNS'), body.indexOf('Never invent symbols'))
-    expect(recall).toMatch(/email/)
+    expect(recall).not.toMatch(/email/)
     expect(recall).toMatch(/push/)
   })
 })

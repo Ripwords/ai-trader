@@ -41,7 +41,7 @@ describe('parseSlashCommand', () => {
   })
   it('captures the whole rest-of-line as the question for dyp-ask', () => {
     const p = parseSlashCommand('/dyp-ask 拼多多的护城河到底在哪里？')!
-    expect(p.command.tool).toBe('dyp_ask')
+    expect(p.command).toMatchObject({ tool: 'investment_research', preset: 'question' })
     expect(p.args.question).toBe('拼多多的护城河到底在哪里？')
   })
   it('maps /technical-analysis and its /ta alias to the technical_analysis tool', () => {
@@ -54,7 +54,7 @@ describe('parseSlashCommand', () => {
   })
   it('handles news-pulse and thesis-tracker', () => {
     expect(parseSlashCommand('/news-pulse 腾讯')!.command.tool).toBe('news_pulse')
-    expect(parseSlashCommand('/thesis-tracker 拼多多')!.command.tool).toBe('thesis_tracker')
+    expect(parseSlashCommand('/thesis-tracker 拼多多')!.command).toMatchObject({ tool: 'research_get', view: 'history' })
   })
   it('last arg soaks up all remaining tokens (multi-word remainder)', () => {
     // single last arg: all 3 tokens become the symbol
