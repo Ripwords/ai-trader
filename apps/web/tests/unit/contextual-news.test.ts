@@ -134,7 +134,7 @@ describe('getContextualNews, narrowed', () => {
 
 describe('getMacroNews', () => {
   it.each([
-    ['US', ['^GSPC', '^TNX', 'Federal Reserve']],
+    ['US', ['stock market today', 'Treasury yields', 'Federal Reserve', 'inflation data']],
     ['HK', ['^HSI', 'Hang Seng']],
     ['JP', ['^N225', 'Bank of Japan']],
     ['CN', ['000001.SS', 'China stocks']],

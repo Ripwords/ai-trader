@@ -178,7 +178,7 @@ describe('analyst tools', () => {
     const other = { title: 'Treasury yields climb on jobs data', url: 'https://b.com/1', content: 'Bonds' }
     yahooNews.mockImplementation(async (query: string, max: number) => {
       if (query.includes('Federal Reserve')) throw new Error('down')
-      return query === '^GSPC' ? [...copies, other].slice(0, max) : []
+      return query === 'stock market today' ? [...copies, other].slice(0, max) : []
     })
     const d = await dossier()
     const out = await analystTools(tools(), d).news_pulse!.execute!({ symbol: 'US.AMD' }, { toolCallId: '1', messages: [] })

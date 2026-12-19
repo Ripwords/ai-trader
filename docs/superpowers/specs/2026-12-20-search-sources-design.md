@@ -8,7 +8,8 @@ The owner's Tavily plan (1,000 searches a month) was 80% used. They asked: Tavil
 |---|---|
 | `search_web` in chat, and the management search of a research dossier the owner asked for | Tavily, then Brave if it fails |
 | News on a stock (briefs, agents debates, dossiers, `news_pulse`) | Yahoo Finance, by symbol |
-| Market news: US, HK, CN, JP | Yahoo Finance, by index symbol and short topic |
+| Market news: US | Yahoo Finance topics: stock market today, Treasury yields, Federal Reserve, inflation data. The index feeds are mostly stock picks |
+| Market news: HK, CN, JP | Yahoo Finance, by index symbol and short topic |
 | Market news: Malaysia | The Malay Mail Money feed in `headlines.ts`. Yahoo has nothing on it |
 | Market news: Singapore | Yahoo short topic. Often empty, which is an answer and not a gap |
 | Sector and peer news | Yahoo Finance, by peer symbol or a topic of at most three words |

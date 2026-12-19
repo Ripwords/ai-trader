@@ -193,7 +193,7 @@ export function recentNews(items: NewsResult[]): NewsResult[] {
   const oldest = Date.now() - 30 * 24 * HOUR
   const seen = new Set<string>()
   return items.filter(item => {
-    const key = `${item.url} ${item.title}`
+    const key = item.title.toLowerCase()
     if (seen.has(key) || (item.published_date && Date.parse(item.published_date) < oldest)) return false
     seen.add(key)
     return true

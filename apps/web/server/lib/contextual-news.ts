@@ -27,7 +27,8 @@ export interface GetContextualNewsArgs {
 }
 
 const MACRO_QUERIES: Record<Exclude<Market, 'MY'>, readonly string[]> = {
-  US: ['^GSPC', '^TNX', 'Federal Reserve'],
+  // The index feeds are mostly stock picks. These topics bring market reporting.
+  US: ['stock market today', 'Treasury yields', 'Federal Reserve', 'inflation data'],
   HK: ['^HSI', 'Hang Seng'],
   SG: ['Singapore stocks'],
   CN: ['000001.SS', 'China stocks'],
@@ -123,7 +124,7 @@ function interleave(groups: NewsResult[][]): NewsResult[] {
     for (const g of groups) {
       const item = g[i]
       if (!item) continue
-      const key = `${item.url} ${item.title}`
+      const key = item.title.toLowerCase()
       if (seen.has(key)) continue
       seen.add(key)
       out.push(item)

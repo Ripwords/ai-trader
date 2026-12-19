@@ -190,7 +190,7 @@ With **Queue orders for approval** on, an order can arrive a few minutes after t
 
 ### Market and company news
 
-Briefs, research, agent debates and `news_pulse` read Yahoo Finance by symbol and supplement sparse feeds with a company name search when available. Market news uses local indices and short topics, with Malay Mail Money for Malaysia and a topic alone for Singapore. Peer searches and the brief analyst’s follow-ups take a Yahoo symbol or a topic of up to three words.
+Briefs, research, agent debates and `news_pulse` read Yahoo Finance by symbol and supplement sparse feeds with a company name search when available. Market news uses short topics, plus the local index for Hong Kong, China and Japan. Malaysia uses Malay Mail Money. Peer searches and the brief analyst’s follow-ups take a Yahoo symbol or a topic of up to three words.
 
 If a source fails or a stock has no story from the past 30 days, the app tries Brave, then Tavily if Brave is unavailable. Empty market, sector and peer results cost no web searches. The app allows 30 backup searches per Malaysia calendar day across all jobs. Repeating the same lookup within 15 minutes reuses the answer, including an empty one. If the backup is unavailable or the limit is reached, the brief reports a gap. Brave's plan takes one request a second, so its searches wait in line.
 

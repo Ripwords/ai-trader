@@ -33,6 +33,11 @@ afterEach(() => {
 })
 
 describe('Yahoo Finance news', () => {
+  it('keeps one copy of a story carried under two links', async () => {
+    request.mockResolvedValueOnce(rss(item('Asian markets mixed', 'https://a.com/1'), item('Asian Markets Mixed', 'https://b.com/2', day)))
+    expect(await news.yahooNews('^HSI', 5)).toMatchObject([{ url: 'https://a.com/1' }])
+  })
+
   it('searches for an acronym whose symbol feed is empty', async () => {
     search.mockResolvedValueOnce({ news: [{ title: 'OPEC holds output', link: 'https://a.com/o', providerPublishTime: now }] })
     expect(await news.yahooNews('OPEC', 5)).toMatchObject([{ title: 'OPEC holds output' }])
@@ -69,7 +74,7 @@ describe('Yahoo Finance news', () => {
   })
 
   it('skips the extra search for a busy feed and selects a named story before applying the limit', async () => {
-    request.mockResolvedValueOnce(rss(...Array.from({ length: 10 }, (_, i) => item('Other', `https://a.com/${i}`)),
+    request.mockResolvedValueOnce(rss(...Array.from({ length: 10 }, (_, i) => item(`Other ${i}`, `https://a.com/${i}`)),
       item('Nvidia invests', 'https://a.com/nvda', day)))
     expect((await news.stockNews('NVDA', 1, 'Nvidia Corp')).results[0]?.title).toBe('Nvidia invests')
     expect(search).not.toHaveBeenCalled()
