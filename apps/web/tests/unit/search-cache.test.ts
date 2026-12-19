@@ -62,6 +62,11 @@ describe('search provider order', () => {
   })
 })
 
+it('shows Brave text without its highlight tags and entities', async () => {
+  ofetch.mockResolvedValue({ results: [{ title: 'Teak &amp; Thyme', url: 'https://x/a', description: 'Use <strong>cold water</strong> &amp; sugar' }] })
+  expect(await searchWithFallback('news', 'cake', 5)).toMatchObject([{ title: 'Teak & Thyme', content: 'Use cold water & sugar' }])
+})
+
 describe('Brave pacing', () => {
   afterEach(() => { vi.useRealTimers() })
 

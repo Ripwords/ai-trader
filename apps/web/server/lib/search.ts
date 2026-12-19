@@ -1,4 +1,5 @@
 import { ofetch } from 'ofetch'
+import { filingHtmlToText } from './filing-text'
 
 export interface NewsResult {
   title: string
@@ -81,9 +82,9 @@ async function braveSearch(
     ? (raw as BraveNewsResponse).results ?? []
     : (raw as BraveWebResponse).web?.results ?? []
   return items.slice(0, maxResults).map(r => ({
-    title: r.title,
+    title: filingHtmlToText(r.title),
     url: r.url,
-    content: r.description,
+    content: filingHtmlToText(r.description ?? ''),
     published_date: r.page_age || r.age,
   }))
 }
