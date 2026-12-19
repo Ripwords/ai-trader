@@ -63,6 +63,7 @@ export default defineNuxtConfig({
     // running; each job also records a heartbeat Settings shows.
     scheduledTasks: {
       '* * * * *': ['alerts:evaluate', 'reminders:dispatch', 'notify:send', 'briefs:run'],
+      '*/5 * * * *': ['briefs:events'],
       '0 * * * *': ['portfolio:snapshot'],
       '30 22 * * *': ['calls:grade'],
     },

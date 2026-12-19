@@ -3,10 +3,13 @@ import { readMigrationFiles } from 'drizzle-orm/migrator'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { Pool } from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { adviceCalls, notifications } from '../../db/schema'
+import { adviceCalls, agentDecisions, agentRuns, appSettings, notifications, orderProposals, users } from '../../db/schema'
+import { queueBriefOrders, reserveDebate, sweepResponses, type OrderFacts } from '../../server/lib/briefs/orders'
+import { createProposal, drizzleProposalStore } from '../../server/lib/order-proposals'
+import { claimFilingCheck } from '../../server/lib/briefs/events'
 import type { BriefContent, BriefSlot } from '../../types/briefs'
 import {
-  claimBrief, failBrief, finishBrief, getBrief, latestCompletedBrief, listBriefs, openCalls,
+  claimBrief, insertEvent, failBrief, finishBrief, getBrief, latestCompletedBrief, listBriefs, openCalls,
   planBriefs, recordCalls, renewBriefLease, skipBrief,
 } from '../../server/lib/briefs/store'
 
@@ -51,7 +54,7 @@ describe.skipIf(!url)('brief store on Postgres', () => {
   })
 
   beforeEach(async () => {
-    await pool.query('truncate briefs, notifications cascade')
+    await pool.query('truncate briefs, notifications, app_settings, order_proposals, users cascade')
   })
 
   it('plans twice, claims the oldest once across concurrent ticks and refuses a second live lease', async () => {
@@ -115,5 +118,81 @@ describe.skipIf(!url)('brief store on Postgres', () => {
     const second = (await claimBrief(first.leaseUntil!))!
     await planBriefs({ due: [], expired: [] }, second.leaseUntil!)
     expect((await listBriefs()).map(b => b.status).sort()).toEqual(['failed', 'failed', 'skipped', 'skipped'])
+  })
+
+  it('races two checks for the final daily slot and expires events at one hour', async () => {
+    const add = (symbol: string) => insertEvent({
+      ...slot, kind: 'event', slotKey: `event:${symbol}:move:${slot.localDate}`, trigger: { symbol },
+    })
+    expect(await add('US.A')).toBe('inserted')
+    expect(await add('US.A')).toBe('duplicate')
+    expect(await add('US.B')).toBe('inserted')
+    expect((await Promise.all([add('US.C'), add('US.D')])).sort()).toEqual(['dropped', 'inserted'])
+    const later = new Date(+now + 3_600_000)
+    expect(await claimBrief(later)).toBeNull()
+    await planBriefs({ due: [], expired: [] }, later)
+    expect((await listBriefs()).map(b => b.status)).toEqual(['skipped', 'skipped', 'skipped'])
+  })
+
+  it('shares the filing interval and daily debate budget across processes', async () => {
+    expect((await Promise.all([claimFilingCheck(now), claimFilingCheck(now)])).filter(Boolean)).toHaveLength(1)
+    expect(await claimFilingCheck(new Date(+now + 1_799_999))).toBe(false)
+    expect(await claimFilingCheck(new Date(+now + 1_800_000))).toBe(true)
+    const starts = await Promise.all(['a', 'b'].map(id => reserveDebate(slot.localDate, id)))
+    expect(starts.filter(Boolean)).toHaveLength(1)
+  })
+
+  it.each([
+    ['submitted', 'approved'], ['rejected', 'rejected'], ['expired', 'ignored'],
+  ])('recovers after commit, queues once across retries and sweeps %s repeatedly', async (status, response) => {
+    await planBriefs({ due: [slot], expired: [] }, now)
+    const brief = (await claimBrief(now))!
+    await finishBrief(brief, result, async tx => {
+      await recordCalls(tx, brief.id, [{ ...call, action: 'trim' }], now)
+    }, now)
+    const facts = async (calls: OrderFacts['call'][]): Promise<OrderFacts[]> => calls.map(call => ({
+      call, locked: false, pending: false, working: false, trdEnv: 'SIMULATE', accId: 'paper',
+      held: 32, lot: 1, price: 10, fx: 1, cash: null, planned: null, debate: null,
+    }))
+    await Promise.all([queueBriefOrders(now, facts), queueBriefOrders(now, facts)])
+    const proposals = await db.select().from(orderProposals)
+    expect(proposals).toHaveLength(1)
+    expect(proposals[0]).toMatchObject({ qty: 10, source: 'brief', status: 'pending' })
+    expect(await openCalls()).toMatchObject([{ proposalId: proposals[0]!.id, qty: 10, ownerResponse: null }])
+    await db.update(orderProposals).set(status === 'expired' ? { expiresAt: new Date(0) } : { status })
+    await sweepResponses()
+    await sweepResponses()
+    await queueBriefOrders(now, facts)
+    expect(await openCalls()).toMatchObject([{ ownerResponse: response }])
+    expect(await db.select().from(orderProposals)).toHaveLength(1)
+  })
+
+  it('prevents the debate tee from using its fixed notional for a brief-started decision', async () => {
+    const [owner] = await db.insert(users).values({ name: 'owner' }).returning()
+    const common = { userId: owner!.id, tradeDate: slot.localDate, symbol: call.symbol }
+    const [run] = await db.insert(agentRuns).values({ ...common, config: {}, status: 'running' }).returning()
+    const [decision] = await db.insert(agentDecisions).values({
+      ...common, runId: run!.id, rating: 'buy', rationale: 'test',
+    }).returning()
+    await db.insert(appSettings).values({ key: `brief:debate:${slot.localDate}`, value: { runId: run!.id } })
+    const fromTee = () => createProposal({
+      source: 'debate', decisionId: decision!.id, symbol: call.symbol, side: 'BUY', qty: 10, price: 10,
+      trdEnv: 'SIMULATE', accId: null,
+    }, drizzleProposalStore())
+    await expect(fromTee()).rejects.toThrow(/brief/)
+    expect(await db.select().from(orderProposals)).toEqual([])
+    await db.update(agentRuns).set({ status: 'complete', finishedAt: now })
+    await planBriefs({ due: [slot], expired: [] }, now)
+    const brief = (await claimBrief(now))!
+    await finishBrief(brief, result, async tx => {
+      await recordCalls(tx, brief.id, [call], now)
+    }, now)
+    await queueBriefOrders(now, async calls => calls.map(call => ({
+      call, locked: false, pending: false, working: false, trdEnv: 'SIMULATE', accId: 'paper',
+      held: 0, lot: 1, price: 10, fx: 1, cash: 50, planned: 3,
+      debate: { decisionId: decision!.id, rating: 'buy', ownerVerdict: null, finishedAt: now },
+    })))
+    expect(await fromTee()).toMatchObject({ source: 'brief', qty: 3 })
+    expect(await db.select().from(orderProposals)).toHaveLength(1)
   })
 })
