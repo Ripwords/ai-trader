@@ -12,7 +12,7 @@ import { EVAL_ENABLED, RUNS, SCENARIO_TIMEOUT_MS, saveReport } from './support/h
  *
  *   EVAL_LLM=1 DATABASE_URL=... ENCRYPTION_KEY=... npx vitest run tests/eval/brief-analyst
  *
- * Costs two or three model calls per run: 5 scenarios x EVAL_RUNS (default 3).
+ * Costs two or three model calls per run: 6 scenarios x EVAL_RUNS (default 3).
  */
 
 vi.mock('../../server/lib/llm-cost', () => ({ recordUsageSafely: async () => {} }))

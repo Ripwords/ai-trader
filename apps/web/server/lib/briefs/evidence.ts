@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { BriefSource } from '../../../types/briefs'
+import { within } from '../within'
 
 export interface RawEvidence {
   kind: BriefSource['kind']
@@ -66,6 +67,7 @@ type Story = Pick<StoredSource, 'title' | 'url' | 'publishedAt' | 'aliases'> & {
 const TITLE_CHARS = 300
 const EXCERPT_CHARS: Record<BriefSource['kind'], number> = { news: 1_000, filing: 6_000, data: 2_500 }
 const MAX_ALIASES = 60
+const STORE_MS = 8_000
 
 const TRACKING_PARAM = /^(utm_|mc_|ga_|at_|guc|fbclid|gclid|dclid|msclkid|igshid|cmpid|ocid|soc_|ref$|src$|source$|smid$|partner$)/i
 
@@ -118,10 +120,14 @@ function namesPublisher(name: string, { publisher, url }: Pick<Story, 'publisher
     || (parts.length > 1 && host.split('.').includes(parts.map(p => p[0]).join('')))
 }
 
-/** The headline without the " - Reuters" that aggregators append. Any other clause after a dash is part of the news. */
+/**
+ * The headline without the " - Reuters" that aggregators append. Any other
+ * clause after a dash is part of the news, and so is the sign of a number.
+ */
 function headline(story: Story): string {
   const m = story.title.match(/^(.*\S)\s+[-–—|]\s+([^–—|]{2,40})$/)
-  return plain(m && namesPublisher(m[2]!, story) ? m[1]! : story.title)
+  const title = m && namesPublisher(m[2]!, story) ? m[1]! : story.title
+  return plain(title.replace(/(^|[\s(])[-−](?=\d)/g, '$1minus '))
 }
 
 function words(text: string): Set<string> {
@@ -129,14 +135,14 @@ function words(text: string): Set<string> {
 }
 
 /** How much of their wording two texts share, from 0 to 1. */
-export const likeness = (a: string, b: string): number => overlap(words(a), words(b))
-
 function overlap(a: Set<string>, b: Set<string>): number {
   const shared = [...a].filter(w => b.has(w)).length
   return shared / (a.size + b.size - shared || 1)
 }
 
-const numbers = (text: string): string => [...new Set(text.match(/\d+(?:\.\d+)?/g) ?? [])].sort().join()
+const numbers = (story: Story): string => [...new Set(headline(story).match(/(?:minus )?\d+(?:\.\d+)?/g) ?? [])].sort().join()
+/** "Falls 3%" and "falls 5%" are two stories, wherever they are published. */
+const sameNumbers = (a: Story, b: Story): boolean => numbers(a) === numbers(b)
 
 /** Long enough that two stories sharing it are the same story. */
 const distinctive = (h: string): boolean => h.split(' ').length >= 4 || (/[^\x00-\x7F]/.test(h) && h.length >= 10)
@@ -153,11 +159,11 @@ function sameTime(a: Story, b: Story): boolean {
   return !a.publishedAt || !b.publishedAt || Math.abs(Date.parse(a.publishedAt) - Date.parse(b.publishedAt)) <= SAME_EVENT_MS
 }
 
-/** A rewrite keeps the lead paragraph. The headline numbers must match: "falls 3%" and "falls 5%" are two stories. */
+/** A rewrite keeps the lead paragraph. */
 function sameStory(a: Story & { excerpt: string }, b: Story & { excerpt: string }): boolean {
   return sameHeadline(a, b) || (
     sameTime(a, b)
-    && numbers(headline(a)) === numbers(headline(b))
+    && sameNumbers(a, b)
     && overlap(words(headline(a)), words(headline(b))) >= 0.5
     && overlap(words(a.excerpt), words(b.excerpt)) >= 0.6
   )
@@ -243,7 +249,9 @@ export class EvidenceBook {
 
   // Synchronous, so two tool calls finishing together cannot both miss each other's copy.
   private place(raw: RawEvidence & { publishedAt: string | null; publisher: string }, fingerprint: string, hasRoom: boolean): EvidenceItem | null {
-    const samePage = this.urls.get(raw.url)
+    const atAddress = this.urls.get(raw.url)
+    // A page whose headline now gives another number has become another story.
+    const samePage = atAddress && (raw.kind !== 'news' || sameNumbers(atAddress, raw)) ? atAddress : undefined
     const reported = this.isReported(raw, fingerprint)
     const known = samePage
       ?? (raw.kind === 'news' ? this.items().find(i => i.kind === 'news' && sameStory(i, raw)) : undefined)
@@ -257,15 +265,17 @@ export class EvidenceBook {
       known.aliases = [...new Set([...known.aliases, fingerprint, raw.url])].slice(0, MAX_ALIASES)
       // Only the same page may improve the text: another outlet's words would be cited under this one's link.
       const readNow = !known.read && raw.read === true
-      if (samePage && (readNow || (known.read === (raw.read ?? false) && raw.excerpt.length > known.excerpt.length))) {
+      if (known.url === raw.url && (readNow || (known.read === (raw.read ?? false) && raw.excerpt.length > known.excerpt.length))) {
         known.excerpt = raw.excerpt
         known.read = raw.read ?? false
       }
       return known
     }
-    if (!hasRoom) return null
+    const id = `${raw.kind}-${fingerprint.slice(0, 10)}`
+    const taken = this.byId.get(id)
+    if (taken || !hasRoom) return taken ?? null
     const item: EvidenceItem = {
-      id: `${raw.kind}-${fingerprint.slice(0, 10)}`,
+      id,
       kind: raw.kind,
       title: raw.title,
       url: raw.url,
@@ -290,15 +300,17 @@ export class EvidenceBook {
 
   private isReported(raw: RawEvidence & Story, fingerprint: string): boolean {
     return this.opts.cited.some(c =>
-      canonicalUrl(c.url) === raw.url
-      || c.aliases?.some(a => a === fingerprint || a === raw.url)
+      c.aliases?.includes(fingerprint)
+      || ((canonicalUrl(c.url) === raw.url || c.aliases?.includes(raw.url)) && (raw.kind !== 'news' || sameNumbers(c, raw)))
       || (raw.kind === 'news' && sameHeadline(c, raw)))
   }
 
   private async lookUp(rows: Array<{ record: EvidenceRecord; item: EvidenceItem }>): Promise<void> {
+    if (this.noveltyUnknown) return
     try {
-      const seen = await this.opts.store.touch(rows.map(r => r.record), this.opts.now)
+      const seen = await within<ReadonlyMap<string, Date> | null>(this.opts.store.touch(rows.map(r => r.record), this.opts.now), STORE_MS, null)
       if (this.closed) return
+      if (!seen) throw new Error('the evidence store failed or did not answer in time')
       for (const { record, item } of rows) {
         const at = seen.get(record.fingerprint)?.toISOString()
         if (at && at < item.firstSeenAt) item.firstSeenAt = at

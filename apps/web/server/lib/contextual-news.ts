@@ -125,6 +125,8 @@ function interleave<T>(groups: T[][]): T[] {
 export interface MacroNews {
   results: NewsResult[]
   failed: boolean
+  /** Some searches failed and others answered. */
+  partial?: true
 }
 
 const MACRO_TTL_MS = 10 * 60 * 1000
@@ -142,7 +144,5 @@ export async function getMacroNews(market: Market): Promise<MacroNews> {
   if (!anyFailed) {
     macroCache.set(market, { at: Date.now(), data: results })
   }
-  // Partial macro outage that still returns data is not surfaced as a failure;
-  // cache is still skipped so it retries next call.
-  return { results, failed: anyFailed && results.length === 0 }
+  return { results, failed: anyFailed && results.length === 0, ...(anyFailed && results.length > 0 ? { partial: true } : {}) }
 }

@@ -8,9 +8,10 @@ import { buildPlanningSummary, type PlanningSettings, type PlanningSummary } fro
 import type { NewsResult } from '../search'
 import type { RecentFiling } from '../sec-edgar'
 import { untilAborted, within } from '../within'
-import { toYahooSymbol } from '../yahoo'
+import { toYahooSymbol, type FinancialMetrics } from '../yahoo'
 import { EvidenceBook, parseWhen, type EvidenceStore, type RawEvidence } from './evidence'
 import { symbolKey } from './listing'
+import { describeDebate, describeValuation, type LatestDebate } from './valuation'
 
 /** What the analyst is asked for: the part of a claimed brief it needs. */
 export interface BriefRequest {
@@ -62,6 +63,10 @@ export interface GatherSources {
   filingText(filing: RecentFiling): Promise<string>
   /** Null for a security with no earnings, such as an ETF. */
   earnings(symbol: string): Promise<EarningsSurprise | null>
+  /** Valuation, growth and quality figures of a company, or the few that a fund has. */
+  fundamentals(symbol: string): Promise<FinancialMetrics>
+  /** Null when no debate about the symbol ever completed. */
+  debate(symbol: string): Promise<LatestDebate | null>
   fedReleases(since: Date): Promise<FedRelease[]>
 }
 
@@ -72,6 +77,8 @@ export interface GatherDeps {
   now: Date
   /** Aborted when the brief's lease is gone. Gathering then rejects at once. */
   signal?: AbortSignal
+  /** When the analysis must be over, in epoch milliseconds. Gathering starts no read that leaves it no time. */
+  deadline?: number
 }
 
 export interface Quote {
@@ -109,8 +116,8 @@ export interface Dossier {
   quotes: Map<string, Quote>
   /** Symbols looked up or raised by a trigger. A brief may name them, not make a call on them. */
   mentions: Set<string>
-  /** Company names by symbol, as the tracker has them. */
-  names: ReadonlyMap<string, string>
+  /** Company names by symbol, from the tracker and from quotes looked up. */
+  names: Map<string, string>
   book: EvidenceBook
   gaps: string[]
 }
@@ -138,6 +145,7 @@ const ACCOUNTS_MS = 45_000
 const NEWS_MS = 25_000
 const FILINGS_MS = 25_000
 const EARNINGS_MS = 15_000
+const FUNDAMENTALS_MS = 20_000
 /** No per-holding read starts after this, so one slow provider cannot use up the brief's time. */
 const HOLDINGS_BUDGET_MS = 120_000
 
@@ -240,13 +248,20 @@ function inScope(brief: BriefRequest, positions: readonly InvestmentPosition[]):
 /**
  * Each holding's part of the total move: its change over the value the
  * covered holdings had at the previous close. Weights are already in one
- * currency, so they convert the change too.
+ * currency, so any holding with one gives the rate for all in its currency,
+ * one that fell to nothing included.
  */
 function moversOf(inv: InvestmentPortfolio | null): Mover[] {
+  const rates = new Map(inv?.total_market_value_reporting ? [[inv.reporting_currency, 100 / inv.total_market_value_reporting]] : [])
+  for (const p of inv?.positions ?? []) if (p.currency && p.weight_pct !== null && p.market_value > 0) rates.set(p.currency, p.weight_pct / p.market_value)
   const moves = (inv?.positions ?? []).map((p) => {
-    const known = p.weight_pct !== null && p.day_change_value !== null && p.market_value > 0
-    const change = known ? p.weight_pct! * p.day_change_value! / p.market_value : null
-    return { symbol: p.symbol, changePct: p.day_change_pct, change, before: change === null ? 0 : p.weight_pct! - change }
+    const rate = p.currency ? rates.get(p.currency) : undefined
+    const known = rate !== undefined && p.day_change_value !== null
+    return {
+      symbol: p.symbol, changePct: p.day_change_pct,
+      change: known ? rate * p.day_change_value! : null,
+      before: known ? rate * (p.market_value - p.day_change_value!) : 0,
+    }
   })
   const totalBefore = moves.reduce((sum, m) => sum + m.before, 0)
   return moves
@@ -266,11 +281,13 @@ function citedBefore(previous: readonly PreviousBrief[]) {
 /** Reads everything a brief rests on. Throws only when aborted: what could not be read is named in `gaps`. */
 export async function gather(request: BriefRequest, deps: GatherDeps): Promise<Dossier> {
   const brief: BriefRequest = request.trigger?.symbol ? { ...request, trigger: { ...request.trigger, symbol: symbolKey(request.trigger.symbol) } } : request
-  const { sources, history, now, signal } = deps
+  const { sources, history, now, signal, deadline = Infinity } = deps
   /** The answer in a box, so that a read answering null differs from one that failed. Null: failed or too late. */
   const attempt = async <T>(work: () => Promise<T>, ms: number): Promise<{ value: T } | null> => {
     signal?.throwIfAborted()
-    return untilAborted(within<{ value: T } | null>(Promise.resolve().then(work).then(value => ({ value })), ms, null), signal)
+    const left = Math.min(ms, deadline - Date.now())
+    if (left <= 0) return null
+    return untilAborted(within<{ value: T } | null>(Promise.resolve().then(work).then(value => ({ value })), left, null), signal)
   }
   const gaps: string[] = [...(brief.knownGaps ?? [])]
   const read = async <T>(work: () => Promise<T>, ms: number, gap: string): Promise<T | null> => {
@@ -329,7 +346,7 @@ export async function gather(request: BriefRequest, deps: GatherDeps): Promise<D
   const upcoming: Dossier['upcoming'] = []
   const scope = inScope(brief, investments?.positions ?? [])
   const searched = scope.slice(0, MAX_HOLDINGS_SEARCHED)
-  if (searched.length < scope.length) gaps.push(`News, filings and earnings were checked for ${searched.length} of ${scope.length} holdings, the ones that weigh most today.`)
+  if (searched.length < scope.length) gaps.push(`News, filings, earnings and valuation were checked for ${searched.length} of ${scope.length} holdings, the ones that weigh most today.`)
   const movedMost = searched
     .filter(s => Math.abs(quotes.get(s)?.changePct ?? 0) >= FOCUS_MOVE_PCT)
     .slice(0, MAX_FOCUS)
@@ -338,9 +355,11 @@ export async function gather(request: BriefRequest, deps: GatherDeps): Promise<D
   const markets = [...new Set(brief.market ? [brief.market] : searched.map(marketOf).filter(m => m !== null))]
   if (markets.length === 0) markets.push('US')
 
-  const failed = { news: [] as string[], angles: [] as string[], filings: [] as string[], texts: [] as string[], earnings: [] as string[] }
+  const failed = { news: [] as string[], angles: [] as string[], filings: [] as string[], texts: [] as string[], earnings: [] as string[], fundamentals: [] as string[], debates: [] as string[] }
   let textsLeft = MAX_FILING_TEXTS
-  const stopStartingAt = Date.now() + HOLDINGS_BUDGET_MS
+  const stopStartingAt = Math.min(Date.now() + HOLDINGS_BUDGET_MS, deadline)
+  const metrics = new Map<string, FinancialMetrics>()
+  const reports = new Map<string, EarningsSurprise>()
 
   const readNews = async (symbol: string) => {
     const companyName = names.get(symbol)
@@ -360,7 +379,7 @@ export async function gather(request: BriefRequest, deps: GatherDeps): Promise<D
       let wasRead = false
       if (/^[86]-K/.test(f.form) && textsLeft > 0) {
         textsLeft -= 1
-        const text = await attempt(() => sources.filingText(f), FILINGS_MS)
+        const text = Date.now() < stopStartingAt ? await attempt(() => sources.filingText(f), FILINGS_MS) : null
         if (text) {
           excerpt = text.value
           wasRead = true
@@ -379,6 +398,7 @@ export async function gather(request: BriefRequest, deps: GatherDeps): Promise<D
     if (!got) failed.earnings.push(symbol)
     const e = got?.value
     if (!e) return
+    reports.set(symbol, e)
     const soon = e.next_earnings_date !== null && Date.parse(e.next_earnings_date) - now.getTime() <= EARNINGS_SOON_DAYS * DAY_MS
     const recent = e.latest?.days_since_report != null && e.latest.days_since_report <= EARNINGS_RECENT_DAYS
     if (soon) upcoming.push({ symbol, date: e.next_earnings_date! })
@@ -388,10 +408,29 @@ export async function gather(request: BriefRequest, deps: GatherDeps): Promise<D
     }
   }
 
+  const readFundamentals = async (symbol: string) => {
+    const got = await attempt(() => sources.fundamentals(symbol), FUNDAMENTALS_MS)
+    if (got) metrics.set(symbol, got.value)
+    else failed.fundamentals.push(symbol)
+  }
+
+  const readDebate = async (symbol: string) => {
+    const got = await attempt(() => sources.debate(symbol), DATABASE_MS)
+    if (!got) failed.debates.push(symbol)
+    if (!got?.value) return
+    const excerpt = describeDebate(got.value, now)
+    book.addData({
+      id: `data-debate-${symbol}`, title: `The app's latest research debate on ${ticker(symbol)}`, url: `/research/${encodeURIComponent(symbol)}?run=${encodeURIComponent(got.value.runId)}`,
+      excerpt, withoutAmounts: excerpt, symbols: [symbol],
+    })
+  }
+
   await Promise.all([
+    eachLimited(searched, PARALLEL_READS, readDebate),
     eachLimited(markets, PARALLEL_READS, async (market) => {
       const got = await attempt(() => sources.macroNews(market), NEWS_MS)
       if (!got || got.value.failed) gaps.push(`Market news for ${market} could not be read.`)
+      else if (got.value.partial) gaps.push(`Market news for ${market} could only be partly read.`)
       if (got) await book.add(newsEvidence(got.value.results, [], now, true), NEWS_PER_FOCUS)
     }),
     read(() => sources.fedReleases(new Date(now.getTime() - FED_DAYS * DAY_MS)), FILINGS_MS, 'Federal Reserve releases could not be read.').then(async (releases) => {
@@ -399,7 +438,7 @@ export async function gather(request: BriefRequest, deps: GatherDeps): Promise<D
       await book.add((releases ?? []).map(r => ({ kind: 'filing', title: r.title, url: r.url, excerpt: r.text ?? 'Only the title could be read.', read: r.text !== null, macro: true, symbols: [], publisher: 'Federal Reserve', publishedAt: r.publishedAt })))
     }),
     eachLimited(
-      ([[readNews, failed.news], [readFilings, failed.filings], [readEarnings, failed.earnings]] as const)
+      ([[readFundamentals, failed.fundamentals], [readNews, failed.news], [readFilings, failed.filings], [readEarnings, failed.earnings]] as const)
         .flatMap(([job, missed]) => searched.map(symbol => ({ job, missed, symbol }))),
       PARALLEL_READS,
       async ({ job, missed, symbol }) => {
@@ -409,11 +448,18 @@ export async function gather(request: BriefRequest, deps: GatherDeps): Promise<D
     ),
   ])
 
+  for (const [symbol, m] of metrics) {
+    const excerpt = describeValuation(m, quotes.get(symbol), reports.get(symbol))
+    book.addData({ id: `data-valuation-${symbol}`, title: `${ticker(symbol)} valuation, growth and quality (Yahoo)`, url: `/research/${symbol}`, excerpt, withoutAmounts: excerpt, symbols: [symbol] })
+  }
+
   if (failed.news.length) gaps.push(`News could not be read for ${nameList(failed.news)}.`)
   if (failed.angles.length) gaps.push(`Sector and peer news could not be read for ${nameList(failed.angles)}.`)
   if (failed.filings.length) gaps.push(`Company filings could not be read for ${nameList(failed.filings)}.`)
   if (failed.texts.length) gaps.push(`The text of a new filing could not be read for ${nameList([...new Set(failed.texts)])}.`)
   if (failed.earnings.length) gaps.push(`Earnings dates and results could not be read for ${nameList(failed.earnings)}.`)
+  if (failed.fundamentals.length) gaps.push(`Valuation and quality figures could not be read for ${nameList(failed.fundamentals)}.`)
+  if (failed.debates.length) gaps.push(`The latest research debate could not be read for ${nameList(failed.debates)}.`)
   if (searched.some(s => marketOf(s) !== 'US')) gaps.push('Company filings are checked for US-listed holdings only.')
   if (book.noveltyUnknown) gaps.push('The record of earlier stories could not be read, so old news may be shown as new.')
 
@@ -455,6 +501,24 @@ export function liveSources(): GatherSources {
         if (err instanceof Error && /no fundamentals data/i.test(err.message)) return null
         throw err
       })
+    },
+    fundamentals: async (symbol) => {
+      const { getFinancialMetrics } = await import('../yahoo')
+      const m = await getFinancialMetrics(symbol)
+      // It answers with empty figures instead of throwing.
+      if (m.quote_type === null) throw new Error(`no fundamentals for ${symbol}`)
+      return m
+    },
+    debate: async (symbol) => {
+      const [{ getLatestRunForSymbol, getRunVerdict }, { getOwnerId }] = await Promise.all([import('../agents/runs-query'), import('../../db/repo')])
+      const owner = await getOwnerId()
+      const run = await getLatestRunForSymbol(owner, symbol)
+      if (run?.status !== 'complete' || !run.rating || !run.finishedAt) return null
+      const verdict = await getRunVerdict(owner, run.runId)
+      return {
+        runId: run.runId, rating: run.rating, cappedFrom: run.originalRating, finishedAt: run.finishedAt,
+        ownerVerdict: verdict && verdict.rating !== null ? verdict.owner_verdict : null,
+      }
     },
     fedReleases: async since => (await import('../fed-releases')).getFedReleases(since),
   }

@@ -16,6 +16,10 @@ describe('parseListing', () => {
     for (const raw of ['^HSI', 'GC=F', 'BTC-USD', 'GF_KWSP', 'HK.800000', 'US..SPX']) expect(parseListing(raw).kind, raw).toBe('other')
     expect(symbolKey('gf_kwsp')).toBe('GF_KWSP')
   })
+  it('takes only ordinary security codes as listings, whatever prefix a future, a pair or an index is given', () => {
+    for (const raw of ['US.GC=F', 'US.BTC-USD', '000300.SS', 'SH.000300', 'SZ.399001', 'US.AAPL261218C200000', 'MY.FCPO=F']) expect(parseListing(raw).kind, raw).not.toBe('listed')
+    for (const raw of ['SH.510300', 'SZ.000001', 'SZ.159919', 'US.BF.B', 'US.A']) expect(parseListing(raw).kind, raw).toBe('listed')
+  })
   it('knows a ticker written without its market', () => {
     expect(parseListing('SPY')).toMatchObject({ bare: true })
     expect(parseListing('US.SPY')).toMatchObject({ bare: false })

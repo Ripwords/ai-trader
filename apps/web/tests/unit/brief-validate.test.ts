@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { BriefContent } from '../../types/briefs'
 import { gather, type GatherSources } from '../../server/lib/briefs/gather'
-import { stakeOf, validateBrief } from '../../server/lib/briefs/validate'
+import { salvageBrief, stakeOf, validateBrief } from '../../server/lib/briefs/validate'
 import { MORNING, NOW, content, emptyHistory, investments, memoryEvidenceStore, netWorth, position, quietSources, tracked } from '../fixtures/briefs'
 
 type Call = BriefContent['calls'][number]
@@ -71,9 +71,9 @@ describe('validateBrief', () => {
   })
 
   it('rejects a price that contradicts the quote, and leaves other amounts alone', async () => {
-    const wrong = ['The stock trades at $150.', 'It closed at US$1,000.50 and has room.', 'At a share price of $12 it is cheap.', 'NVDA last traded at 999 USD.', 'Nvidia shares closed at $150.', 'Its share price is $150.']
+    const wrong = ['NVDA last traded at 999 USD.', 'Nvidia shares closed at $150.', 'Nvidia\'s share price is $150.']
     for (const reason of wrong) expect(await errorsFor({ calls: [call({ reason })] }), reason).toEqual([expect.stringMatching(/price/)])
-    const fine = ['The stock trades at $101.20.', 'Capex is now $50 billion.', 'It is now $5.5bn a quarter.', 'The offer is $150 a share.', 'It trades at 30 times earnings.',
+    const fine = ['NVDA trades at $101.20.', 'Gold was the hedge. It traded at US$2,800 as Nvidia rose 2%.', 'Reassess if NVDA trades at $80.', 'Capex is now $50 billion.', 'It is now $5.5bn a quarter.', 'The offer is $150 a share.', 'It trades at 30 times earnings.',
       'USD/MYR traded at RM4.50.', 'Gold rallied and traded at US$2,800.', 'Gold traded at US$2,800 while Nvidia rose 2%.', 'The stock closed at HK$420 in Hong Kong.', 'AMD stock trades at $210.', 'AMD\'s share price is $210.']
     for (const reason of fine) expect(await errorsFor({ calls: [call({ reason })] }), reason).toEqual([])
   })
@@ -103,9 +103,7 @@ describe('validateBrief', () => {
     const d = await dossier({}, MORNING)
     const input = content({ calls: [call()] })
     expect(validateBrief(input, d).errors).toEqual([expect.stringMatching(/US\.AMZN/)])
-    const filled = validateBrief(input, d, { last: true })
-    expect(filled.errors).toEqual([])
-    expect(filled.content!.calls[1]).toMatchObject({ symbol: 'US.AMZN', action: 'no_view' })
+    expect(salvageBrief(input, d)!.calls[1]).toMatchObject({ symbol: 'US.AMZN', action: 'no_view' })
   })
 
   it('lowers a "confirmed" that only news supports, and clears "new" on a story already reported', async () => {
@@ -158,6 +156,26 @@ describe('validateBrief', () => {
     expect(errors('add', 'data-position-US.NVDA')).toEqual([expect.stringMatching(/own position/)])
   })
 
+  it('takes a company name from a verified quote, and an unrelated story for neither a call nor "reported"', async () => {
+    const d = await dossier({ investments: async () => investments([position('US.AMD'), position('US.A')]), netWorth: async () => netWorth([]) })
+    d.names.set('US.AMD', 'Advanced Micro Devices, Inc.')
+    const [named, apple] = await d.book.add([
+      { kind: 'news', title: 'Advanced Micro Devices wins major contract', url: 'https://a.com/1', excerpt: 'x', symbols: [] },
+      { kind: 'news', title: 'A new product launch for Apple', url: 'https://a.com/2', excerpt: 'x', symbols: [] },
+    ])
+    expect(validateBrief(content({ calls: [call({ symbol: 'US.AMD', action: 'add', sourceIds: [named!.id] })] }), d).errors).toEqual([])
+    expect(validateBrief(content({ calls: [call({ symbol: 'US.A', action: 'add', sourceIds: [apple!.id] })] }), d).errors.join()).toMatch(/nothing about US\.A/)
+    const level = (id: string) => validateBrief(content({ developments: [development({ symbols: ['US.AMD'], sourceIds: [id] })] }), d).content!.developments[0]!.evidence
+    expect([level(named!.id), level(apple!.id)]).toEqual(['reported', 'speculative'])
+  })
+
+  it('makes a call only on an ordinary security', async () => {
+    const d = await dossier({ investments: async () => investments([position('US.NVDA270115C200000')]) })
+    d.quotes.set('US.GC=F', { price: 100, previousClose: null, currency: 'USD', changePct: null })
+    expect(validateBrief(content({ calls: [call({ symbol: 'US.GC=F', action: 'buy' })] }), d).errors.join()).toMatch(/ordinary/)
+    expect(validateBrief(content({ calls: [call({ symbol: 'US.NVDA270115C200000', action: 'sell' })] }), d).errors.join()).toMatch(/ordinary/)
+  })
+
   it('sees two spellings of one listing as one holding', async () => {
     const d = await dossier({ investments: async () => investments([position('HK.00700', { currency: 'HKD' })]) })
     const own = { sourceIds: ['data-position-HK.00700'] }
@@ -198,48 +216,76 @@ describe('validateBrief', () => {
   })
 
   describe('on the last try', () => {
-    const last = async (over: Partial<BriefContent>, brief: typeof MORNING | typeof CLOSE = CLOSE) => validateBrief(content(over), await dossier({}, brief), { last: true })
+    const last = async (over: Partial<BriefContent>, brief: typeof MORNING | typeof CLOSE = CLOSE) => ({ content: salvageBrief(content(over), await dossier({}, brief)) })
 
     it('drops a bad development and keeps the rest, and says so', async () => {
       const r = await last({ developments: [development({ title: 'Nvidia admits a large accounting fraud', sourceIds: ['news-fake'] }), development({ title: 'Good' })] })
-      expect(r.errors).toEqual([])
       expect(r.content!.developments.map(x => x.title)).toEqual(['Good'])
       expect(r.content!.gaps).toEqual([expect.stringMatching(/left out.*1 development/)])
     })
 
     it('turns a bad call on a holding into no_view, and drops one on anything else', async () => {
-      const r = await last({ calls: [call({ action: 'buy' }), call({ symbol: 'US.FAKE' })] })
-      expect(r.content!.calls).toEqual([expect.objectContaining({ symbol: 'US.NVDA', action: 'no_view', sourceIds: [] })])
+      const r = await last({ calls: [call({ action: 'buy' }), call({ symbol: 'US.FAKE' }), call({ symbol: 'US.AMZN', sourceIds: ['data-position-US.AMZN'] })] })
+      expect(r.content!.calls.slice(1)).toEqual([expect.objectContaining({ symbol: 'US.NVDA', action: 'no_view', sourceIds: [] })])
       expect(r.content!.gaps).toEqual([expect.stringMatching(/2 calls/)])
     })
 
     it('gives no view where the answer contradicts itself', async () => {
-      const r = await last({ calls: [call({ action: 'sell' }), call({ symbol: 'NVDA', action: 'hold' })] })
+      const r = await last({ calls: [call({ action: 'sell' }), call({ symbol: 'NVDA', action: 'hold' })], developments: [development({ title: 'Amazon holds steady', symbols: ['US.AMZN'], sourceIds: ['data-position-US.AMZN'] })] })
       expect(r.content!.calls.map(c => c.action)).toEqual(['no_view'])
     })
 
-    it('removes only the offending sentence from the summary', async () => {
-      const r = await last({ summary: 'A calm day. NVDA closed at $150. Rates held.' })
-      expect(r.content!.summary).toBe('A calm day. Rates held.')
+    it('keeps the model\'s headline and summary while nothing was rejected', async () => {
+      const r = await last({ headline: 'A calm day', summary: 'Rates held.', calls: [call()] })
+      expect(r.content).toMatchObject({ headline: 'A calm day', summary: 'Rates held.' })
     })
 
-    it('does not leave a dropped story in the headline', async () => {
-      const r = await last({
-        headline: 'Nvidia admits large accounting fraud', summary: 'Nvidia admits a large accounting fraud. Amazon was flat.',
-        developments: [development({ title: 'Nvidia admits a large accounting fraud', sourceIds: ['news-fake'] }), development({ title: 'Amazon holds steady', symbols: ['US.AMZN'], sourceIds: ['data-position-US.AMZN'] })],
+    describe('writes the headline and summary itself once anything was rejected', () => {
+      const selling = { headline: 'Sell Nvidia now', summary: 'Sell NVDA now because demand has collapsed.' }
+      const amazon = development({ title: 'Amazon holds steady', symbols: ['US.AMZN'], sourceIds: ['data-position-US.AMZN'] })
+      const bad: Array<[string, Record<string, unknown>]> = [
+        ['a rejected call', { ...selling, calls: [call({ action: 'sell', sourceIds: ['news-fake'] })], developments: [amazon] }],
+        ['a rejected development', { ...selling, developments: [development({ title: 'Nvidia demand collapses', sourceIds: ['news-fake'] }), amazon] }],
+        ['a malformed development', { ...selling, developments: [development({ sourceIds: [] }), amazon] }],
+        ['a malformed call', { ...selling, calls: [{ ...call(), action: 'short' }], developments: [amazon] }],
+        ['a wrong price in the headline', { headline: 'NVDA trades at $150', summary: 'Sell now.', developments: [amazon] }],
+        ['a missing summary', { ...selling, summary: undefined, developments: [amazon] }],
+      ]
+      it.each(bad)('after %s', async (_, input) => {
+        const r = { content: salvageBrief({ ...content(), ...input }, await dossier()) }
+        expect(r.content!.headline).toBe('Amazon holds steady')
+        expect(r.content!.summary).toMatch(/Amazon holds steady.*2 holdings/)
+        expect(`${r.content!.headline} ${r.content!.summary}`).not.toMatch(/sell|collapse|\$150/i)
       })
-      expect(r.content).toMatchObject({ headline: 'Amazon holds steady', summary: 'Amazon was flat.' })
+    })
+
+    it('names the surviving call first when no development survives', async () => {
+      const r = await last({ headline: 'NVDA trades at $150', calls: [call()] })
+      expect(r.content).toMatchObject({ headline: 'Hold NVDA', calls: [expect.objectContaining({ action: 'hold' })] })
+    })
+
+    it('publishes nothing the model wrote when its only finding was rejected', async () => {
+      const fraud = { headline: 'Nvidia admits fraud', summary: 'Nvidia admits fraud.' }
+      expect((await last({ ...fraud, developments: [development({ sourceIds: ['news-fake'] })] })).content).toBeNull()
+      expect((await last({ ...fraud, developments: [development({ sourceIds: [] })] })).content).toBeNull()
+    })
+
+    it('survives a list that is too long and whose last item is also too long', async () => {
+      const developments = [...Array.from({ length: 8 }, () => development()), development({ meaning: 'x'.repeat(900) })]
+      const d = await dossier()
+      expect(validateBrief(content({ developments }), d).content!.developments).toHaveLength(8)
+      expect(salvageBrief(content({ developments }), d)!.developments).toHaveLength(8)
     })
 
     it('drops an item in the wrong shape without losing the others', async () => {
-      const r = validateBrief({ ...content(), calls: [call(), { ...call({ symbol: 'US.AMZN' }), confidence: 400 }] }, await dossier(), { last: true })
-      expect(r.content!.calls.map(c => c.symbol)).toEqual(['US.NVDA'])
+      const r = salvageBrief({ ...content(), calls: [call(), { ...call({ symbol: 'US.AMZN' }), confidence: 400 }] }, await dossier())
+      expect(r!.calls.map(c => c.symbol)).toEqual(['US.NVDA'])
     })
 
     it('gives up when nothing usable is left', async () => {
       const r = await last({ headline: 'See https://evil.example', summary: 'See https://evil.example' })
       expect(r.content).toBeNull()
-      expect(r.errors.join()).toMatch(/link/)
+      expect(salvageBrief({}, await dossier())).toBeNull()
     })
   })
 

@@ -30,6 +30,12 @@ export interface FinancialMetrics {
   financial_currency: string | null
   /** Yahoo `assetProfile.industry`, e.g. "Banks - Diversified". */
   industry: string | null
+  /** On the estimate for the next fiscal year. */
+  forward_pe: number | null
+  fifty_two_week_low: number | null
+  fifty_two_week_high: number | null
+  /** Yahoo's kind of security: EQUITY, ETF, MUTUALFUND. Null when Yahoo did not answer. */
+  quote_type: string | null
 }
 
 export interface HistoricalPeriod {
@@ -129,6 +135,7 @@ const EMPTY_METRICS = (symbol: string): FinancialMetrics => ({
   debt_to_equity: null, current_ratio: null,
   free_cash_flow: null, beta: null, shares_outstanding: null,
   currency: null, financial_currency: null, industry: null,
+  forward_pe: null, fifty_two_week_low: null, fifty_two_week_high: null, quote_type: null,
 })
 
 export function toYahooSymbol(s: string): string {
@@ -270,14 +277,19 @@ const fetchFinancialMetrics = defineCachedFunction(
       currency,
       financial_currency: financialCurrency,
       industry: typeof q.assetProfile?.industry === 'string' ? q.assetProfile.industry : null,
+      forward_pe: num(sd?.forwardPE),
+      fifty_two_week_low: num(sd?.fiftyTwoWeekLow),
+      fifty_two_week_high: num(sd?.fiftyTwoWeekHigh),
+      quote_type: typeof p?.quoteType === 'string' ? p.quoteType : null,
     }
   },
   {
     name: 'yahoo',
+    // v5: v4 entries have no forward P/E, 52-week range or kind.
     // v4: v3 entries have no industry.
     // v3: v2 entries hold a mixed-currency P/S for cross-listed companies.
     // v2: v1 entries hold a null beta where it is now computed.
-    group: 'metrics-v4',
+    group: 'metrics-v5',
     maxAge: 60 * 60 * 6,
     swr: true,
     getKey: (symbol: string) => symbol,
