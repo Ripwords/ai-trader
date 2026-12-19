@@ -152,7 +152,8 @@ const MAX_HOLDINGS_SEARCHED = 20
 const MAX_FOCUS = 3
 /** A move this large earns the sector and peer queries that can explain it. */
 const FOCUS_MOVE_PCT = 2
-const NEWS_PER_AREA = 8
+/** Feeds are newest first, so a few hours of small stories must not push out the day's big one. */
+const NEWS_PER_AREA = 25
 const NEWS_PER_HOLDING = 4
 const NEWS_PER_FOCUS = 8
 /** Asked for per search. More than is kept, because copies fold. */
@@ -473,7 +474,7 @@ export async function gather(request: BriefRequest, deps: GatherDeps): Promise<D
     areas.push('global')
   }
   const readHeadlines = async (area: NewsArea) => {
-    const got = await attempt(() => sources.headlines(area, brief.timezone, now, NEWS_RESULTS), NEWS_MS)
+    const got = await attempt(() => sources.headlines(area, brief.timezone, now, NEWS_PER_AREA * 2), NEWS_MS)
     if (!got || got.value.failed) {
       gaps.push(area === 'local' ? 'Local news could not be read.' : 'Global news could not be read.')
       return
