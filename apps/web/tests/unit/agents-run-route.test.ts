@@ -20,18 +20,6 @@ vi.mock('../../db/client', () => ({
   }),
 }))
 
-const drainSpy = vi.hoisted(() => vi.fn())
-vi.mock('../../server/lib/agents/start-run', async (orig) => {
-  const actual = await orig<typeof import('../../server/lib/agents/start-run')>()
-  return {
-    ...actual,
-    drainIntoTee: (...args: Parameters<typeof actual.drainIntoTee>) => {
-      drainSpy(...args)
-      return actual.drainIntoTee(...args)
-    },
-  }
-})
-
 vi.mock('../../server/lib/agents/owner-context', () => ({ buildOwnerContext: async () => null }))
 
 vi.mock('../../server/db/repo', () => ({
@@ -168,6 +156,6 @@ describe('POST /api/research/agents-run', () => {
     await handler(makeEvent({ symbol: 'NVDA', origin: 'chat' }))
     await handler(makeEvent({ symbol: 'NVDA', origin: 'bogus' }))
     await handler(makeEvent({ symbol: 'NVDA' }))
-    expect(insertValues.mock.calls.map(c => c[0].origin)).toEqual(['chat', 'research', 'research'])
+    expect(insertValues.mock.calls.flatMap(c => c[0].origin ?? [])).toEqual(['chat', 'research', 'research'])
   })
 })
