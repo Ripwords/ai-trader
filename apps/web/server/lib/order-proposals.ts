@@ -2,7 +2,7 @@ import { createError } from 'h3'
 import { and, desc, eq, gt, inArray, lte, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { getDb } from '../../db/client'
-import { orderProposals } from '../../db/schema'
+import { agentDecisions, appSettings, orderProposals } from '../../db/schema'
 import type { Account, Order, PlaceOrderResult } from '../llm/http'
 import {
   orderRuleProblem,
@@ -25,7 +25,7 @@ import { upstreamError } from '../utils/upstream-error'
 // api client as arguments so tests run it against in-memory fakes; the
 // Drizzle store at the bottom is the one the routes use.
 
-export const PROPOSAL_SOURCES = ['debate', 'chat', 'ticket', 'algo'] as const
+export const PROPOSAL_SOURCES = ['debate', 'chat', 'ticket', 'algo', 'brief'] as const
 export type ProposalSource = typeof PROPOSAL_SOURCES[number]
 export const PROPOSAL_STATUSES = ['pending', 'submitting', 'submitted', 'rejected', 'expired', 'failed'] as const
 export type ProposalStatus = typeof PROPOSAL_STATUSES[number]
@@ -55,6 +55,7 @@ export interface Proposal {
   moomooOrderId: string | null
   error: string | null
   decidedAt: string | Date | null
+  decisionReason?: string | null
   /** When approval moved it to submitting; null otherwise. */
   claimedAt: string | Date | null
 }
@@ -196,8 +197,11 @@ export async function editProposal(id: string, edit: ProposalEdit, store: Propos
   return updated
 }
 
-export async function rejectProposal(id: string, store: ProposalStore): Promise<Proposal> {
-  const updated = await store.updatePending(id, { status: 'rejected', decidedAt: new Date() })
+export const rejectionSchema = z.object({ reason: z.string().max(300).optional() }).strict().default({})
+
+export async function rejectProposal(id: string, store: ProposalStore, reason?: string): Promise<Proposal> {
+  const decisionReason = rejectionSchema.parse({ reason }).reason ?? null
+  const updated = await store.updatePending(id, { status: 'rejected', decidedAt: new Date(), decisionReason })
   if (updated) return updated
   const current = await store.get(id)
   if (!current) throw createError({ statusCode: 404, statusMessage: 'proposal not found' })
@@ -268,7 +272,7 @@ export async function approveProposal(id: string, deps: ApproveDeps): Promise<Pr
     const row = await store.finish(id, { status: 'submitted', moomooOrderId: orderId, accId, error: null, decidedAt: new Date() })
     if (claimed.trdEnv === 'SIMULATE' && deps.recordPaper) {
       await deps.recordPaper({
-        source: claimed.source === 'debate' ? 'agent_decision' : claimed.source,
+        source: claimed.source === 'debate' || claimed.source === 'brief' ? 'agent_decision' : claimed.source,
         decisionId: claimed.decisionId,
         moomooOrderId: orderId,
         accId,
@@ -449,6 +453,7 @@ export function rowToProposal(r: Row): Proposal {
     moomooOrderId: r.moomooOrderId,
     error: r.error,
     decidedAt: r.decidedAt,
+    decisionReason: r.decisionReason,
     claimedAt: r.claimedAt,
   }
 }
@@ -466,20 +471,36 @@ function toRowPatch(p: ProposalPatch): Partial<typeof orderProposals.$inferInser
   return out
 }
 
-export function drizzleProposalStore(): ProposalStore {
-  const db = getDb()
+type Transaction = Parameters<Parameters<ReturnType<typeof getDb>['transaction']>[0]>[0]
+
+async function insertProposal(db: ReturnType<typeof getDb> | Transaction, values: ProposalInsert) {
+  const [row] = await db.insert(orderProposals).values({
+    ...values,
+    price: dec(values.price),
+    triggerPrice: dec(values.triggerPrice),
+    trailValue: dec(values.trailValue),
+    trailSpread: dec(values.trailSpread),
+  }).returning()
+  if (!row) throw new Error('proposal insert returned no row')
+  return rowToProposal(row)
+}
+
+export function drizzleProposalStore(db: ReturnType<typeof getDb> | Transaction = getDb()): ProposalStore {
   return {
     async insert(values) {
-      const rows = await db.insert(orderProposals).values({
-        ...values,
-        price: dec(values.price),
-        triggerPrice: dec(values.triggerPrice),
-        trailValue: dec(values.trailValue),
-        trailSpread: dec(values.trailSpread),
-      }).returning()
-      const row = rows[0]
-      if (!row) throw new Error('proposal insert returned no row')
-      return rowToProposal(row)
+      const { decisionId } = values
+      if (values.source !== 'debate' || !decisionId) return insertProposal(db, values)
+      // The tee can finish pricing after the brief has already consumed the decision.
+      return db.transaction(async tx => {
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${decisionId}))`)
+        const [existing] = await tx.select().from(orderProposals).where(eq(orderProposals.decisionId, decisionId))
+        if (existing) return rowToProposal(existing)
+        const [owned] = await tx.select({ id: agentDecisions.id }).from(agentDecisions)
+          .innerJoin(appSettings, sql`${appSettings.key} like 'brief:debate:%' and ${appSettings.value}->>'runId' = ${agentDecisions.runId}::text`)
+          .where(eq(agentDecisions.id, decisionId))
+        if (owned) throw createError({ statusCode: 409, statusMessage: 'brief owns this debate' })
+        return insertProposal(tx, values)
+      })
     },
     async get(id) {
       const rows = await db.select().from(orderProposals).where(eq(orderProposals.id, id)).limit(1)

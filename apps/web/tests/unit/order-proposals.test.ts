@@ -326,3 +326,13 @@ describe('resolveSubmitting, unsticking a proposal left in submitting', () => {
     expect(c.listOrders).toHaveBeenCalledWith({ acc_id: 'US1', trd_env: 'SIMULATE' })
   })
 })
+
+it('stores an optional rejection reason and refuses more than 300 characters', async () => {
+  const { rejectProposal, rejectionSchema } = await import('../../server/lib/order-proposals')
+  const { store, row } = memoryStore(proposal({ source: 'brief' }))
+  expect(rejectionSchema.parse(undefined)).toEqual({})
+  expect(rejectionSchema.safeParse({ reason: 'x'.repeat(301) }).success).toBe(false)
+  await expect(rejectProposal(ID, store, 'x'.repeat(301))).rejects.toThrow()
+  await rejectProposal(ID, store, 'x'.repeat(300))
+  expect(row()).toMatchObject({ status: 'rejected', decisionReason: 'x'.repeat(300) })
+})
