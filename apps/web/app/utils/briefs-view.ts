@@ -1,5 +1,8 @@
 import type { BriefCallView, BriefListItem, ScorecardView } from '../../server/lib/briefs/read'
 import { briefContentSchema, CALL_HORIZONS, MIN_GRADED_FOR_RATE, type BriefStatus } from '../../types/briefs'
+import { utcToZonedLocal } from '../../types/zoned-time'
+import { briefTitle } from '../../server/lib/briefs/present'
+import { planDelivery, type DeliveryContext } from '../../server/lib/notifications-core'
 
 export const BRIEFS_TABS = [
   { value: 'briefs', label: 'briefs' },
@@ -32,6 +35,58 @@ export function statusNote({ status, error, checking }: Pick<BriefListItem, 'sta
     case 'failed': return `Failed: ${error ?? 'it stopped twice without finishing.'}`
     case 'skipped': return `Not written: ${error ?? 'it could not start in time.'}`
   }
+}
+
+export const BRIEF_STEPS = ['writing', 'agents checking', 'publishing'] as const
+
+type Progressing = Pick<BriefListItem, 'status' | 'error' | 'checking' | 'startedAt' | 'publishAt' | 'publishBy'>
+
+function progressNote({ status, error, checking }: Pick<BriefListItem, 'status' | 'error' | 'checking'>): { step: number, note: string } | null {
+  if (status === 'pending') return { step: 0, note: error ? statusNote({ status, error })! : 'Waiting to start. Writing it usually takes a few minutes.' }
+  if (status === 'running') return { step: 0, note: 'Being written, usually a few minutes.' }
+  if (status !== 'checking') return null
+  if (!checking) return { step: 1, note: checkingNote(null) }
+  const { total, done } = checking
+  if (total === 0) return { step: 2, note: 'Written. No recommendation needs checking.' }
+  const recommendations = plural(total, 'recommendation', 'recommendations')
+  if (done < total) return { step: 1, note: `${done} of ${recommendations} checked.` }
+  return { step: 2, note: `${total > 1 ? 'All ' : ''}${recommendations} checked.` }
+}
+
+function publishLine({ publishAt, publishBy }: Progressing, settled: boolean, timeZone: string, now: Date): string | null {
+  if (!publishAt || !publishBy) return null
+  const held = settled || Date.parse(publishAt) >= Date.parse(publishBy)
+  const until = new Date(held ? publishAt : publishBy)
+  if (until <= now) return 'Publishes within a minute'
+  const time = utcToZonedLocal(until, timeZone).slice(11)
+  return held ? `Publishes at ${time}` : `Publishes by ${time}`
+}
+
+/** Where an unfinished brief is, as an index into BRIEF_STEPS. Null once it has ended. */
+export function briefProgress(brief: Progressing, timeZone: string, now = new Date()): { step: number, note: string, times: string | null } | null {
+  const at = progressNote(brief)
+  if (!at) return null
+  const started = brief.status !== 'pending' && brief.startedAt ? `Started ${utcToZonedLocal(new Date(brief.startedAt), timeZone).slice(11)}` : null
+  return { ...at, times: [started, publishLine(brief, at.step === 2, timeZone, now)].filter(Boolean).join(' · ') || null }
+}
+
+type Followed = Pick<BriefListItem, 'id' | 'kind' | 'market' | 'status' | 'error' | 'checking'>
+
+/** What a screen reader should hear after a refresh. Null when nothing changed, so a poll is silent. */
+export function progressNews(before: Followed, after: Followed): string | null {
+  const was = progressNote(before)
+  if (!was || before.id !== after.id) return null
+  const title = briefTitle(after.kind, after.market)
+  if (after.status === 'complete') return `${title} is ready.`
+  const note = progressNote(after)?.note ?? statusNote(after)
+  return note === was.note ? null : `${title}: ${note}`
+}
+
+/** How else a finished brief arrives, by the rules that send it. */
+export function deliveryNote(ctx: DeliveryContext): string | null {
+  const plan = planDelivery({ kind: 'brief', emailStatus: 'pending', pushStatus: 'pending' }, ctx)
+  const ways = (['email', 'push'] as const).filter(channel => plan[channel].action === 'send')
+  return ways.length ? `It also arrives by ${ways.join(' and ')}.` : null
 }
 
 /** A quote as recorded: cheap listings trade in fractions of a cent, which the money formatter would round away. */

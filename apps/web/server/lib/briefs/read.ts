@@ -11,13 +11,22 @@ import { BRIEFS_PER_PAGE, describeTrigger } from './present'
 import { getScorecard } from './scorecard'
 import { inProgress } from './store'
 
-export interface BriefListItem {
+/** How far an unfinished brief is. What is being checked stays private. */
+interface BriefProgressFields {
+  checking?: { total: number, done: number } | null
+  startedAt: string | null
+  /** Not before this time. Null until the brief is written. */
+  publishAt?: string | null
+  /** The latest it waits for the agents. Null until the brief is written. */
+  publishBy?: string | null
+}
+
+export interface BriefListItem extends BriefProgressFields {
   id: string
   kind: BriefKind
   market: Market | null
   localDate: string
   status: BriefStatus
-  checking?: { total: number, done: number } | null
   dueAt: string
   finishedAt: string | null
   error: string | null
@@ -47,16 +56,25 @@ const checking = sql<{ total: number, done: number } | null>`case when ${briefs.
 const listed = {
   checking,
   id: briefs.id, kind: briefs.kind, market: briefs.market, localDate: briefs.localDate, status: briefs.status,
-  dueAt: briefs.dueAt, finishedAt: briefs.finishedAt, error: briefs.error,
+  dueAt: briefs.dueAt, startedAt: briefs.startedAt, publishAt: briefs.publishAt, publishBy: briefs.publishBy,
+  finishedAt: briefs.finishedAt, error: briefs.error,
   headline: sql<string | null>`${briefs.content}->>'headline'`,
   decisions: sql<number>`(select count(*)::int from jsonb_array_elements(${briefs.content}->'calls') c
     where c->>'action' in ('buy', 'add', 'trim', 'sell'))`,
 }
 
-type Listed = Omit<BriefListItem, 'dueAt' | 'finishedAt'> & { dueAt: Date, finishedAt: Date | null }
+type Times = 'startedAt' | 'publishAt' | 'publishBy' | 'finishedAt'
+type Listed = Omit<BriefListItem, 'dueAt' | Times> & { dueAt: Date } & Record<Times, Date | null>
 
 function item(row: Listed): BriefListItem {
-  return { ...row, dueAt: row.dueAt.toISOString(), finishedAt: row.finishedAt?.toISOString() ?? null }
+  return {
+    ...row,
+    dueAt: row.dueAt.toISOString(),
+    startedAt: row.startedAt?.toISOString() ?? null,
+    publishAt: row.publishAt?.toISOString() ?? null,
+    publishBy: row.publishBy?.toISOString() ?? null,
+    finishedAt: row.finishedAt?.toISOString() ?? null,
+  }
 }
 
 export async function listBriefPage(page: number, kind: BriefKind | null, now = new Date()): Promise<BriefPage> {
@@ -98,15 +116,13 @@ export interface BriefCallView {
   proposal: { status: ProposalStatus, side: 'BUY' | 'SELL', qty: number, reason: string | null, error: string | null } | null
 }
 
-export interface BriefDetail {
+export interface BriefDetail extends BriefProgressFields {
   id: string
   kind: BriefKind
   market: Market | null
   localDate: string
   status: BriefStatus
-  checking?: { total: number, done: number } | null
   dueAt: string
-  startedAt: string | null
   finishedAt: string | null
   error: string | null
   /** Why an event brief was raised. */
@@ -143,6 +159,7 @@ export async function getBriefDetail(id: string, now = new Date()): Promise<Brie
     id: briefs.id, kind: briefs.kind, market: briefs.market, localDate: briefs.localDate, status: briefs.status,
     dueAt: briefs.dueAt, startedAt: briefs.startedAt, finishedAt: briefs.finishedAt, error: briefs.error,
     content: briefs.content, sources: briefs.sources, trigger: briefs.trigger, checking,
+    publishAt: briefs.publishAt, publishBy: briefs.publishBy,
   }).from(briefs).where(eq(briefs.id, id)).limit(1)
   if (!brief) return null
   const calls = brief.content?.calls ?? []
@@ -165,6 +182,8 @@ export async function getBriefDetail(id: string, now = new Date()): Promise<Brie
     id: brief.id, kind: brief.kind, market: brief.market, localDate: brief.localDate, status: brief.status, error: brief.error,
     dueAt: brief.dueAt.toISOString(),
     startedAt: brief.startedAt?.toISOString() ?? null,
+    publishAt: brief.publishAt?.toISOString() ?? null,
+    publishBy: brief.publishBy?.toISOString() ?? null,
     finishedAt: brief.finishedAt?.toISOString() ?? null,
     trigger: brief.status === 'checking' ? null : describeTrigger(brief.trigger),
     content: brief.content && withoutCalls(brief.content),

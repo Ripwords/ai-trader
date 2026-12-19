@@ -583,7 +583,9 @@ describe.skipIf(!url)('brief store on Postgres', () => {
     const detail = await getBriefDetail(brief.id, early)
     expect(detail).toMatchObject({ status: 'checking', content: null, calls: [], sources: [], checking: { total: 1, done: 1 } })
     expect(JSON.stringify(detail)).not.toContain(call.symbol)
-    expect((await listBriefPage(1, null, early)).active).toMatchObject([{ id: brief.id, checking: { total: 1, done: 1 } }])
+    expect((await listBriefPage(1, null, early)).active).toMatchObject([{
+      id: brief.id, checking: { total: 1, done: 1 }, startedAt: early.toISOString(), publishAt: now.toISOString(), publishBy: now.toISOString(),
+    }])
     expect(await db.select().from(notifications)).toEqual([])
     expect(await db.select().from(briefs)).toMatchObject([{ leaseUntil: null }])
     expect(await requestMorningBrief('UTC', early)).toEqual({ id: brief.id, added: false })

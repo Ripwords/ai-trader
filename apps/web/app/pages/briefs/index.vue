@@ -2,8 +2,8 @@
 /* macrostructure: page header with run-now, tabs (briefs: latest brief, earlier ones beside it on wide screens; scorecard) · design-system: design.md */
 import { apiErrorMessage } from '~/lib/api-error'
 import { useVisiblePoll } from '~/composables/useVisiblePoll'
-import { BRIEFS_TABS, listPollMs, parseBriefsTab, SCORECARD_POLL_MS, statusNote, type BriefsTab } from '~/utils/briefs-view'
-import { BRIEFS_PER_PAGE, briefTitle, formatLocalDate } from '../../../server/lib/briefs/present'
+import { BRIEFS_TABS, listPollMs, parseBriefsTab, progressNews, SCORECARD_POLL_MS, statusNote, type BriefsTab } from '~/utils/briefs-view'
+import { BRIEFS_PER_PAGE, formatLocalDate } from '../../../server/lib/briefs/present'
 import type { BriefPage, ScorecardView } from '../../../server/lib/briefs/read'
 import type { BriefKind, BriefSettings } from '../../../types/briefs'
 
@@ -46,20 +46,38 @@ const kindItems = computed(() => [
   { label: 'all briefs', value: ALL },
   ...(list.value?.kinds ?? []).map(k => ({ label: KIND_LABELS[k], value: k })),
 ])
-const morningBusy = computed(() => active.value.some(b => b.kind === 'morning'))
+const morning = computed(() => active.value.find(b => b.kind === 'morning'))
 const firstUse = computed(() => !!list.value && !list.value.latestId && active.value.length === 0)
 
 const showsList = computed(() => !!list.value && (list.value.total > 1 || (list.value.total > 0 && !list.value.latestId) || kind.value !== ALL))
+
+const news = ref('')
+watch(active, (now, before) => {
+  const { briefs = [], latestId } = list.value ?? {}
+  const said = before.flatMap((was) => {
+    const is = [...now, ...briefs].find(b => b.id === was.id) ?? (was.id === latestId ? { ...was, status: 'complete' as const } : was)
+    return progressNews(was, is) ?? []
+  })
+  if (said.length > 0) news.value = said.join(' ')
+})
+
+async function showProgress() {
+  await nextTick()
+  const panel = morning.value && document.getElementById(`progress-${morning.value.id}`)
+  panel?.scrollIntoView({ block: 'nearest' })
+  panel?.focus({ preventScroll: true })
+}
 
 const starting = ref(false)
 async function runNow() {
   starting.value = true
   try {
     const { added } = await $fetch<{ id: string; added: boolean }>('/api/briefs/run', { method: 'POST' })
-    toast.add(added
-      ? { title: 'Morning brief added', description: 'It starts within a minute.' }
-      : { title: 'A morning brief is already on its way' })
     await refresh()
+    if (morning.value) await showProgress()
+    else if (!added && list.value) {
+      toast.add({ title: 'The brief in progress has just ended', description: 'Press again for a new one.' })
+    }
   }
   catch (e) {
     toast.add({ title: 'Could not start a brief', description: apiErrorMessage(e, 'request failed'), color: 'error' })
@@ -77,11 +95,13 @@ async function runNow() {
         <span>briefs</span>
       </template>
       <template v-if="tab === 'briefs' && enabled && list && !firstUse" #actions>
-        <UButton label="run morning brief" size="md" :loading="starting" :disabled="morningBusy" @click="runNow" />
+        <UButton v-if="morning" label="brief in progress" size="md" color="neutral" variant="outline" @click="showProgress" />
+        <UButton v-else label="run morning brief" size="md" :loading="starting" @click="runNow" />
       </template>
     </PageHeader>
 
     <main class="flex-1 min-h-0 overflow-y-auto scroll-hidden">
+      <p class="sr-only" role="status">{{ news }}</p>
       <div class="max-w-6xl mx-auto page-pad space-y-6">
         <UTabs v-model="tab" :items="tabItems" :content="false" variant="link" />
 
@@ -90,14 +110,10 @@ async function runNow() {
           <PageState v-else-if="!list" kind="loading" message="loading briefs…" class="text-sm!" />
 
           <template v-else>
+            <BriefProgress v-for="b in active" :id="`progress-${b.id}`" :key="b.id" :brief="b" :timezone="list.timezone" />
             <p v-if="list.failedMorning" class="surface-1 p-4 text-sm leading-relaxed text-[var(--tape-down)] break-words" role="alert">
               The morning brief of {{ formatLocalDate(list.failedMorning.localDate) }} was not delivered. {{ statusNote(list.failedMorning) }}
             </p>
-            <ul v-if="active.length > 0" class="surface-1 divide-y divide-[var(--ink-line)]" role="status">
-              <li v-for="b in active" :key="b.id" class="p-4 text-sm leading-relaxed text-[var(--paper-1)] break-words">
-                <span class="text-[var(--paper-0)]">{{ briefTitle(b.kind, b.market) }}.</span> {{ statusNote(b) }}
-              </li>
-            </ul>
             <div v-if="!enabled" class="surface-1 p-4 flex flex-wrap items-center justify-between gap-3">
               <p class="min-w-0 text-sm text-[var(--paper-1)]">Briefs are turned off, so no new ones are written.</p>
               <UButton to="/settings?tab=briefs" label="open brief settings" size="md" />

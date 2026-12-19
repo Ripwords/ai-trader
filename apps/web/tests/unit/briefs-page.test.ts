@@ -1,10 +1,12 @@
 // @vitest-environment happy-dom
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import BriefLoader from '../../app/components/briefs/BriefLoader.vue'
+import BriefProgress from '../../app/components/briefs/BriefProgress.vue'
 import BriefsPage from '../../app/pages/briefs/index.vue'
 import type { BriefListItem } from '../../server/lib/briefs/read'
+import { DEFAULT_NOTIFICATION_SETTINGS } from '../../types/notifications'
 
 const polls = vi.hoisted(() => [] as { refresh: () => unknown; every: () => number | null }[])
 vi.mock('~/composables/useVisiblePoll', () => ({
@@ -13,25 +15,45 @@ vi.mock('~/composables/useVisiblePoll', () => ({
 afterEach(() => {
   vi.unstubAllGlobals()
   polls.length = 0
+  document.body.innerHTML = ''
 })
 
 const item: BriefListItem = {
-  id: 'a', kind: 'morning', market: null, localDate: '2026-12-19', status: 'complete', dueAt: '', finishedAt: null, error: null, headline: 'Quiet', decisions: 0,
+  id: 'a', kind: 'morning', market: null, localDate: '2026-12-19', status: 'complete', dueAt: '', startedAt: null, finishedAt: null, error: null, headline: 'Quiet', decisions: 0,
 }
+
+const stubs = { PageState: true, UTabs: true, USelect: true, UPagination: true, BriefLoader: true, BriefReader: true, BriefList: true, BriefScorecard: true, UButton: {
+  props: ['label', 'disabled'], emits: ['click'], template: '<button :disabled="disabled" @click="$emit(\'click\')">{{ label }}</button>',
+}, PageHeader: { template: '<header><slot name="actions" /></header>' } }
 
 function show(briefs: BriefListItem[], query: { tab?: string } = {}, active: BriefListItem[] = [], enabled = true) {
   const refreshed: string[] = []
-  const list = { briefs, total: briefs.length, kinds: ['morning'], latestId: 'a', active, failedMorning: null, timezone: 'UTC' }
-  const fetched = (url: string) => ({ data: ref(url === '/api/briefs' ? list : url === '/api/settings/briefs' ? { settings: { enabled }, timezone: 'UTC' } : null), error: ref(null), refresh: async () => { refreshed.push(url) } })
+  const list = ref({ briefs, total: briefs.length, kinds: ['morning'], latestId: 'a', active, failedMorning: null, timezone: 'UTC' })
+  /** What the server has by the next refresh. */
+  const server = { list: list.value }
+  const toasts: { title: string }[] = []
+  const post = vi.fn(async () => ({ id: 'n', added: true }))
+  const fetched = (url: string) => ({
+    data: url === '/api/briefs' ? list : ref(url === '/api/settings/briefs' ? { settings: { enabled, kinds: {} }, timezone: 'UTC' } : null),
+    error: ref(null),
+    refresh: async () => { refreshed.push(url); if (url === '/api/briefs') list.value = { ...server.list } },
+  })
   for (const [name, value] of Object.entries({
-    computed, ref, watch, useFetch: fetched, useLazyFetch: fetched, definePageMeta: () => {}, useHead: () => {},
-    useRoute: () => ({ query }), useRouter: () => ({}), useToast: () => ({}),
+    computed, nextTick, ref, watch, useFetch: fetched, useLazyFetch: fetched, definePageMeta: () => {}, useHead: () => {}, $fetch: post,
+    useRoute: () => ({ query }), useRouter: () => ({}), useToast: () => ({ add: (t: { title: string }) => toasts.push(t) }),
   })) vi.stubGlobal(name, value)
-  const w = mount(BriefsPage, { global: { stubs: {
-    PageHeader: { template: '<header><slot name="actions" /></header>' }, PageState: true, UTabs: true, UButton: true, USelect: true, UPagination: true, BriefLoader: true, BriefList: true, BriefScorecard: true,
-  } } })
-  return Object.assign(w, { refreshed })
+  const w = mount(BriefsPage, { attachTo: document.body, global: { stubs, components: { BriefProgress } } })
+  const poll = async (next: Partial<typeof server.list>) => {
+    server.list = { ...server.list, ...next }
+    await polls[0]!.refresh()
+    await nextTick()
+  }
+  const button = (label: string) => w.findAll('button').find(b => b.text() === label)
+  return Object.assign(w, { refreshed, server, toasts, post, poll, button, news: () => w.get('[role="status"]').text() })
 }
+
+const checking: BriefListItem = { ...item, id: 'c', status: 'checking', headline: null, checking: { total: 3, done: 1 } }
+const waiting: BriefListItem = { ...item, id: 'n', status: 'pending', headline: null }
 
 describe('briefs page', () => {
   it('follows late orders unless the cached settings disable them', () => {
@@ -80,17 +102,111 @@ describe('briefs page', () => {
     expect(rates()).toEqual({ '/api/briefs': null, '/api/briefs/scorecard': expect.any(Number) })
   })
 
-  it('treats a brief being checked as one being written', () => {
-    const checking = { ...item, id: 'c', status: 'checking' as const, headline: null, checking: { total: 3, done: 1 } }
-    const w = show([item], {}, [checking])
-    expect(w.get('ul[role="status"]').text()).toBe('Morning brief. The agents are checking 3 recommendations, 1 done.')
-    expect(w.get('u-button-stub[label="run morning brief"]').attributes('disabled')).toBe('true')
+  it('shows one panel for each brief in progress, and follows them closely', () => {
+    const w = show([item], {}, [checking, { ...waiting, kind: 'event' }])
+    expect(w.findAll('section[aria-label]').map(s => s.attributes('aria-label'))).toEqual(['Morning brief in progress', 'Event brief in progress'])
+    expect(w.text()).toContain('1 of 3 recommendations checked.')
     expect(polls[0]!.every()).toBe(15_000)
-    expect(show([item], {}, [checking], false).find('ul[role="status"]').exists()).toBe(true)
-    expect(show([item], {}, [{ ...item, status: 'pending' }], false).find('ul[role="status"]').exists()).toBe(false)
+  })
+
+  it('keeps following a written brief with briefs off, but not one nothing will pick up', () => {
+    expect(show([item], {}, [checking], false).findComponent(BriefProgress).exists()).toBe(true)
+    expect(show([item], {}, [waiting], false).findComponent(BriefProgress).exists()).toBe(false)
+  })
+
+  it('takes the owner to the morning brief in progress instead of disabling the button', async () => {
+    const w = show([item], {}, [{ ...waiting, id: 'e', kind: 'event' }, checking])
+    expect(w.button('run morning brief')).toBeUndefined()
+    const busy = w.button('brief in progress')!
+    expect(busy.attributes('disabled')).toBeUndefined()
+    await busy.trigger('click')
+    await flushPromises()
+    expect(document.activeElement?.id).toBe('progress-c')
+    expect(w.post).not.toHaveBeenCalled()
+  })
+
+  it('can still run a morning brief while only an event brief is in progress', () => {
+    expect(show([item], {}, [{ ...checking, kind: 'event' }]).button('run morning brief')).toBeDefined()
+  })
+
+  it.each([true, false])('shows the panel at once after a press (added: %s)', async added => {
+    const w = show([item])
+    w.post.mockResolvedValueOnce({ id: 'n', added })
+    w.server.list = { ...w.server.list, active: [waiting] }
+    await w.button('run morning brief')!.trigger('click')
+    await flushPromises()
+    expect(document.activeElement?.id).toBe('progress-n')
+    expect(w.button('brief in progress')).toBeDefined()
+    expect(w.post).toHaveBeenCalledTimes(1)
+    expect(w.toasts).toEqual([])
+  })
+
+  it('says so when the brief in progress ended before the press reached the server', async () => {
+    const w = show([item])
+    w.post.mockResolvedValueOnce({ id: 'c', added: false })
+    await w.button('run morning brief')!.trigger('click')
+    await flushPromises()
+    expect(w.toasts).toMatchObject([{ title: 'The brief in progress has just ended' }])
+  })
+
+  it('tells a screen reader what changed, and nothing on a poll that changed nothing', async () => {
+    const w = show([item], {}, [checking])
+    expect(w.news()).toBe('')
+    await w.poll({ active: [{ ...checking }] })
+    expect(w.news()).toBe('')
+    await w.poll({ active: [{ ...checking, checking: { total: 3, done: 2 } }] })
+    expect(w.news()).toBe('Morning brief: 2 of 3 recommendations checked.')
+    await w.poll({ active: [], latestId: 'c' })
+    expect(w.news()).toBe('Morning brief is ready.')
+    expect(w.findComponent(BriefProgress).exists()).toBe(false)
+  })
+
+  it('tells a screen reader when the brief failed', async () => {
+    const w = show([item], {}, [checking])
+    await w.poll({ active: [], briefs: [{ ...checking, status: 'failed', checking: null, error: 'no agent' }, item] })
+    expect(w.news()).toBe('Morning brief: Failed: no agent')
   })
 
   it('has no such link when the brief shown is the only one', () => {
     expect(show([item]).find('a[href="#all-briefs"]').exists()).toBe(false)
+  })
+})
+
+describe('progress panel', () => {
+  const settings = { settings: { ...DEFAULT_NOTIFICATION_SETTINGS, email: 'me@example.com' }, emailConfigured: true, pushConfigured: true }
+  function panel(brief: BriefListItem, notifications: unknown = null, devices: unknown = null) {
+    vi.stubGlobal('useLazyFetch', (url: string) => ({ data: ref(url.includes('push') ? devices : notifications) }))
+    return mount(BriefProgress, { props: { brief, timezone: 'UTC' } })
+  }
+
+  it('marks the current step and the finished ones without relying on colour', () => {
+    const w = panel(checking)
+    expect(w.findAll('li').map(li => li.text())).toEqual(['✓ writing, done', 'agents checking', 'publishing'])
+    expect(w.findAll('li').map(li => li.attributes('aria-current'))).toEqual([undefined, 'step', undefined])
+  })
+  it('mentions email and push only once both are known', () => {
+    expect(panel(checking, settings, { devices: [{}] }).text()).toContain('It also arrives by email and push.')
+    expect(panel(checking, settings).text()).not.toContain('It also arrives')
+    expect(panel(checking).text()).not.toContain('It also arrives')
+  })
+})
+
+describe('the page of one brief', () => {
+  it('turns from progress into the brief, and says it is ready once', async () => {
+    const brief = ref<unknown>({ ...checking, calls: [], timezone: 'UTC' })
+    const fetched = () => ({ data: brief, error: ref(null), refresh: vi.fn() })
+    for (const [name, value] of Object.entries({
+      computed, ref, watch, useFetch: fetched, useLazyFetch: () => ({ data: ref(null) }), useNuxtData: () => ({ data: ref(null) }),
+      definePageMeta: () => {}, useHead: () => {}, useRoute: () => ({ params: { id: 'c' } }),
+    })) vi.stubGlobal(name, value)
+    const w = mount(BriefLoader, { props: { id: item.id }, global: { stubs: { BriefReader: true, PageState: true }, components: { BriefProgress } } })
+    expect(w.text()).toContain('1 of 3 recommendations checked.')
+    expect(w.find('brief-reader-stub').exists()).toBe(false)
+    expect(polls[0]!.every()).toBe(30_000)
+    brief.value = { ...checking, status: 'complete', checking: null, calls: [], timezone: 'UTC' }
+    await nextTick()
+    expect(w.find('brief-reader-stub').exists()).toBe(true)
+    expect(w.findComponent(BriefProgress).exists()).toBe(false)
+    expect(w.get('[role="status"]').text()).toBe('Morning brief is ready.')
   })
 })

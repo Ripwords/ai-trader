@@ -184,7 +184,7 @@ With **Queue orders for approval** on, an order can arrive a few minutes after t
 
 ### Recommendations and debates
 
-Every buy, add, trim or sell in a brief rests on a finished research debate that agrees with it. Holds and no views need none. While the debates run, the brief is not shown: the page says how many recommendations the agents are checking and how many are done.
+Every buy, add, trim or sell in a brief rests on a finished research debate that agrees with it. Holds and no views need none. While the debates run, the brief is not shown, and neither is which recommendations are being checked. A [progress panel](#progress) says how many are done.
 
 | Call | The debate must rate it | And say for your position |
 |---|---|---|
@@ -204,6 +204,17 @@ The rating is the one after the valuation check. A sell whose debate supports on
 - One debate runs at a time across the whole app, and a brief waits for one you started. One you start while a brief's debate is running waits its turn.
 
 A debate started for a brief sends no push of its own and queues no order by itself. Briefs written before this rule show no **Agents agree** line.
+
+### Progress
+
+Each brief in progress has a panel at the top of `/briefs` and on its own page. It shows:
+
+- the step it is in: **writing**, **agents checking** or **publishing**
+- how many recommendations are checked
+- when it started, and the time it publishes or the latest time it will, in your timezone. There is no publishing time until the brief is written, which usually takes a few minutes.
+- whether it also arrives by email or push, from your notification settings and devices
+
+While the page is visible, the panel updates every 15 seconds on `/briefs` and every 30 seconds on the brief's own page. The finished brief replaces it without a reload. If the first try fails, the panel gives the reason and says it is tried once more.
 
 ### New ideas
 
@@ -245,7 +256,7 @@ Missing figures are marked **Not available** in the evidence. If the valuation o
 - **Markets.** US, Hong Kong, Singapore, Malaysia, China and Japan. By default the session briefs follow the markets you hold.
 - **Closed days.** No session briefs at weekends. If the latest index quote is from another date, the brief is skipped and the page says the market was closed. If the index cannot be read, the brief runs and flags the uncertainty. Early closes are not known, so that day's close brief comes at the usual time.
 - **Late starts.** Briefs are written one at a time. One that cannot start in time is listed as not written: 45 minutes for open and midday, 1 hour for events, 4 hours for the morning and 6 hours for the close. A brief that fails is tried once more, then shown as failed. A failed morning brief is also reported at the top of `/briefs`.
-- **Run one now.** **run morning brief** queues an extra morning brief for the next free minute. It is published once its recommendations are checked, at most 45 minutes after you ask, or as soon as it is written if that takes longer. Today's scheduled one still comes. While a morning brief is waiting, being written or being checked, asking again adds nothing. One that waited past its start limit or stopped responding does not count.
+- **Run one now.** **run morning brief** queues an extra morning brief for the next free minute. It is published once its recommendations are checked, at most 45 minutes after you ask, or as soon as it is written if that takes longer. Today's scheduled one still comes. While a morning brief is waiting, being written or being checked, the button reads **brief in progress** and takes you to its progress panel instead of adding a second. One that waited past its start limit or stopped responding does not count.
 - **Data only.** If the analyst cannot finish, the page marks the brief **Data only** and opens the gaps for you. You can expand **sources not judged** when available. There are no decisions or holdings listed as having no view.
 
 **Event briefs.** Every 5 minutes while a market you hold is open, the server compares live quotes without calling a model. It raises a brief when a holding moves at least twice its 60-day daily volatility and moves the investments total by 0.25% or more, or when the investments total is down at least 1.5% on the day and moves in open markets alone account for a drop of at least 1.5%. New 8-K, 10-Q, 10-K and 6-K filings for US holdings are checked every 30 minutes, at any hour. Each trigger fires once per symbol per day, with at most 3 event briefs a day. Stale quotes never trigger one.

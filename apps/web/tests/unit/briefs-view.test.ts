@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { callPriceLine, detailPollMs, gradeLine, listPollMs, parseBriefsTab, proposalLine, reviewLabel, statusNote, TEXT_LIMITS, verdictNote } from '../../app/utils/briefs-view'
+import { briefProgress, callPriceLine, deliveryNote, detailPollMs, gradeLine, listPollMs, parseBriefsTab, progressNews, proposalLine, reviewLabel, statusNote, TEXT_LIMITS, verdictNote } from '../../app/utils/briefs-view'
 import { timezoneOptions } from '../../app/utils/settings-view'
+import { DEFAULT_NOTIFICATION_SETTINGS } from '../../types/notifications'
 
 const tally = { total: 0, right: 0, wrong: 0, flat: 0, ratePct: null }
 const card = { ...tally, byAction: {}, ungraded: 0, waiting: 0, nextVerdictAt: null, worth: [] }
@@ -29,6 +30,68 @@ describe('statusNote', () => {
     expect(note({ total: 0, done: 0 })).toBe('Written. It is published at its set time.')
     expect(note(null)).toBe('The agents are checking the recommendations.')
     expect(note()).toBe('The agents are checking the recommendations.')
+  })
+})
+
+describe('briefProgress', () => {
+  const at = new Date('2026-12-19T12:40:00Z')
+  const brief = { status: 'checking' as const, error: null, startedAt: '2026-12-19T12:33:00Z', publishAt: '2026-12-19T12:31:00Z', publishBy: '2026-12-19T13:16:00Z' }
+  const progress = (over: Partial<Parameters<typeof briefProgress>[0]>, now = at) => briefProgress({ ...brief, ...over }, 'Asia/Kuala_Lumpur', now)
+  const unplanned = { publishAt: null, publishBy: null }
+
+  it('is in the first step until the brief is written, with no time it cannot know', () => {
+    expect(progress({ ...unplanned, status: 'pending', startedAt: null })).toEqual({ step: 0, note: 'Waiting to start. Writing it usually takes a few minutes.', times: null })
+    expect(progress({ ...unplanned, status: 'running' })).toEqual({ step: 0, note: 'Being written, usually a few minutes.', times: 'Started 20:33' })
+  })
+  it('says why a first try failed, and that it is tried again', () => {
+    expect(progress({ ...unplanned, status: 'pending', error: 'timed out' })).toEqual({ step: 0, note: 'The first try failed (timed out). It is tried once more within a minute.', times: null })
+  })
+  it('counts the checks and gives the latest time in the owner\'s timezone', () => {
+    expect(progress({ checking: { total: 3, done: 2 } })).toEqual({ step: 1, note: '2 of 3 recommendations checked.', times: 'Started 20:33 · Publishes by 21:16' })
+    expect(progress({ checking: { total: 1, done: 0 } })?.note).toBe('0 of 1 recommendation checked.')
+    expect(progress({ checking: null })).toMatchObject({ step: 1, note: 'The agents are checking the recommendations.' })
+  })
+  it('gives the set time of a brief that cannot come out earlier or later', () => {
+    const set = '2026-12-19T23:30:00Z'
+    expect(progress({ checking: { total: 3, done: 2 }, publishAt: set, publishBy: set })).toMatchObject({ step: 1, times: 'Started 20:33 · Publishes at 07:30' })
+    expect(progress({ checking: { total: 0, done: 0 }, publishAt: set, publishBy: set })).toEqual({ step: 2, note: 'Written. No recommendation needs checking.', times: 'Started 20:33 · Publishes at 07:30' })
+    expect(progress({ checking: { total: 3, done: 3 }, publishAt: set, publishBy: set })).toEqual({ step: 2, note: 'All 3 recommendations checked.', times: 'Started 20:33 · Publishes at 07:30' })
+  })
+  it('never names a time that has passed', () => {
+    const soon = 'Started 20:33 · Publishes within a minute'
+    expect(progress({ checking: { total: 1, done: 1 } })).toEqual({ step: 2, note: '1 recommendation checked.', times: soon })
+    expect(progress({ checking: { total: 3, done: 2 } }, new Date(brief.publishBy))).toMatchObject({ step: 1, times: soon })
+  })
+  it('is nothing for a brief that has ended, or when the time was not read', () => {
+    for (const status of ['complete', 'failed', 'skipped'] as const) expect(progress({ status })).toBeNull()
+    expect(progress({ ...unplanned, checking: { total: 3, done: 2 } })?.times).toBe('Started 20:33')
+  })
+})
+
+describe('progressNews', () => {
+  const b = { id: 'a', kind: 'morning' as const, market: null, status: 'checking' as const, error: null, checking: { total: 3, done: 1 } }
+  it('speaks only when something changed', () => {
+    expect(progressNews(b, { ...b, checking: { total: 3, done: 1 } })).toBeNull()
+    expect(progressNews(b, { ...b, checking: { total: 3, done: 2 } })).toBe('Morning brief: 2 of 3 recommendations checked.')
+    expect(progressNews({ ...b, status: 'running', checking: null }, b)).toBe('Morning brief: 1 of 3 recommendations checked.')
+  })
+  it('says how it ended', () => {
+    expect(progressNews(b, { ...b, status: 'complete', checking: null })).toBe('Morning brief is ready.')
+    expect(progressNews(b, { ...b, status: 'failed', checking: null, error: 'no agent' })).toBe('Morning brief: Failed: no agent')
+  })
+  it('says nothing about a finished brief or a different one', () => {
+    expect(progressNews({ ...b, status: 'complete' }, { ...b, status: 'complete' })).toBeNull()
+    expect(progressNews(b, { ...b, id: 'b', status: 'complete' })).toBeNull()
+  })
+})
+
+describe('deliveryNote', () => {
+  const ctx = { settings: { ...DEFAULT_NOTIFICATION_SETTINGS, email: 'me@example.com' }, emailConfigured: true, pushConfigured: true, subscriptionCount: 1 }
+  it('names only the ways the brief will arrive', () => {
+    expect(deliveryNote(ctx)).toBe('It also arrives by email and push.')
+    expect(deliveryNote({ ...ctx, subscriptionCount: 0 })).toBe('It also arrives by email.')
+    expect(deliveryNote({ ...ctx, emailConfigured: false })).toBe('It also arrives by push.')
+    expect(deliveryNote({ ...ctx, settings: { ...ctx.settings, briefs: false } })).toBeNull()
   })
 })
 
