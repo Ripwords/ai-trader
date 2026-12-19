@@ -1,3 +1,4 @@
+import type { Market } from '../../types/briefs'
 import type { NewsResult } from './search'
 import { searchWithFallback } from './search'
 import { deriveAngles } from './contextual-news-angles'
@@ -7,19 +8,30 @@ export interface ContextualNews {
   macro: NewsResult[]
   contextual: NewsResult[]
   error?: string
+  /** The groups behind `error`. A failed group is an outage, not a quiet day. */
+  failed?: Array<'ticker' | 'macro' | 'contextual'>
 }
 
 export interface GetContextualNewsArgs {
   symbol: string
   companyName?: string
   maxResults?: number
+  /** False skips the model-written sector and peer queries. */
+  angles?: boolean
 }
 
 // Fixed, ticker-agnostic queries → covers rates/monetary policy + broad market.
-const MACRO_QUERIES = [
-  'Federal Reserve interest rate decision FOMC inflation',
-  'US stock market today S&P 500 Nasdaq selloff rally bond yields',
-]
+const MACRO_QUERIES: Record<Market, readonly string[]> = {
+  US: [
+    'Federal Reserve interest rate decision FOMC inflation',
+    'US stock market today S&P 500 Nasdaq selloff rally bond yields',
+  ],
+  HK: ['Hang Seng index Hong Kong stocks today'],
+  SG: ['Straits Times Index Singapore stocks MAS policy'],
+  MY: ['Bursa Malaysia KLCI ringgit Bank Negara'],
+  CN: ['China stocks CSI 300 PBOC stimulus policy'],
+  JP: ['Nikkei Topix Bank of Japan yen'],
+}
 
 const MACRO_CAP = 4
 const CONTEXTUAL_CAP = 6
@@ -48,8 +60,10 @@ export async function getContextualNews(
 
   const [tickerRes, macroRes, angleRes] = await Promise.all([
     safeSearch(tickerQuery, maxResults),
-    fetchMacro(),
-    deriveAngles({ symbol: args.symbol, companyName: args.companyName }),
+    getMacroNews('US'),
+    args.angles === false
+      ? { queries: [], failed: false }
+      : deriveAngles({ symbol: args.symbol, companyName: args.companyName }),
   ])
 
   const contextualResults = await Promise.all(angleRes.queries.map(q => safeSearch(q, 4)))
@@ -83,6 +97,11 @@ export async function getContextualNews(
 
   if (failures.length) {
     result.error = failures.join('; ')
+    result.failed = [
+      ...(tickerRes.failed ? ['ticker' as const] : []),
+      ...(macroRes.failed ? ['macro' as const] : []),
+      ...(angleRes.failed || contextualFailed ? ['contextual' as const] : []),
+    ]
   }
 
   return result
@@ -103,24 +122,25 @@ function interleave<T>(groups: T[][]): T[] {
   return out
 }
 
-interface MacroFetchResult {
+export interface MacroNews {
   results: NewsResult[]
   failed: boolean
 }
 
 const MACRO_TTL_MS = 10 * 60 * 1000
-let macroCache: { at: number; data: NewsResult[] } | null = null
+const macroCache = new Map<Market, { at: number; data: NewsResult[] }>()
 
-async function fetchMacro(): Promise<MacroFetchResult> {
-  if (macroCache && Date.now() - macroCache.at < MACRO_TTL_MS) {
-    return { results: macroCache.data, failed: false }
+export async function getMacroNews(market: Market): Promise<MacroNews> {
+  const hit = macroCache.get(market)
+  if (hit && Date.now() - hit.at < MACRO_TTL_MS) {
+    return { results: hit.data, failed: false }
   }
-  const groups = await Promise.all(MACRO_QUERIES.map(q => safeSearch(q, MACRO_CAP)))
+  const groups = await Promise.all(MACRO_QUERIES[market].map(q => safeSearch(q, MACRO_CAP)))
   const anyFailed = groups.some(g => g.failed)
   const results = interleave(groups.map(g => g.results))
   // Never cache a partial/failed fetch — retry next call even if we got some results.
   if (!anyFailed) {
-    macroCache = { at: Date.now(), data: results }
+    macroCache.set(market, { at: Date.now(), data: results })
   }
   // Partial macro outage that still returns data is not surfaced as a failure;
   // cache is still skipped so it retries next call.

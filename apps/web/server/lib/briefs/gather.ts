@@ -1,0 +1,427 @@
+import type { BriefKind, BriefView, CallAction, Market } from '../../../types/briefs'
+import type { ContextualNews, MacroNews } from '../contextual-news'
+import type { EarningsSurprise } from '../earnings-surprise'
+import type { FedRelease } from '../fed-releases'
+import type { FullPortfolio } from '../holdings'
+import type { InvestmentPortfolio, InvestmentPosition } from '../investment-portfolio'
+import { buildPlanningSummary, DEFAULT_LOCKED_SYMBOLS, type PlanningSettings, type PlanningSummary } from '../planning'
+import type { NewsResult } from '../search'
+import type { RecentFiling } from '../sec-edgar'
+import { untilAborted, within } from '../within'
+import { toYahooSymbol } from '../yahoo'
+import { EvidenceBook, parseWhen, type EvidenceStore, type RawEvidence } from './evidence'
+
+/** What the analyst is asked for: the part of a claimed brief it needs. */
+export interface BriefRequest {
+  kind: BriefKind
+  /** Null for the morning brief and for portfolio-wide events. */
+  market: Market | null
+  localDate: string
+  /** The owner's IANA timezone. */
+  timezone: string
+  /** What raised an event brief. `symbol` is null when it was the whole portfolio. */
+  trigger: { symbol: string | null; reason: string } | null
+  /** What the caller already knows could not be read, such as the index used to detect a holiday. */
+  knownGaps?: readonly string[]
+}
+
+export type PreviousBrief = Pick<BriefView, 'kind' | 'market' | 'localDate' | 'finishedAt' | 'content' | 'sources'>
+
+export interface OpenCall {
+  symbol: string
+  action: CallAction
+  confidence: number
+  reason: string
+  invalidation: string
+  priceAtCall: number | null
+  currency: string | null
+  createdAt: string
+}
+
+/** What earlier briefs left behind. */
+export interface BriefHistory {
+  /** Completed briefs of any kind, newest first. */
+  previousBriefs(limit: number): Promise<PreviousBrief[]>
+  /** Calls not yet superseded. */
+  openCalls(): Promise<OpenCall[]>
+  /** The track record in words, or null before any call is graded. */
+  scorecard(): Promise<string | null>
+}
+
+/** Every outside read a brief makes. Each throws, or never answers, when it fails. */
+export interface GatherSources {
+  investments(): Promise<InvestmentPortfolio>
+  netWorth(): Promise<FullPortfolio>
+  planSettings(): Promise<PlanningSettings>
+  memories(): Promise<string[]>
+  news(args: { symbol: string; companyName?: string; angles: boolean }): Promise<ContextualNews>
+  macroNews(market: Market): Promise<MacroNews>
+  /** Null when the company does not file with the SEC. */
+  filings(symbol: string, since: string): Promise<RecentFiling[] | null>
+  filingText(filing: RecentFiling): Promise<string>
+  /** Null for a security with no earnings, such as an ETF. */
+  earnings(symbol: string): Promise<EarningsSurprise | null>
+  fedReleases(since: Date): Promise<FedRelease[]>
+}
+
+export interface GatherDeps {
+  sources: GatherSources
+  evidence: EvidenceStore
+  history: BriefHistory
+  now: Date
+  /** Aborted when the brief's lease is gone. Gathering then rejects at once. */
+  signal?: AbortSignal
+}
+
+export interface Quote {
+  price: number
+  previousClose: number | null
+  currency: string | null
+  changePct: number | null
+}
+
+export interface Mover {
+  symbol: string
+  changePct: number
+  /** Percentage points this holding added to the investments' move. */
+  contributionPct: number
+}
+
+export interface Dossier {
+  brief: BriefRequest
+  now: Date
+  /** moomoo live. Null when it could not be read. */
+  investments: InvestmentPortfolio | null
+  /** Ghostfolio. Null when it could not be read. Never added to investments. */
+  netWorth: FullPortfolio | null
+  plan: PlanningSummary | null
+  monthlyContribution: number | null
+  lockedSymbols: readonly string[]
+  movers: Mover[]
+  upcoming: Array<{ symbol: string; date: string }>
+  memories: string[]
+  previous: PreviousBrief[]
+  openCalls: OpenCall[]
+  scorecard: string | null
+  /** By moomoo symbol. Quotes the analyst looks up later are added here. */
+  quotes: Map<string, Quote>
+  book: EvidenceBook
+  gaps: string[]
+}
+
+const DAY_MS = 86_400_000
+const PARALLEL_READS = 4
+const NEWS_DAYS = 4
+const FILING_DAYS = 7
+const FED_DAYS = 10
+const MAX_HOLDINGS_SEARCHED = 20
+const MAX_FOCUS = 3
+/** A move this large earns the sector and peer queries that can explain it. */
+const FOCUS_MOVE_PCT = 2
+const NEWS_PER_HOLDING = 4
+const NEWS_PER_FOCUS = 8
+/** Asked for per search. More than is kept, because copies fold. */
+const NEWS_RESULTS = 15
+const MAX_FILING_TEXTS = 6
+const EARNINGS_SOON_DAYS = 14
+const EARNINGS_RECENT_DAYS = 7
+const PREVIOUS_BRIEFS = 8
+
+const DATABASE_MS = 8_000
+const ACCOUNTS_MS = 45_000
+const NEWS_MS = 25_000
+const FILINGS_MS = 25_000
+const EARNINGS_MS = 15_000
+/** No per-holding read starts after this, so one slow provider cannot use up the brief's time. */
+const HOLDINGS_BUDGET_MS = 120_000
+
+const MARKET_OF_PREFIX: Record<string, Market> = { US: 'US', HK: 'HK', SG: 'SG', MY: 'MY', SH: 'CN', SZ: 'CN', JP: 'JP' }
+
+export function marketOf(symbol: string): Market | null {
+  return MARKET_OF_PREFIX[symbol.split('.')[0] ?? ''] ?? null
+}
+
+/** The ticker as the owner knows it: NVDA, 0700.HK. */
+const ticker = (symbol: string): string => toYahooSymbol(symbol)
+
+const amount = (n: number, currency: string | null): string =>
+  `${n.toLocaleString('en-US', { maximumFractionDigits: 2 })}${currency ? ` ${currency}` : ''}`
+const percent = (n: number): string => `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`
+const isoDay = (d: Date): string => d.toISOString().slice(0, 10)
+
+function nameList(symbols: readonly string[]): string {
+  const shown = symbols.slice(0, 8).map(ticker).join(', ')
+  return symbols.length > 8 ? `${shown} and ${symbols.length - 8} more` : shown
+}
+
+async function eachLimited<T>(items: readonly T[], limit: number, run: (item: T) => Promise<void>): Promise<void> {
+  const queue = [...items]
+  await Promise.all(Array.from({ length: Math.min(limit, queue.length) }, async () => {
+    for (let next = queue.shift(); next !== undefined; next = queue.shift()) await run(next)
+  }))
+}
+
+function newsEvidence(results: readonly NewsResult[], symbols: string[], now: Date): RawEvidence[] {
+  const oldest = now.getTime() - NEWS_DAYS * DAY_MS
+  return results
+    .map(r => ({ kind: 'news' as const, title: r.title, url: r.url, excerpt: r.content ?? '', symbols, publishedAt: parseWhen(r.published_date, now) }))
+    .filter(r => r.publishedAt === null || Date.parse(r.publishedAt) >= oldest)
+}
+
+function describePosition(p: InvestmentPosition): string {
+  return [
+    `${p.qty} shares, last price ${amount(p.last_price, p.currency)}, worth ${amount(p.market_value, p.currency)}`,
+    p.weight_pct === null ? 'share of investments unknown' : `${p.weight_pct.toFixed(1)}% of investments`,
+    p.day_change_pct === null ? 'move since the previous close unknown' : `${percent(p.day_change_pct)} since the previous close`,
+    `${percent(p.unrealized_pl_pct)} against cost`,
+  ].join('; ')
+}
+
+function describeInvestments(inv: InvestmentPortfolio): string {
+  const ccy = inv.reporting_currency
+  const money = (n: number | null) => n === null ? 'unknown' : amount(n, ccy)
+  const cash = Object.entries(inv.cash_by_currency).map(([c, n]) => amount(n, c)).join(', ') || 'none'
+  return [
+    `Total ${money(inv.total_market_value_reporting)} across ${inv.positions.length} holdings`,
+    `since the previous close ${inv.total_day_change_pct === null ? 'unknown' : percent(inv.total_day_change_pct)} (${money(inv.total_day_change_reporting)})`,
+    ...(inv.day_change_coverage_pct !== null && inv.day_change_coverage_pct < 99.5 ? [`that move covers only ${inv.day_change_coverage_pct.toFixed(0)}% of the value`] : []),
+    `unrealised profit ${money(inv.total_unrealized_pl_reporting)}`,
+    `cash ${cash}`,
+  ].join('; ')
+}
+
+function describePlan(plan: PlanningSummary, contribution: number): string {
+  const ccy = plan.base_currency
+  return [
+    contribution > 0 ? `New money ${amount(contribution, ccy)} a month` : 'Monthly contribution not set',
+    ...plan.allocation_rows.map(r => `${r.label} ${r.actual_pct.toFixed(1)}% against a target of ${r.target_pct}%`),
+    ...(plan.locked.total > 0 ? [`locked and not tradable: ${plan.locked.holdings.map(h => h.name).join(', ')} (${amount(plan.locked.total, ccy)})`] : []),
+    ...(plan.liabilities.total_balance > 0 ? [`debts ${amount(plan.liabilities.total_balance, ccy)}`] : []),
+  ].join('; ')
+}
+
+function describeEarnings(e: EarningsSurprise, soon: boolean, recent: boolean): string {
+  const parts: string[] = []
+  if (soon) {
+    const q = e.next_quarter
+    parts.push(`Reports on ${e.next_earnings_date}. Consensus: EPS ${q?.eps_avg ?? 'unknown'}, revenue ${q?.revenue_avg?.toLocaleString('en-US') ?? 'unknown'}${q?.analysts ? `, ${q.analysts} analysts` : ''}.`)
+    if (q?.revisions) parts.push(`EPS estimates in the last 30 days: ${q.revisions.up_30d ?? '?'} raised, ${q.revisions.down_30d ?? '?'} cut.`)
+  }
+  if (recent && e.latest) {
+    parts.push(`Reported ${e.latest.fiscal_quarter} on ${e.latest.reported_date}: EPS ${e.latest.eps_actual ?? 'unknown'} against ${e.latest.eps_estimate ?? 'unknown'} expected (${e.latest.eps_surprise_pct === null ? 'surprise unknown' : percent(e.latest.eps_surprise_pct)}). A large EPS surprise is often a one-off; check the release.`)
+  }
+  return parts.join(' ')
+}
+
+/** Holdings this brief is about, the ones that matter most to the total first. */
+function inScope(brief: BriefRequest, positions: readonly InvestmentPosition[]): string[] {
+  if (brief.trigger?.symbol) return [brief.trigger.symbol]
+  const weight = (p: InvestmentPosition) => (p.weight_pct ?? 0) * (1 + Math.abs(p.day_change_pct ?? 0))
+  return positions
+    .filter(p => p.qty > 0 && (brief.market === null || marketOf(p.symbol) === brief.market))
+    .sort((a, b) => weight(b) - weight(a))
+    .map(p => p.symbol)
+}
+
+function moversOf(inv: InvestmentPortfolio | null): Mover[] {
+  return (inv?.positions ?? [])
+    .filter(p => p.day_change_pct)
+    .map(p => ({ symbol: p.symbol, changePct: p.day_change_pct!, contributionPct: (p.weight_pct ?? 0) * p.day_change_pct! / 100 }))
+    .sort((a, b) => Math.abs(b.contributionPct) - Math.abs(a.contributionPct))
+    .slice(0, 5)
+}
+
+/** The story each earlier brief put in front of the owner, not everything it had read. */
+function citedBefore(previous: readonly PreviousBrief[]) {
+  return previous.flatMap((b) => {
+    const ids = new Set(b.content?.developments.flatMap(d => d.sourceIds) ?? [])
+    return b.sources.filter(s => s.kind !== 'data' && ids.has(s.id))
+  })
+}
+
+/** Reads everything a brief rests on. Throws only when aborted: what could not be read is named in `gaps`. */
+export async function gather(brief: BriefRequest, deps: GatherDeps): Promise<Dossier> {
+  const { sources, history, now, signal } = deps
+  /** The answer in a box, so that a read answering null differs from one that failed. Null: failed or too late. */
+  const attempt = async <T>(work: () => Promise<T>, ms: number): Promise<{ value: T } | null> => {
+    signal?.throwIfAborted()
+    return untilAborted(within<{ value: T } | null>(Promise.resolve().then(work).then(value => ({ value })), ms, null), signal)
+  }
+  const gaps: string[] = [...(brief.knownGaps ?? [])]
+  const read = async <T>(work: () => Promise<T>, ms: number, gap: string): Promise<T | null> => {
+    const answer = await attempt(work, ms)
+    if (!answer) gaps.push(gap)
+    return answer ? answer.value : null
+  }
+
+  const [investmentsRead, netWorthRead, settings, memories, previous, openCalls, scorecard] = await Promise.all([
+    read(sources.investments, ACCOUNTS_MS, 'The moomoo account could not be read, so holdings, prices and today\'s move are missing.'),
+    read(sources.netWorth, ACCOUNTS_MS, 'Net worth could not be read.'),
+    read(sources.planSettings, DATABASE_MS, 'The financial plan could not be read.'),
+    read(sources.memories, DATABASE_MS, 'Your saved facts could not be read, so this brief may raise something you have already settled.'),
+    read(() => history.previousBriefs(PREVIOUS_BRIEFS), DATABASE_MS, 'Earlier briefs could not be read, so some items may repeat.'),
+    read(history.openCalls, DATABASE_MS, 'Earlier open calls could not be read.'),
+    read(history.scorecard, DATABASE_MS, 'The track record could not be read.'),
+  ])
+
+  const investments = investmentsRead?.status === 'unavailable' ? null : investmentsRead
+  if (investmentsRead && !investments) gaps.push('The moomoo account could not be read, so holdings, prices and today\'s move are missing.')
+  const netWorth = netWorthRead?.ghostfolio_status === 'ok' ? netWorthRead : null
+  if (netWorthRead && !netWorth) {
+    gaps.push(netWorthRead.ghostfolio_status === 'not_configured' ? 'Net worth is missing because Ghostfolio is not set up.' : 'Net worth could not be read from Ghostfolio.')
+  }
+  if (investments) {
+    const unread = investments.unread_accounts.length
+    if (unread > 0) gaps.push(`${unread} moomoo account${unread === 1 ? '' : 's'} could not be read, so the holdings there are missing.`)
+    if (investments.day_change_missing_symbols.length > 0) gaps.push(`No previous close for ${nameList(investments.day_change_missing_symbols)}, so the move since then is unknown.`)
+    if (investments.positions.length > 0 && investments.total_market_value_reporting === null) gaps.push('An exchange rate could not be read, so the investments total is unknown.')
+  }
+
+  const book = new EvidenceBook({ store: deps.evidence, now, cited: citedBefore(previous ?? []) })
+  const plan = netWorth && settings ? buildPlanningSummary(netWorth, settings) : null
+  const quotes = new Map<string, Quote>()
+  if (investments) {
+    book.addData({ id: 'data-investments', title: 'Your investments (moomoo)', url: '/portfolio', excerpt: describeInvestments(investments), symbols: [] })
+    for (const p of investments.positions) {
+      if (p.last_price > 0) quotes.set(p.symbol, { price: p.last_price, previousClose: p.prev_close, currency: p.currency, changePct: p.day_change_pct })
+      book.addData({ id: `data-position-${p.symbol}`, title: `${ticker(p.symbol)} position and price`, url: `/research/${p.symbol}`, excerpt: describePosition(p), symbols: [p.symbol] })
+    }
+  }
+  if (netWorth) {
+    const total = netWorth.net_worth_total
+    book.addData({
+      id: 'data-networth', title: 'Your net worth (Ghostfolio)', url: '/portfolio', symbols: [],
+      excerpt: `Total ${total === null ? 'unknown' : amount(total, netWorth.net_worth_currency)}, cash ${netWorth.cash_total === null ? 'unknown' : amount(netWorth.cash_total, netWorth.net_worth_currency)}. This already includes the moomoo investments.`,
+    })
+  }
+  if (plan && settings) {
+    book.addData({ id: 'data-plan', title: 'Your financial plan', url: '/portfolio', excerpt: describePlan(plan, settings.monthly_contribution), symbols: [] })
+  }
+
+  const upcoming: Dossier['upcoming'] = []
+  const scope = inScope(brief, investments?.positions ?? [])
+  const searched = scope.slice(0, MAX_HOLDINGS_SEARCHED)
+  if (searched.length < scope.length) gaps.push(`News, filings and earnings were checked for ${searched.length} of ${scope.length} holdings, the ones that weigh most today.`)
+  const movedMost = searched
+    .filter(s => Math.abs(quotes.get(s)?.changePct ?? 0) >= FOCUS_MOVE_PCT)
+    .slice(0, MAX_FOCUS)
+  const focus = new Set(brief.trigger?.symbol ? [brief.trigger.symbol] : movedMost)
+  const names = new Map((netWorth?.positions ?? []).map(p => [p.symbol, p.name]))
+  const markets = [...new Set(brief.market ? [brief.market] : searched.map(marketOf).filter(m => m !== null))]
+  if (markets.length === 0) markets.push('US')
+
+  const failed = { news: [] as string[], angles: [] as string[], filings: [] as string[], texts: [] as string[], earnings: [] as string[] }
+  let textsLeft = MAX_FILING_TEXTS
+  const stopStartingAt = Date.now() + HOLDINGS_BUDGET_MS
+
+  const readNews = async (symbol: string) => {
+    const companyName = names.get(ticker(symbol))
+    const got = await attempt(() => sources.news({ symbol, ...(companyName ? { companyName } : {}), angles: focus.has(symbol) }), NEWS_MS)
+    if (!got || got.value.failed?.includes('ticker')) failed.news.push(symbol)
+    if (!got) return
+    if (got.value.failed?.includes('contextual')) failed.angles.push(symbol)
+    await book.add(newsEvidence(got.value.ticker, [symbol], now), focus.has(symbol) ? NEWS_PER_FOCUS : NEWS_PER_HOLDING)
+    await book.add(newsEvidence(got.value.contextual, [], now))
+  }
+
+  const readFilings = async (symbol: string) => {
+    const got = await attempt(() => sources.filings(symbol, isoDay(new Date(now.getTime() - FILING_DAYS * DAY_MS))), FILINGS_MS)
+    if (!got) failed.filings.push(symbol)
+    for (const f of got?.value ?? []) {
+      let excerpt = 'Not read yet. Open it with read_filing before relying on it.'
+      if (/^[86]-K/.test(f.form) && textsLeft > 0) {
+        textsLeft -= 1
+        const text = await attempt(() => sources.filingText(f), FILINGS_MS)
+        if (text) excerpt = text.value
+        else failed.texts.push(symbol)
+      }
+      await book.add([{
+        kind: 'filing', title: `${ticker(symbol)} ${f.form}${f.items.length ? ` (items ${f.items.join(', ')})` : ''}, filed ${f.filingDate}`,
+        url: f.url, excerpt, symbols: [symbol], publisher: 'SEC', publishedAt: f.filingDate, form: f.form,
+      }])
+    }
+  }
+
+  const readEarnings = async (symbol: string) => {
+    const got = await attempt(() => sources.earnings(symbol), EARNINGS_MS)
+    if (!got) failed.earnings.push(symbol)
+    const e = got?.value
+    if (!e) return
+    const soon = e.next_earnings_date !== null && Date.parse(e.next_earnings_date) - now.getTime() <= EARNINGS_SOON_DAYS * DAY_MS
+    const recent = e.latest?.days_since_report != null && e.latest.days_since_report <= EARNINGS_RECENT_DAYS
+    if (soon) upcoming.push({ symbol, date: e.next_earnings_date! })
+    if (soon || recent) {
+      book.addData({ id: `data-earnings-${symbol}`, title: `${ticker(symbol)} earnings against expectations (Yahoo)`, url: `/research/${symbol}`, excerpt: describeEarnings(e, soon, recent), symbols: [symbol] })
+    }
+  }
+
+  await Promise.all([
+    eachLimited(markets, PARALLEL_READS, async (market) => {
+      const got = await attempt(() => sources.macroNews(market), NEWS_MS)
+      if (!got || got.value.failed) gaps.push(`Market news for ${market} could not be read.`)
+      if (got) await book.add(newsEvidence(got.value.results, [], now), NEWS_PER_FOCUS)
+    }),
+    read(() => sources.fedReleases(new Date(now.getTime() - FED_DAYS * DAY_MS)), FILINGS_MS, 'Federal Reserve releases could not be read.').then(async (releases) => {
+      if (releases?.some(r => r.text === null)) gaps.push('The text of a Federal Reserve release could not be read; only its title is known.')
+      await book.add((releases ?? []).map(r => ({ kind: 'filing', title: r.title, url: r.url, excerpt: r.text ?? 'Only the title could be read.', symbols: [], publisher: 'Federal Reserve', publishedAt: r.publishedAt })))
+    }),
+    eachLimited(
+      ([[readNews, failed.news], [readFilings, failed.filings], [readEarnings, failed.earnings]] as const)
+        .flatMap(([job, missed]) => searched.map(symbol => ({ job, missed, symbol }))),
+      PARALLEL_READS,
+      async ({ job, missed, symbol }) => {
+        if (Date.now() < stopStartingAt) await job(symbol)
+        else missed.push(symbol)
+      },
+    ),
+  ])
+
+  if (failed.news.length) gaps.push(`News could not be read for ${nameList(failed.news)}.`)
+  if (failed.angles.length) gaps.push(`Sector and peer news could not be read for ${nameList(failed.angles)}.`)
+  if (failed.filings.length) gaps.push(`Company filings could not be read for ${nameList(failed.filings)}.`)
+  if (failed.texts.length) gaps.push(`The text of a new filing could not be read for ${nameList([...new Set(failed.texts)])}.`)
+  if (failed.earnings.length) gaps.push(`Earnings dates and results could not be read for ${nameList(failed.earnings)}.`)
+  if (searched.some(s => marketOf(s) !== 'US')) gaps.push('Company filings are checked for US-listed holdings only.')
+  if (book.noveltyUnknown) gaps.push('The record of earlier stories could not be read, so old news may be shown as new.')
+
+  return {
+    brief, now, investments, netWorth, plan,
+    monthlyContribution: settings && settings.monthly_contribution > 0 ? settings.monthly_contribution : null,
+    lockedSymbols: settings?.locked_symbols ?? DEFAULT_LOCKED_SYMBOLS,
+    movers: moversOf(investments),
+    upcoming: upcoming.sort((a, b) => a.date.localeCompare(b.date)),
+    memories: memories ?? [],
+    previous: previous ?? [],
+    openCalls: openCalls ?? [],
+    scorecard,
+    quotes, book, gaps,
+  }
+}
+
+const FILING_EXCERPT_CHARS = 5_000
+
+/** The reads a running server makes. */
+export function liveSources(): GatherSources {
+  return {
+    investments: async () => (await import('../investment-portfolio')).getInvestmentPortfolio(),
+    netWorth: async () => (await import('../portfolio-cache')).getFullPortfolioCached(),
+    planSettings: async () => (await import('../planning-settings')).getPlanningSettings(),
+    memories: async () => {
+      const [{ listMemories }, { getOwnerId }] = await Promise.all([import('../chat-memory'), import('../../db/repo')])
+      return (await listMemories(await getOwnerId())).map(m => m.content)
+    },
+    news: async ({ symbol, ...rest }) => (await import('../contextual-news')).getContextualNews({ symbol: ticker(symbol), maxResults: NEWS_RESULTS, ...rest }),
+    macroNews: async market => (await import('../contextual-news')).getMacroNews(market),
+    filings: async (symbol, since) => (await import('../sec-edgar')).getRecentFilings(symbol, since),
+    filingText: async filing => (await import('../sec-edgar')).getFilingText(filing, FILING_EXCERPT_CHARS),
+    earnings: async (symbol) => {
+      const { getEarningsSurprise } = await import('../earnings-surprise')
+      return getEarningsSurprise(symbol).catch((err: unknown) => {
+        // Yahoo's answer for an ETF or fund: it has no earnings to report.
+        if (err instanceof Error && /no fundamentals data/i.test(err.message)) return null
+        throw err
+      })
+    },
+    fedReleases: async since => (await import('../fed-releases')).getFedReleases(since),
+  }
+}

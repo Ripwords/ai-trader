@@ -200,3 +200,51 @@ describe('quarterly cash flow from XBRL', () => {
     expect(await sec.getSecQuarterlyOperatingIncome('AMZN')).toBeNull()
   })
 })
+
+describe('material filings', () => {
+  it('lists the forms that can move a holding since a date, newest first, with the document URL', async () => {
+    ofetch.mockImplementation(async (url: string) => routeSec(url))
+    const filings = await sec.getRecentFilings('US.AMZN', '2026-10-01')
+    expect(filings).toEqual([
+      { accession: '0001018724-26-000040', form: '10-Q', filingDate: '2026-10-30', items: [], url: 'https://www.sec.gov/Archives/edgar/data/1018724/000101872426000040/amzn-20260930.htm' },
+      { accession: '0001018724-26-000038', form: '8-K', filingDate: '2026-10-29', items: ['2.02', '9.01'], url: 'https://www.sec.gov/Archives/edgar/data/1018724/000101872426000038/amzn-20261029.htm' },
+    ])
+  })
+
+  it('ignores insider and proxy forms, and links the index when there is no primary document', () => {
+    const sub = { filings: { recent: { accessionNumber: ['0001018724-26-000050', '0001018724-26-000051'], form: ['4', '6-K'], filingDate: ['2026-11-02', '2026-11-02'] } } }
+    expect(sec.materialFilings(sub, '0001018724')).toEqual([
+      { accession: '0001018724-26-000051', form: '6-K', filingDate: '2026-11-02', items: [], url: 'https://www.sec.gov/Archives/edgar/data/1018724/000101872426000051/0001018724-26-000051-index.html' },
+    ])
+  })
+
+  it('separates a company that does not file with the SEC from one with nothing new', async () => {
+    ofetch.mockImplementation(async (url: string) => routeSec(url))
+    expect(await sec.getRecentFilings('HK.00700', '2026-10-01')).toBeNull()
+    expect(await sec.getRecentFilings('US.AMZN', '2026-12-01')).toEqual([])
+  })
+
+  it('reads the press release of an 8-K rather than its cover page', async () => {
+    ofetch.mockImplementation(async (url: string) => routeSec(url))
+    const text = await sec.getFilingText({ form: '8-K', url: 'https://www.sec.gov/Archives/edgar/data/1018724/000101872426000038/amzn-20261029.htm' }, 4_000)
+    expect(text).toContain('pre-tax gains of $9.5 billion')
+  })
+
+  it('starts where the substance does, not at the cover page or the contents table', () => {
+    expect(sec.filingSubstance('8-K', 'FORM 8-K\nCheck the box below\nItem 5.02. Departure of Directors\nThe chief executive resigned.'))
+      .toBe('Item 5.02. Departure of Directors\nThe chief executive resigned.')
+    const report = [
+      'FORM 10-Q', 'Item 2. | Management’s Discussion and Analysis of Financial Condition | 28', 'Balance sheet | 1',
+      'See Management’s Discussion and Analysis of Financial Condition and Results of Operations for more on this, as set out below.',
+      'Item 2. Management’s Discussion and Analysis of Financial Condition and Results of Operations', 'Revenue rose because of data centres.',
+    ].join('\n')
+    expect(sec.filingSubstance('10-Q', report)).toMatch(/^Item 2\. Management’s Discussion.*\nRevenue rose/)
+    expect(sec.filingSubstance('10-Q', report.replace('Item 2. Management', 'Item 2. | Management'))).toMatch(/^Item 2\. \| Management’s Discussion.*\nRevenue rose/)
+    expect(sec.filingSubstance('10-K', 'No such heading here')).toBe('No such heading here')
+  })
+
+  it('refuses an address that is not an EDGAR document', async () => {
+    await expect(sec.getFilingText({ form: '8-K', url: 'https://evil.example/Archives/edgar/data/1/000101872426000038/x.htm' }, 100)).rejects.toThrow(/EDGAR/)
+    expect(ofetch).not.toHaveBeenCalled()
+  })
+})

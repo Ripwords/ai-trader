@@ -1,6 +1,7 @@
 import type { PromptGroup } from '../../../types/prompts'
 import {
   ALGO_CODEGEN_DEFAULT,
+  BRIEF_ANALYST_DEFAULT,
   CHAT_MEMORY_DEFAULT,
   CHAT_SYSTEM_DEFAULT,
   CHAT_TITLE_DEFAULT,
@@ -84,6 +85,14 @@ const WEB_PROMPTS = [
     description: 'Writes the macro, sector and peer search queries that explain why a stock moved. Runs on the quick model.',
     engine: 'web',
     default: CONTEXTUAL_ANGLES_DEFAULT,
+  },
+  {
+    id: 'briefs.analyst',
+    group: 'research',
+    label: 'Brief analyst',
+    description: 'How the analyst behind the morning and market briefs judges news, and who it decides for. The server appends the rules for untrusted text, sources and output format after it; a schema fixes the output shape.',
+    engine: 'web',
+    default: BRIEF_ANALYST_DEFAULT,
   },
   {
     id: 'algo.codegen',
