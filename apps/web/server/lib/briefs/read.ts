@@ -3,7 +3,7 @@ import { and, count, desc, eq, gt, inArray, isNull, lte, min, ne, or, sql } from
 import { getDb } from '../../../db/client'
 import { adviceCalls, adviceGrades, briefs, orderProposals } from '../../../db/schema'
 import {
-  CALL_HORIZONS, type BriefContent, type BriefKind, type BriefSource, type BriefStatus, type CallHorizon, type CallOutcome, type Market,
+  CALL_HORIZONS, type BriefContent, type BriefKind, type BriefSource, type BriefStatus, type CallHorizon, type CallOutcome, type Market, type OwnerResponse,
 } from '../../../types/briefs'
 import { utcToZonedLocal } from '../../../types/zoned-time'
 import type { ProposalStatus } from '../order-proposals'
@@ -86,6 +86,7 @@ export interface BriefCallView {
   currency: string | null
   /** When the call was first made, if an earlier brief made it and it still stood. */
   standingSince: string | null
+  ownerResponse: OwnerResponse | null
   grades: { horizon: CallHorizon, outcome: CallOutcome, symbolReturnPct: number, benchmarkReturnPct: number }[]
   proposal: { status: ProposalStatus, side: 'BUY' | 'SELL', qty: number, reason: string | null, error: string | null } | null
 }
@@ -159,6 +160,7 @@ export async function getBriefDetail(id: string, now = new Date()): Promise<Brie
       ...call,
       priceAtCall: row?.priceAtCall ?? null,
       currency: row?.currency ?? null,
+      ownerResponse: row?.ownerResponse ?? null,
       standingSince: row && row.briefId !== brief.id ? row.createdAt.toISOString() : null,
       grades: grades.filter(g => g.callId === row?.id)
         .map(({ horizon, outcome, symbolReturnPct, benchmarkReturnPct }) => ({ horizon, outcome, symbolReturnPct, benchmarkReturnPct })),

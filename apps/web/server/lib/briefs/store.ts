@@ -1,6 +1,6 @@
-import { and, asc, desc, eq, gt, gte, isNull, lt, lte, not, notExists, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, not, notExists, or, sql } from 'drizzle-orm'
 import { getDb } from '../../../db/client'
-import { adviceCalls, appSettings, briefs } from '../../../db/schema'
+import { adviceCalls, appSettings, briefs, orderProposals } from '../../../db/schema'
 import type { BriefContent, BriefSettings, BriefSlot, BriefSource, BriefView } from '../../../types/briefs'
 import { appPublicUrl, enqueueNotification } from '../notifications'
 import { briefMessage } from './message'
@@ -167,13 +167,22 @@ export function openCalls() {
 }
 
 export async function recordCalls(tx: BriefTransaction, briefId: string, calls: NewCall[], now = new Date()) {
-  const open = await tx.select().from(adviceCalls).where(isNull(adviceCalls.supersededAt))
+  // Queueing locks the same call before linking its order. Whichever runs second sees the other's work.
+  const open = await tx.select().from(adviceCalls)
+    .where(and(isNull(adviceCalls.supersededAt), inArray(adviceCalls.symbol, calls.map(c => c.symbol)))).for('update')
   const bySymbol = new Map(open.map(c => [c.symbol, c]))
   const added = []
   for (const call of calls) {
     if (call.action === 'no_view') continue
     const prior = bySymbol.get(call.symbol)
-    if (prior?.action === call.action) continue
+    if (prior?.action === call.action) {
+      if (prior.proposalId) {
+        await tx.update(orderProposals).set({ rationale: call.reason })
+          .where(and(eq(orderProposals.id, prior.proposalId), eq(orderProposals.source, 'brief'),
+            eq(orderProposals.status, 'pending'), gt(orderProposals.expiresAt, now)))
+      }
+      continue
+    }
     if (prior) await tx.update(adviceCalls).set({ supersededAt: now }).where(eq(adviceCalls.id, prior.id))
     const [row] = await tx.insert(adviceCalls).values({ ...call, briefId, createdAt: now }).returning()
     if (!row) throw new Error('failed to record advice call')

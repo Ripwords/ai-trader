@@ -1,6 +1,6 @@
-import { and, desc, eq, inArray, isNull, like, lt, lte, or, sql } from 'drizzle-orm'
+import { and, desc, eq, gte, inArray, isNull, like, lt, lte, or, sql } from 'drizzle-orm'
 import { getDb } from '../../../db/client'
-import { adviceCalls, agentDecisions, agentMessages, agentRuns, appSettings, orderProposals } from '../../../db/schema'
+import { adviceCalls, agentDecisions, agentMessages, agentRuns, appSettings, briefs, orderProposals } from '../../../db/schema'
 import { utcToZonedLocal, zonedLocalToUtc } from '../../../types/zoned-time'
 import { getOwnerId } from '../../db/repo'
 import { getApiClient } from '../../llm/http'
@@ -303,6 +303,16 @@ function allocateContribution(facts: OrderFacts[], portfolio: FullPortfolio, sum
 
 const jobKey = (id: string) => `brief:order:${id}`
 
+type CallReason = Pick<Call, 'symbol' | 'action' | 'reason'>
+
+export function latestReason(call: CallReason, newestFirst: Array<CallReason[] | null>): string {
+  for (const calls of newestFirst) {
+    const match = calls?.find(c => c.symbol === call.symbol && c.action === call.action)
+    if (match) return match.reason
+  }
+  return call.reason
+}
+
 async function queue(call: Call, input: ProposalInput, facts: OrderFacts) {
   await getDb().transaction(async tx => {
     const [job] = await tx.delete(appSettings).where(eq(appSettings.key, jobKey(call.id))).returning()
@@ -330,7 +340,11 @@ async function queue(call: Call, input: ProposalInput, facts: OrderFacts) {
       if (qty < 1) return
       input = { ...input, qty: Math.min(qty, input.qty) }
     }
-    const proposal = await createProposal(input, drizzleProposalStore(tx))
+    const recent = await tx.select({ calls: sql<CallReason[] | null>`${briefs.content}->'calls'` }).from(briefs)
+      .where(and(eq(briefs.status, 'complete'), gte(briefs.finishedAt, current.createdAt)))
+      .orderBy(desc(briefs.finishedAt), desc(briefs.id))
+    const rationale = latestReason(current, recent.map(b => b.calls))
+    const proposal = await createProposal({ ...input, rationale }, drizzleProposalStore(tx))
     await tx.update(adviceCalls).set({ proposalId: proposal.id, qty: proposal.qty }).where(eq(adviceCalls.id, call.id))
   })
 }

@@ -151,6 +151,72 @@ describe.skipIf(!url)('brief store on Postgres', () => {
     expect(starts.filter(Boolean)).toHaveLength(1)
   })
 
+  const trimFacts = async (calls: OrderFacts['call'][]): Promise<OrderFacts[]> => calls.map(call => ({
+    call, locked: false, pending: false, working: false, trdEnv: 'SIMULATE', accId: 'paper',
+    held: 32, sellable: 32, lot: 1, price: 10, fx: 1, cash: null, planned: null, debate: null,
+  }))
+
+  async function claimAt(at: Date) {
+    await planBriefs({ due: [{ ...slot, slotKey: at.toISOString(), dueAt: at }], expired: [] }, at)
+    return (await claimBrief(at))!
+  }
+
+  async function publishTrim(at: Date, reason: string, priceAtCall: number) {
+    const brief = await claimAt(at)
+    const trim = { ...call, action: 'trim' as const, reason }
+    const content = { ...result.content, calls: [{ ...trim, sourceIds: [] }] }
+    expect(await finishBrief(brief, { ...result, content }, async tx => {
+      await recordCalls(tx, brief.id, [{ ...trim, priceAtCall }], at)
+    }, at)).toBe(true)
+    return brief.id
+  }
+
+  it('queues with the last finished repeat even when it arrives during pricing, keeping the first call for grading', async () => {
+    const briefId = await publishTrim(now, 'first', 10)
+    const later = new Date(+now + 60_000)
+    await publishTrim(later, 'second', 11)
+    await queueBriefOrders(later, async calls => {
+      await publishTrim(new Date(+later + 60_000), 'corrected', 12)
+      return trimFacts(calls)
+    })
+    expect(await db.select().from(orderProposals)).toMatchObject([{ rationale: 'corrected' }])
+    expect(await db.select().from(adviceCalls)).toMatchObject([{ briefId, reason: 'first', priceAtCall: 10, createdAt: now }])
+  })
+
+  it('refreshes only the reason of an edited pending order, atomically with a leased repeat', async () => {
+    await publishTrim(now, 'first', 10)
+    await queueBriefOrders(now, trimFacts)
+    const [edited] = await db.update(orderProposals).set({ qty: 3, price: '12.5' }).returning()
+    const recorded = await openCalls()
+    const later = new Date(+now + 60_000)
+    const repeat = await claimAt(later)
+    const trim = { ...call, action: 'trim' as const, reason: 'corrected' }
+    const content = { ...result.content, calls: [{ ...trim, sourceIds: [] }] }
+    const publish = async (tx: Parameters<typeof recordCalls>[0]) => {
+      await recordCalls(tx, repeat.id, [trim], later)
+    }
+    const reclaimed = (await claimBrief(repeat.leaseUntil!))!
+    expect(await finishBrief(repeat, { ...result, content }, publish, repeat.leaseUntil!)).toBe(false)
+    expect(await db.select().from(orderProposals)).toEqual([edited])
+    await expect(finishBrief(reclaimed, { ...result, content }, async tx => {
+      await publish(tx)
+      throw new Error('rollback')
+    }, repeat.leaseUntil!)).rejects.toThrow('rollback')
+    expect(await db.select().from(orderProposals)).toEqual([edited])
+    expect(await finishBrief(reclaimed, { ...result, content }, publish, repeat.leaseUntil!)).toBe(true)
+    expect(await db.select().from(orderProposals)).toEqual([{ ...edited, rationale: 'corrected' }])
+    expect(await openCalls()).toEqual(recorded)
+  })
+
+  it.each(['submitting', 'submitted', 'rejected', 'expired', 'failed', 'pending'])('leaves a %s order alone once claimed, decided or past expiry', async status => {
+    await publishTrim(now, 'first', 10)
+    await queueBriefOrders(now, trimFacts)
+    const later = new Date(+now + 60_000)
+    const [order] = await db.update(orderProposals).set(status === 'pending' ? { expiresAt: later } : { status }).returning()
+    await publishTrim(later, 'corrected', 11)
+    expect(await db.select().from(orderProposals)).toEqual([order])
+  })
+
   it.each([
     ['submitted', 'approved'], ['rejected', 'rejected'], ['expired', 'ignored'],
   ])('recovers after commit, queues once across retries and sweeps %s repeatedly', async (status, response) => {
@@ -159,11 +225,7 @@ describe.skipIf(!url)('brief store on Postgres', () => {
     await finishBrief(brief, result, async tx => {
       await recordCalls(tx, brief.id, [{ ...call, action: 'trim' }], now)
     }, now)
-    const facts = async (calls: OrderFacts['call'][]): Promise<OrderFacts[]> => calls.map(call => ({
-      call, locked: false, pending: false, working: false, trdEnv: 'SIMULATE', accId: 'paper',
-      held: 32, sellable: 32, lot: 1, price: 10, fx: 1, cash: null, planned: null, debate: null,
-    }))
-    await Promise.all([queueBriefOrders(now, facts), queueBriefOrders(now, facts)])
+    await Promise.all([queueBriefOrders(now, trimFacts), queueBriefOrders(now, trimFacts)])
     const proposals = await db.select().from(orderProposals)
     expect(proposals).toHaveLength(1)
     expect(proposals[0]).toMatchObject({ qty: 10, source: 'brief', status: 'pending' })
@@ -171,7 +233,7 @@ describe.skipIf(!url)('brief store on Postgres', () => {
     await db.update(orderProposals).set(status === 'expired' ? { expiresAt: new Date(0) } : { status })
     await sweepResponses()
     await sweepResponses()
-    await queueBriefOrders(now, facts)
+    await queueBriefOrders(now, trimFacts)
     expect(await openCalls()).toMatchObject([{ ownerResponse: response }])
     expect(await db.select().from(orderProposals)).toHaveLength(1)
   })
@@ -341,6 +403,15 @@ describe.skipIf(!url)('brief store on Postgres', () => {
     } finally {
       query.mockRestore()
     }
+  })
+
+  it('keeps the answer visible to polling even after the linked proposal is gone', async () => {
+    const id = await publishTrim(now, 'first', 10)
+    await queueBriefOrders(now, trimFacts)
+    await db.update(orderProposals).set({ status: 'rejected' })
+    await sweepResponses()
+    await db.delete(orderProposals)
+    expect((await getBriefDetail(id))!.calls).toMatchObject([{ proposal: null, ownerResponse: 'rejected' }])
   })
 
   it('joins calls with their price, proposal and grades, including a call that still stands', async () => {

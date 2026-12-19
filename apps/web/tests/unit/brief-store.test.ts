@@ -35,6 +35,15 @@ it('ignores no_view for an untracked symbol and supersedes only a changed action
   expect(fake.updates).toMatchObject([{ table: 'advice_calls', set: { supersededAt: now }, params: ['old'] }])
 })
 
+it('updates only the linked proposal rationale on a repeat, even when reverting to the original reason', async () => {
+  const trim = { ...hold, action: 'trim' as const }
+  fake = createFakeDb(() => [{ ...trim, id: 'old', proposalId: 'order' }])
+  const added = await getDb().transaction(tx => recordCalls(tx, brief.id, [trim], now))
+  expect(added).toEqual([])
+  expect(fake.inserts).toEqual([])
+  expect(fake.updates.map(u => [u.table, u.set])).toEqual([['order_proposals', { rationale: trim.reason }]])
+})
+
 it('requeues once, fails on the second attempt and skips a holiday immediately', async () => {
   await failBrief(brief, 'first', now)
   await failBrief({ ...brief, attempts: 2 }, 'second', now)

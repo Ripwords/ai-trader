@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { BriefSettings } from '../../../types/briefs'
 import type { BriefDetail } from '../../../server/lib/briefs/read'
 import { useVisiblePoll } from '~/composables/useVisiblePoll'
 import { detailPollMs } from '~/utils/briefs-view'
@@ -6,7 +7,11 @@ import { detailPollMs } from '~/utils/briefs-view'
 const props = defineProps<{ id: string }>()
 
 const { data: brief, error, refresh } = useFetch<BriefDetail & { timezone: string }>(() => `/api/briefs/${props.id}`)
-useVisiblePoll(refresh, () => detailPollMs(brief.value, error.value?.statusCode))
+const { data: setup } = useNuxtData<{ settings: BriefSettings }>('brief-settings')
+useVisiblePoll(refresh, () => {
+  const settings = setup.value?.settings
+  return detailPollMs(brief.value, error.value?.statusCode, !settings || (settings.enabled && settings.queueOrders))
+})
 </script>
 
 <template>

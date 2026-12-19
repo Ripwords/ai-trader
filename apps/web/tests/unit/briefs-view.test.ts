@@ -90,15 +90,37 @@ describe('polling', () => {
     expect(listPollMs(true)).toBeLessThanOrEqual(15_000)
     expect(listPollMs(false)).toBeGreaterThanOrEqual(60_000)
   })
+  const call = { action: 'buy' as const, standingSince: null, proposal: null, ownerResponse: null }
+  const finished = { status: 'complete' as const, finishedAt: now.toISOString() }
+  it.each(['buy', 'add', 'trim', 'sell'] as const)('waits for a late %s order only during the queue window', action => {
+    const brief = { ...finished, calls: [{ ...call, action }] }
+    const end = +now + 86_400_000
+    expect(detailPollMs(brief, undefined, true, end - 1)).toBeGreaterThan(0)
+    expect(detailPollMs(brief, undefined, true, end)).toBeNull()
+    expect(detailPollMs(brief, undefined, false, +now)).toBeNull()
+    expect(detailPollMs({ ...brief, finishedAt: null }, undefined, true, +now)).toBeNull()
+  })
+  it('does not restart the window on a repeat or wait for an answered call', () => {
+    const calls = [
+      { ...call, standingSince: '2026-12-18T00:00:00Z' },
+      { ...call, ownerResponse: 'approved' as const },
+      { ...call, ownerResponse: 'rejected' as const },
+      { ...call, ownerResponse: 'ignored' as const },
+      { ...call, action: 'hold' as const },
+      { ...call, action: 'no_view' as const },
+    ]
+    expect(detailPollMs({ ...finished, calls }, undefined, true, +now)).toBeNull()
+    expect(detailPollMs({ ...finished, calls: [...calls, call] }, undefined, true, +now)).toBeGreaterThan(0)
+  })
   it('follows one brief only while it can change', () => {
-    const order = (status: 'pending' | 'submitting' | 'submitted') => ({ proposal: { status, side: 'BUY' as const, qty: 1, reason: null, error: null } })
-    expect(detailPollMs({ status: 'running', calls: [] }, undefined)).toBeGreaterThan(0)
-    expect(detailPollMs({ status: 'pending', calls: [] }, undefined)).toBeGreaterThan(0)
-    expect(detailPollMs({ status: 'complete', calls: [order('submitted'), order('pending')] }, undefined)).toBeGreaterThan(0)
-    expect(detailPollMs({ status: 'complete', calls: [order('submitting')] }, undefined)).toBeGreaterThan(0)
-    expect(detailPollMs({ status: 'complete', calls: [order('submitted'), { proposal: null }] }, undefined)).toBeNull()
-    expect(detailPollMs({ status: 'failed', calls: [] }, undefined)).toBeNull()
-    expect(detailPollMs({ status: 'running', calls: [] }, 404)).toBeNull()
+    const order = (status: 'pending' | 'submitting' | 'submitted') => ({ ...call, proposal: { status, side: 'BUY' as const, qty: 1, reason: null, error: null } })
+    expect(detailPollMs({ status: 'running', finishedAt: null, calls: [] }, undefined)).toBeGreaterThan(0)
+    expect(detailPollMs({ status: 'pending', finishedAt: null, calls: [] }, undefined)).toBeGreaterThan(0)
+    expect(detailPollMs({ ...finished, calls: [order('submitted'), order('pending')] }, undefined)).toBeGreaterThan(0)
+    expect(detailPollMs({ ...finished, calls: [order('submitting')] }, undefined)).toBeGreaterThan(0)
+    expect(detailPollMs({ ...finished, calls: [order('submitted'), { ...call, action: 'hold' }] }, undefined, true, +now)).toBeNull()
+    expect(detailPollMs({ status: 'failed', finishedAt: null, calls: [] }, undefined)).toBeNull()
+    expect(detailPollMs({ status: 'running', finishedAt: null, calls: [] }, 404)).toBeNull()
     expect(detailPollMs(undefined, 404)).toBeNull()
     expect(detailPollMs(undefined, 500)).toBeGreaterThan(0)
   })

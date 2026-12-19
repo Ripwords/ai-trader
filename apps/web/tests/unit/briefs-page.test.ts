@@ -2,6 +2,7 @@
 import { mount } from '@vue/test-utils'
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import BriefLoader from '../../app/components/briefs/BriefLoader.vue'
 import BriefsPage from '../../app/pages/briefs/index.vue'
 import type { BriefListItem } from '../../server/lib/briefs/read'
 
@@ -33,6 +34,23 @@ function show(briefs: BriefListItem[], query: { tab?: string } = {}) {
 }
 
 describe('briefs page', () => {
+  it('follows late orders unless the cached settings disable them', () => {
+    const data = ref({ settings: { enabled: true, queueOrders: false } })
+    const brief = { ...item, finishedAt: new Date().toISOString(), calls: [{ action: 'trim', proposal: null, ownerResponse: null }] }
+    vi.stubGlobal('useFetch', () => ({ data: ref(brief), error: ref(null), refresh: vi.fn() }))
+    vi.stubGlobal('useNuxtData', (key: string) => {
+      expect(key).toBe('brief-settings')
+      return { data }
+    })
+    mount(BriefLoader, { props: { id: item.id }, global: { stubs: { BriefReader: true, PageState: true } } })
+    const poll = polls[0]!
+    expect(poll.every()).toBeNull()
+    data.value.settings.queueOrders = true
+    expect(poll.every()).toBeGreaterThan(0)
+    data.value.settings.enabled = false
+    expect(poll.every()).toBeNull()
+  })
+
   it('offers a way past a long brief to the list, on narrow screens only', () => {
     const w = show([item, { ...item, id: 'b' }])
     const jump = w.get('a[href="#all-briefs"]')

@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { decideOrders, processOrders, boardLot, brokerPrice, reservedCash, launchDebate, type OrderFacts } from '../../server/lib/briefs/orders'
+import { latestReason, decideOrders, processOrders, boardLot, brokerPrice, reservedCash, launchDebate, type OrderFacts } from '../../server/lib/briefs/orders'
 
 const now = new Date('2026-03-09T16:30Z')
 const buy = { id: 'c', symbol: 'US.X', action: 'buy' as const, reason: 'growth', confidence: 75 }
@@ -9,6 +9,13 @@ const facts: OrderFacts = {
   call: buy, locked: false, working: false, pending: false, accId: 'target', trdEnv: 'REAL',
   held: 1050, lot: 100, price: 10, fx: 2, cash: 2750, sellable: 1050, planned: 500, debate,
 }
+
+it('uses the newest reason for the same symbol and action, falling back to the recorded call', () => {
+  const unrelated = [{ ...sell, reason: 'sell instead' }, { ...buy, symbol: 'US.Y', reason: 'different stock' }]
+  expect(latestReason(buy, [unrelated, [{ ...buy, reason: 'corrected' }], [buy]])).toBe('corrected')
+  expect(latestReason(buy, [null, unrelated, []])).toBe('growth')
+  expect(buy.reason).toBe('growth')
+})
 
 it('never sells locked shares or more than the target holds, rounding down to lots', () => {
   const sale = { ...facts, call: sell }

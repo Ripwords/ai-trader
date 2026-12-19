@@ -14,7 +14,7 @@ const stubs = {
   NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
 }
 const call = (symbol: string, action: BriefCallView['action'], over: Partial<BriefCallView> = {}): BriefCallView =>
-  ({ ...briefCall(symbol, action), priceAtCall: 100, currency: 'USD', standingSince: null, grades: [], proposal: null, ...over })
+  ({ ...briefCall(symbol, action), priceAtCall: 100, currency: 'USD', standingSince: null, ownerResponse: null, grades: [], proposal: null, ...over })
 
 function read(over: Partial<BriefDetail> = {}) {
   const brief: BriefDetail & { timezone: string } = {

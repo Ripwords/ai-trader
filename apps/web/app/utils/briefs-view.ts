@@ -60,14 +60,24 @@ export function listPollMs(active: boolean): number {
 /** Grading runs a few times a day. */
 export const SCORECARD_POLL_MS = 300_000
 
-/** Null once nothing on the page can change: the brief is done, no order waits, or there is no such brief. */
+type PolledCall = Pick<BriefCallView, 'action' | 'proposal' | 'standingSince' | 'ownerResponse'>
+
 export function detailPollMs(
-  brief: { status: BriefStatus, calls: Pick<BriefCallView, 'proposal'>[] } | null | undefined, errorStatus: number | undefined,
+  brief: { status: BriefStatus, finishedAt: string | null, calls: PolledCall[] } | null | undefined,
+  errorStatus: number | undefined, queueOrders = true, now = Date.now(),
 ): number | null {
   if (errorStatus === 404) return null
-  const changing = !brief || brief.status === 'pending' || brief.status === 'running'
-    || brief.calls.some(c => c.proposal?.status === 'pending' || c.proposal?.status === 'submitting')
-  return changing ? 30_000 : null
+  if (!brief || brief.status === 'pending' || brief.status === 'running') return 30_000
+  if (brief.calls.some(c => c.proposal?.status === 'pending' || c.proposal?.status === 'submitting')) return 30_000
+  if (!queueOrders || brief.status !== 'complete' || !brief.finishedAt) return null
+
+  // queueBriefOrders drops jobs a day after the first call, even if a later brief repeats it.
+  const finished = Date.parse(brief.finishedAt)
+  const cutoff = now - 86_400_000
+  if (!(finished > cutoff && finished <= now)) return null
+  const waiting = brief.calls.some(c => !c.proposal && !c.ownerResponse && c.action !== 'hold' && c.action !== 'no_view'
+    && (!c.standingSince || Date.parse(c.standingSince) > cutoff))
+  return waiting ? 60_000 : null
 }
 
 const signedPct = (n: number) => `${n > 0 ? '+' : ''}${n.toFixed(2)}%`
