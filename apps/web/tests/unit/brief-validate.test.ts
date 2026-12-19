@@ -46,7 +46,7 @@ describe('validateBrief', () => {
     expect(errors({ action: 'buy' })).toEqual([expect.stringMatching(/add/)])
     for (const action of ['trim', 'sell', 'hold', 'add'] as const) expect(errors({ symbol: 'US.AMD', action })).toEqual([expect.stringMatching(/not held/)])
     d.book.addData({ id: 'data-market_snapshot-US.AMD', title: 'AMD', url: '/research/US.AMD', excerpt: '', withoutAmounts: null, symbols: ['US.AMD'] })
-    expect(errors({ symbol: 'US.AMD', action: 'buy', sourceIds: ['data-market_snapshot-US.AMD'] })).toEqual([])
+    expect(errors({ symbol: 'US.AMD', action: 'buy', sourceIds: ['data-market_snapshot-US.AMD'] }).join()).toMatch(/morning/)
     expect(errors({ symbol: 'GF_KWSP', action: 'sell' })).toEqual([expect.stringMatching(/locked/)])
     expect(errors({ symbol: 'GF_KWSP', action: 'no_view', sourceIds: [] })).toEqual([])
   })
@@ -424,4 +424,57 @@ describe('validateBrief', () => {
     const r = validateBrief(content({ gaps: ['My own lookup failed.'] }), d)
     expect(r.content!.gaps).toEqual([expect.stringMatching(/Federal Reserve/), 'My own lookup failed.'])
   })
+})
+
+it.each(['trim', 'sell', 'add'] as const)('repairs a weak %s once then leaves no view', async (action) => {
+  const d = await dossier()
+  const input = content({ calls: [call({ action, confidence: 50, sourceIds: ['data-valuation-US.NVDA'] })] })
+  expect(validateBrief(input, d).errors.join()).toContain('not strong enough: use hold or no view')
+  expect(salvageBrief(input, d)?.calls[0]?.action).toBe('no_view')
+  expect(validateBrief(content({ calls: [call({ confidence: 40 })] }), d).errors).toEqual([])
+})
+
+it('keeps trade instructions out of every part of the prose, even after repair', async () => {
+  const d = await dossier()
+  const input = content({
+    headline: 'Buy Nvidia', summary: 'You should trim NVDA now.', calls: [call()],
+    watch: ['Add to AMZN after results.', 'The board may sell a division.'],
+    developments: [development({ meaning: 'Time to sell Amazon.' }), development({ title: 'NVDA is a buy' }), development({ title: 'Demand rose', counterpoint: 'Consider adding to Nvidia.' })],
+  })
+  expect(validateBrief(input, d).errors.length).toBeGreaterThanOrEqual(6)
+  const saved = salvageBrief(input, d)!
+  expect(saved.headline).not.toBe(input.headline)
+  expect(saved.summary).not.toBe(input.summary)
+  expect(saved.developments).toEqual([])
+  expect(saved.watch).toEqual(['The board may sell a division.'])
+  expect(await errorsFor({ headline: 'Nvidia in talks to buy a supplier', summary: 'Cloud spending may add to profits.' })).toEqual([])
+})
+
+it('keeps operating news and third-party trades while catching instructions about the owner’s money', async () => {
+  const d = await dossier()
+  d.mentions.add('US.AMD')
+  const advice = [
+    'NVDA should be trimmed', 'I recommend buying NVIDIA', 'AMD looks like a buy', 'A good time to add to NVDA',
+    'We would trim Amazon', 'My pick is to buy NVDA', 'Reduce your tech exposure before earnings.',
+    'Sell half the position now.', 'Consider adding to your holdings.', 'Exit your stake in the company.',
+    'You should buy more shares.', 'After results, trim US.NVDA.', 'Accumulate Amazon on dips.',
+    'Buy the stock below consensus.', 'Take profits. Sell $NVDA.', 'I would sell the holding today.',
+    "I'd buy Nvidia after results.", 'We recommend trimming the position.', 'You should consider selling NVDA.',
+  ]
+  const news = [
+    'Nvidia may now sell chips to China', 'Nvidia plans to buy a supplier and add capacity', 'TSMC should add two fabs',
+    'Berkshire sells Apple shares', 'Berkshire may now sell Amazon shares', 'Funds should reduce exposure under the new rule.',
+    'The CEO plans to sell NVDA shares in June.', 'Amazon could buy Nvidia chips next quarter.',
+    'Analysts recommend buying NVDA after results.', 'Investors trim Amazon holdings as yields rise.',
+    'Selling pressure eases on NVDA', 'Buy-back programme expands', 'Tariffs should add to costs',
+    'The board voted to buy back shares.', 'Nvidia will buy chips and sell stock to fund expansion.',
+    'Buy now, pay later rules tighten.', 'Buyers expect a supplier to add capacity for Amazon.',
+    'The fund may trim its stake in NVDA.', 'A new factory should add to Nvidia revenue.',
+    'Buy a supplier to expand capacity, says the CEO.', 'Sell widgets when the price rises.',
+    'Nvidia should be added to the Dow next month.', 'The fund’s position should be trimmed under its mandate.',
+    'A broker says NVDA is a buy.', 'Amazon is a buy-side client.', 'Berkshire says its stake should be sold.',
+    'Analysts say the stock is a sell.', 'Buy a laptop with Nvidia graphics.',
+  ]
+  for (const summary of advice) expect(validateBrief(content({ summary }), d).errors.join(), summary).toMatch(/trade advice/)
+  for (const summary of news) expect(validateBrief(content({ summary }), d).errors, summary).toEqual([])
 })

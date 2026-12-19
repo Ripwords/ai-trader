@@ -1,4 +1,4 @@
-import type { BriefFigures, BriefKind, BriefView, CallAction, Market } from '../../../types/briefs'
+import type { BriefContent, BriefIdeas, BriefFigures, BriefKind, BriefView, CallAction, Market } from '../../../types/briefs'
 import type { TtmCashflow } from '../cashflow-series'
 import type { ContextualNews, MacroNews } from '../contextual-news'
 import type { EarningsSurprise } from '../earnings-surprise'
@@ -11,10 +11,11 @@ import type { RecentFiling } from '../sec-edgar'
 import { untilAborted, within } from '../within'
 import { toYahooSymbol, type FinancialMetrics } from '../yahoo'
 import { EvidenceBook, parseWhen, type EvidenceStore, type RawEvidence } from './evidence'
+import { candidateFor, excludedIssuer, portfolioExclusions, readCandidate, recentExclusions, SCREEN_KEY, type Candidate } from './ideas'
 import { symbolKey } from './listing'
 import { boardLot, describeTrades, tradesBySymbol, type PositionEvidence, type Trade } from './positions'
 import { mentionsSymbol } from './subjects'
-import { describeDebate, describeValuation, type LatestDebate } from './valuation'
+import { describeDebate, describeIdea, describeValuation, type LatestDebate } from './valuation'
 
 /** What the analyst is asked for: the part of a claimed brief it needs. */
 export interface BriefRequest {
@@ -55,6 +56,10 @@ export interface BriefHistory {
 
 /** Every outside read a brief makes. Each throws, or never answers, when it fails. */
 export interface GatherSources {
+  ideaScreen(): Promise<{ at: Date; candidates: Candidate[] } | null>
+  ideaExclusions(now: Date): Promise<string[]>
+  watchlist(): Promise<string[]>
+  lookupIdea(symbol: string, now: Date): Promise<Candidate | null>
   investments(): Promise<InvestmentPortfolio>
   fills(args: { acc_id: string; trd_env: 'REAL'; start: string; end: string }): Promise<Trade[]>
   lotSize(symbol: string): Promise<number | null>
@@ -125,6 +130,12 @@ export interface Dossier {
   mentions: Set<string>
   /** Company names by symbol, from the tracker and from quotes looked up. */
   names: Map<string, string>
+  ideas?: {
+    candidates: Map<string, Candidate>
+    summary(calls: BriefContent['calls']): BriefIdeas
+    lookup(symbol: string): Promise<Candidate | null>
+    register(candidate: Candidate): string
+  }
   book: EvidenceBook
   gaps: string[]
 }
@@ -385,6 +396,56 @@ export async function gather(request: BriefRequest, deps: GatherDeps): Promise<D
     book.addData({ id: 'data-plan', title: 'Your financial plan', url: '/portfolio', excerpt: describePlan(plan, settings.monthly_contribution), withoutAmounts: null, symbols: [] })
   }
 
+  const names = new Map((netWorth?.positions ?? []).map(p => [symbolKey(p.symbol), p.name]))
+  let ideas: Dossier['ideas']
+  if (brief.kind === 'morning') {
+    const held = portfolioExclusions(investments, netWorth)
+    const [screen, recent, watched] = await Promise.all([
+      attempt(sources.ideaScreen, DATABASE_MS),
+      attempt(() => sources.ideaExclusions(now), DATABASE_MS),
+      read(sources.watchlist, ACCOUNTS_MS, 'The watchlist could not be read.'),
+    ])
+    const list = screen?.value
+    const age = list ? +now - +list.at : Infinity
+    const fresh = list && age >= 0 && age <= 4 * DAY_MS
+    const readable = fresh && recent && held && settings
+    const excluded = [...(held ?? []), ...(recent?.value ?? []), ...(settings?.locked_symbols ?? [])]
+    const watch = new Set(watched?.map(symbolKey))
+    const candidates = new Map<string, Candidate>()
+    const register = (candidate: Candidate, at = now) => {
+      const { symbol, name, facts } = candidate
+      candidates.set(symbol, candidate)
+      names.set(symbol, name)
+      if (!quotes.has(symbol)) quotes.set(symbol, { price: facts.regularMarketPrice, currency: facts.currency, previousClose: null, changePct: null })
+      const excerpt = describeIdea(candidate, at)
+      return book.addData({
+        id: `data-valuation-${symbol}`, title: `${name} valuation and quality (Yahoo Finance)`,
+        url: `/research/${symbol}`, excerpt, withoutAmounts: excerpt, symbols: [symbol],
+      }).id
+    }
+    if (readable) {
+      for (const row of list.candidates) {
+        const candidate = readCandidate(row, now)
+        if (candidate && !excludedIssuer(candidate.symbol, excluded)) register(candidate, list.at)
+      }
+    }
+    else if (!fresh) gaps.push('The screen for new ideas could not be read or was out of date.')
+    else if (!recent) gaps.push('Recent recommendations, debates or rejected orders could not be checked for new ideas.')
+    else if (netWorth?.moomoo_status === 'partial' || netWorth?.moomoo_status === 'failing') gaps.push('New ideas could not be checked against every account.')
+    const screened = readable ? candidates.size : null
+    ideas = {
+      candidates, register,
+      lookup: async symbol => readable && !excludedIssuer(symbol, excluded) ? sources.lookupIdea(symbol, now) : null,
+      summary: calls => ({
+        screened,
+        shown: calls.flatMap(({ action, symbol }) => {
+          const candidate = candidates.get(symbol)
+          return action === 'buy' && candidate ? [{ symbol, name: candidate.name, watched: watch.has(symbol) }] : []
+        }),
+      }),
+    }
+  }
+
   const upcoming: Dossier['upcoming'] = []
   const scope = inScope(brief, investments?.positions ?? [])
   const searched = scope.slice(0, MAX_HOLDINGS_SEARCHED)
@@ -393,7 +454,6 @@ export async function gather(request: BriefRequest, deps: GatherDeps): Promise<D
     .filter(s => Math.abs(quotes.get(s)?.changePct ?? 0) >= FOCUS_MOVE_PCT)
     .slice(0, MAX_FOCUS)
   const focus = new Set(brief.trigger?.symbol ? [brief.trigger.symbol] : movedMost)
-  const names = new Map((netWorth?.positions ?? []).map(p => [symbolKey(p.symbol), p.name]))
   const markets = [...new Set(brief.market ? [brief.market] : searched.map(marketOf).filter(m => m !== null))]
   if (markets.length === 0) markets.push('US')
 
@@ -530,7 +590,7 @@ export async function gather(request: BriefRequest, deps: GatherDeps): Promise<D
     previous: previous ?? [],
     openCalls: (openCalls ?? []).map(c => ({ ...c, symbol: symbolKey(c.symbol) })),
     scorecard,
-    quotes, names, book, gaps,
+    quotes, names, book, gaps, ideas,
     mentions: new Set(brief.trigger?.symbol ? [brief.trigger.symbol] : []),
   }
 }
@@ -540,6 +600,45 @@ const FILING_EXCERPT_CHARS = 5_000
 /** The reads a running server makes. */
 export function liveSources(): GatherSources {
   return {
+    ideaScreen: async () => {
+      const [{ getDb }, { appSettings, ideaCandidates }, { eq, desc }, { z }] = await Promise.all([
+        import('../../../db/client'), import('../../../db/schema'), import('drizzle-orm'), import('zod'),
+      ])
+      const db = getDb()
+      const [last] = await db.select().from(appSettings).where(eq(appSettings.key, SCREEN_KEY))
+      if (!last) return null
+      const completed = z.object({ at: z.string().datetime(), count: z.number().int().min(0).max(15) }).safeParse(last.value)
+      if (!completed.success) return null
+      const { at, count } = completed.data
+      const rows = await db.select().from(ideaCandidates).where(eq(ideaCandidates.screenedOn, at.slice(0, 10))).orderBy(desc(ideaCandidates.score))
+      const candidates = rows.flatMap(row => readCandidate(row, new Date(at)) ?? [])
+      return count === candidates.length ? { at: new Date(at), candidates } : null
+    },
+    ideaExclusions: async (now) => {
+      const [{ getDb }, { briefs, agentRuns, agentDecisions, orderProposals }, { and, eq, gte, sql }] = await Promise.all([
+        import('../../../db/client'), import('../../../db/schema'), import('drizzle-orm'),
+      ])
+      const db = getDb()
+      const since = (days: number) => new Date(+now - days * DAY_MS)
+      const [published, debates, orders] = await Promise.all([
+        // Repeated recommendations do not open another advice_calls row.
+        db.select({ calls: sql<BriefContent['calls']>`${briefs.content} -> 'calls'` }).from(briefs)
+          .where(and(eq(briefs.status, 'complete'), gte(briefs.finishedAt, since(30)))),
+        db.select({ symbol: agentRuns.symbol, rating: agentDecisions.rating }).from(agentRuns)
+          .leftJoin(agentDecisions, eq(agentRuns.id, agentDecisions.runId))
+          .where(and(eq(agentRuns.status, 'complete'), gte(agentRuns.finishedAt, since(60)))),
+        db.select({ symbol: orderProposals.symbol }).from(orderProposals)
+          .where(and(eq(orderProposals.status, 'rejected'), gte(orderProposals.decidedAt, since(180)))),
+      ])
+      return recentExclusions(published.flatMap(b => b.calls ?? []), debates, orders)
+    },
+    watchlist: async () => (await (await import('../../llm/http')).getApiClient().listWatchlist({ group: 'All' })).map(w => w.code),
+    lookupIdea: async (symbol, now) => {
+      const { yahooClient, getScreenDetails } = await import('../yahoo')
+      const quote = await yahooClient.quote(toYahooSymbol(symbol))
+      if (!quote || symbolKey(quote.symbol) !== symbol) return null
+      return candidateFor(quote, await getScreenDetails(symbol), now)
+    },
     investments: async () => (await import('../investment-portfolio')).getInvestmentPortfolio(),
     fills: async args => (await import('../../llm/http')).getApiClient().listHistoryFills(args),
     lotSize: async (code) => {

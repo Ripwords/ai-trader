@@ -60,7 +60,7 @@ export async function produceBrief(request: BriefRequest, deps: ProduceDeps): Pr
     ;({ content, cited } = plainBrief(d, whyNoAnalysis(err, request.timezone)))
   }
   return {
-    content: { ...content, figures: figuresOf(d) },
+    content: { ...content, figures: figuresOf(d), ideas: d.ideas?.summary(content.calls) },
     sources: [...new Set(cited)].flatMap(id => d.book.get(id) ?? []).map(toBriefSource),
     positions: content.calls.map(({ symbol }) => {
       const quote = d.quotes.get(symbol)
