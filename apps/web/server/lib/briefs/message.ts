@@ -6,8 +6,8 @@
 import type { BriefContent, BriefSource } from '../../../types/briefs'
 import { absolute, clip, emailShell, escapeHtml, type NotificationMessage } from '../notifications-messages'
 import {
-  ACTION_LABELS, briefTitle, callGroups, countOf, describeTrigger, EVIDENCE_LABELS, figureItems, firstSentence, formatLocalDate, isDataOnly,
-  newestFirst, positionNotes, publisherOf, readGaps, safeHref,
+  ACTION_LABELS, agentsLine, briefTitle, callGroups, callNotes, countOf, describeTrigger, EVIDENCE_LABELS, figureItems, firstSentence,
+  formatLocalDate, ideasNote, isDataOnly, newestFirst, publisherOf, readGaps, safeHref,
 } from './present'
 import type { ClaimedBrief } from './store'
 
@@ -31,7 +31,8 @@ const h3 = (text: string) =>
 const labelled = (label: string, text: string) => p(`<strong>${escapeHtml(label)}</strong> ${escapeHtml(text)}`)
 const link = (href: string, label: string) => `<a href="${escapeHtml(href)}" style="color:#7a5420">${escapeHtml(label)}</a>`
 
-export function briefMessage(brief: BriefToSend, appUrl: string | null): NotificationMessage {
+/** `timezone` is the owner's, for the day a debate finished. */
+export function briefMessage(brief: BriefToSend, appUrl: string | null, timezone = 'UTC'): NotificationMessage {
   const { content } = brief
   const title = briefTitle(brief.kind, brief.market)
   const headline = oneLine(content.headline)
@@ -39,7 +40,7 @@ export function briefMessage(brief: BriefToSend, appUrl: string | null): Notific
   const url = `/briefs/${brief.id}`
   const href = absolute(url, appUrl)
   const dataOnly = isDataOnly(content)
-  const { decisions } = callGroups(content.calls)
+  const { decisions, ideas } = callGroups(content.calls, content.ideas)
   const sources = new Map(brief.sources.map(s => [s.id, s]))
   const reason = describeTrigger(brief.trigger)
 
@@ -83,20 +84,29 @@ export function briefMessage(brief: BriefToSend, appUrl: string | null): Notific
     }
   }
 
-  if (decisions.length) {
-    text.push('TO DECIDE')
-    html.push(h2('To decide'))
-    for (const call of decisions) {
+  const addQuiet = (line: string) => {
+    text.push(line)
+    html.push(p(line, MUTED))
+  }
+  const addCalls = (title: string, calls: BriefContent['calls']) => {
+    if (!calls.length) return
+    text.push(title.toUpperCase())
+    html.push(h2(title))
+    for (const call of calls) {
       const heading = `${ACTION_LABELS[call.action]} ${call.symbol}`
-      const notes = positionNotes(call, content.figures).join(' · ')
-      text.push([heading, ...(notes ? [notes] : []), call.reason].join('\n'))
+      const notes = callNotes(call, content.figures, content.ideas).join(' · ')
+      const agents = agentsLine(call.symbol, content.research, timezone)
+      const run = agents && absolute(agents.path, appUrl)
+      text.push([heading, ...(notes ? [notes] : []), call.reason, ...(agents ? [run ? `${agents.text}: ${run}` : agents.text] : [])].join('\n'))
       html.push(h3(heading), ...(notes ? [p(escapeHtml(notes), MUTED)] : []), p(escapeHtml(call.reason)))
+      if (agents) html.push(p(run ? link(run, agents.text) : escapeHtml(agents.text), MUTED))
     }
   }
-  else if (!dataOnly) {
-    text.push('No call needs a decision.')
-    html.push(p('No call needs a decision.', MUTED))
-  }
+  addCalls('To decide', decisions)
+  if (!decisions.length && !ideas.length && !dataOnly) addQuiet('No call needs a decision.')
+  addCalls('New idea', ideas)
+  const noIdea = ideasNote(brief.kind, content)
+  if (noIdea) addQuiet(noIdea)
 
   if (gaps.length) {
     const line = `${countOf(gaps.length, 'thing', 'things')} not to rely on`

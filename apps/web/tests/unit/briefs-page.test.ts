@@ -19,16 +19,16 @@ const item: BriefListItem = {
   id: 'a', kind: 'morning', market: null, localDate: '2026-12-19', status: 'complete', dueAt: '', finishedAt: null, error: null, headline: 'Quiet', decisions: 0,
 }
 
-function show(briefs: BriefListItem[], query: { tab?: string } = {}) {
+function show(briefs: BriefListItem[], query: { tab?: string } = {}, active: BriefListItem[] = [], enabled = true) {
   const refreshed: string[] = []
-  const list = { briefs, total: briefs.length, kinds: ['morning'], latestId: 'a', active: [], failedMorning: null, timezone: 'UTC' }
-  const fetched = (url: string) => ({ data: ref(url === '/api/briefs' ? list : null), error: ref(null), refresh: async () => { refreshed.push(url) } })
+  const list = { briefs, total: briefs.length, kinds: ['morning'], latestId: 'a', active, failedMorning: null, timezone: 'UTC' }
+  const fetched = (url: string) => ({ data: ref(url === '/api/briefs' ? list : url === '/api/settings/briefs' ? { settings: { enabled }, timezone: 'UTC' } : null), error: ref(null), refresh: async () => { refreshed.push(url) } })
   for (const [name, value] of Object.entries({
     computed, ref, watch, useFetch: fetched, useLazyFetch: fetched, definePageMeta: () => {}, useHead: () => {},
     useRoute: () => ({ query }), useRouter: () => ({}), useToast: () => ({}),
   })) vi.stubGlobal(name, value)
   const w = mount(BriefsPage, { global: { stubs: {
-    PageHeader: true, PageState: true, UTabs: true, UButton: true, USelect: true, UPagination: true, BriefLoader: true, BriefList: true, BriefScorecard: true,
+    PageHeader: { template: '<header><slot name="actions" /></header>' }, PageState: true, UTabs: true, UButton: true, USelect: true, UPagination: true, BriefLoader: true, BriefList: true, BriefScorecard: true,
   } } })
   return Object.assign(w, { refreshed })
 }
@@ -78,6 +78,16 @@ describe('briefs page', () => {
     await nextTick()
     expect(refreshed).toEqual(['/api/briefs/scorecard'])
     expect(rates()).toEqual({ '/api/briefs': null, '/api/briefs/scorecard': expect.any(Number) })
+  })
+
+  it('treats a brief being checked as one being written', () => {
+    const checking = { ...item, id: 'c', status: 'checking' as const, headline: null, checking: { total: 3, done: 1 } }
+    const w = show([item], {}, [checking])
+    expect(w.get('ul[role="status"]').text()).toBe('Morning brief. The agents are checking 3 recommendations, 1 done.')
+    expect(w.get('u-button-stub[label="run morning brief"]').attributes('disabled')).toBe('true')
+    expect(polls[0]!.every()).toBe(15_000)
+    expect(show([item], {}, [checking], false).find('ul[role="status"]').exists()).toBe(true)
+    expect(show([item], {}, [{ ...item, status: 'pending' }], false).find('ul[role="status"]').exists()).toBe(false)
   })
 
   it('has no such link when the brief shown is the only one', () => {

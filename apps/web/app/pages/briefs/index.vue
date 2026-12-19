@@ -37,8 +37,8 @@ const { data: setup, error: setupError } = useFetch<{ settings: BriefSettings; t
 const { data: card, error: cardError, refresh: refreshCard } = useLazyFetch<ScorecardView>('/api/briefs/scorecard', { server: false })
 
 const enabled = computed(() => setup.value?.settings.enabled ?? true)
-// With briefs off nothing claims a waiting one, so it would say "waiting" forever.
-const active = computed(() => (list.value?.active ?? []).filter(b => enabled.value || b.status === 'running'))
+// With briefs off nothing claims a waiting one, so it would say "waiting" forever. One already written is still checked and published.
+const active = computed(() => (list.value?.active ?? []).filter(b => enabled.value || b.status !== 'pending'))
 useVisiblePoll(refresh, () => tab.value === 'briefs' ? listPollMs(active.value.length > 0) : null)
 useVisiblePoll(refreshCard, () => tab.value === 'scorecard' ? SCORECARD_POLL_MS : null)
 watch(tab, (t) => { void (t === 'briefs' ? refresh() : refreshCard()) })
