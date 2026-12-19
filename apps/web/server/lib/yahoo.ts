@@ -137,7 +137,7 @@ export function toYahooSymbol(s: string): string {
   if (!m) return s
   const mkt = m[1] ?? ''
   const code = m[2] ?? ''
-  if (mkt === 'US') return code
+  if (mkt === 'US') return code.replaceAll('.', '-')
   if (mkt === 'HK') return `${code.replace(/^0+/, '').padStart(4, '0')}.HK`
   if (mkt === 'SH') return `${code}.SS`
   if (mkt === 'SZ') return `${code}.SZ`
@@ -893,7 +893,7 @@ function fromYahooSymbol(yfSym: string, exchange: string): string | null {
   // misclassify .L / .DE / .MX / .AS / .TO / etc as US.
   const usExchanges = ['NASDAQ', 'NYSE', 'NYSEArca', 'AMEX', 'BATS', 'BATS Trading', 'NMS', 'NYQ', 'ASE', 'PCX']
   if (!yfSym.includes('.') && usExchanges.some(x => exchange.includes(x))) {
-    return `US.${yfSym}`
+    return `US.${yfSym.replaceAll('-', '.')}`
   }
   return null
 }

@@ -55,6 +55,14 @@ describe('resolveSymbol', () => {
     )
   })
 
+  it.each(['US.BRK.B', 'BRK-B'])('maps %s back to the broker class share', async (input) => {
+    search.mockResolvedValue({ quotes: [{ symbol: 'BRK-B', exchDisp: 'NYSE', typeDisp: 'Equity' }] })
+    expect(await resolveSymbol(input)).toMatchObject({
+      status: 'resolved', symbol: 'US.BRK.B', moomoo: 'US.BRK.B', yahoo: 'BRK-B',
+    })
+    expect(search.mock.calls[0]?.[0]).toBe('BRK-B')
+  })
+
   it('resolves an exact Yahoo equity even when it is not on a moomoo-supported market', async () => {
     search.mockResolvedValue({
       quotes: [

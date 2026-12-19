@@ -36,7 +36,7 @@ export default defineEventHandler(async (event) => {
   const estimate = estimateChatInputTokens({
     system: buildSystemPrompt(ghostfolioStatus, undefined, { ...promptParts, memories }),
     modelMessages,
-    toolNames: Object.keys(tools),
+    tools,
   })
   const estimatedTotalTokens = estimate.totalInputTokens + model.outputReserve
   const remainingTokens = Math.max(0, model.contextWindow - estimatedTotalTokens)

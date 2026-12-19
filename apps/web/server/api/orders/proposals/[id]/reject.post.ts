@@ -1,6 +1,7 @@
-import { drizzleProposalStore, rejectProposal, parseProposalId } from '../../../../lib/order-proposals'
+import { drizzleProposalStore, rejectProposal, rejectionSchema, parseProposalId } from '../../../../lib/order-proposals'
 
 export default defineEventHandler(async (event) => {
   const id = parseProposalId(getRouterParam(event, 'id'))
-  return rejectProposal(id, drizzleProposalStore())
+  const body = await readValidatedBody(event, rejectionSchema.parse)
+  return rejectProposal(id, drizzleProposalStore(), body.reason)
 })

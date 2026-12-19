@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, gt, gte, isNull, lt, lte, not, notExists, or, sql } from 'drizzle-orm'
 import { getDb } from '../../../db/client'
-import { adviceCalls, briefs } from '../../../db/schema'
-import type { BriefContent, BriefSettings, BriefSource, BriefView } from '../../../types/briefs'
+import { adviceCalls, appSettings, briefs } from '../../../db/schema'
+import type { BriefContent, BriefSettings, BriefSlot, BriefSource, BriefView } from '../../../types/briefs'
 import { EXPIRY_MINUTES, type SlotPlan } from './slots'
 
 export type ClaimedBrief = typeof briefs.$inferSelect
@@ -29,9 +29,25 @@ function available(now: Date) {
   return or(eq(briefs.status, 'pending'), and(eq(briefs.status, 'running'), lte(briefs.leaseUntil, now)))
 }
 
+const expiry = { ...EXPIRY_MINUTES, event: 60 }
+
 function expired(now: Date) {
-  return or(...Object.entries(EXPIRY_MINUTES).map(([kind, minutes]) =>
-    and(eq(briefs.kind, kind as keyof typeof EXPIRY_MINUTES), lte(briefs.dueAt, new Date(+now - minutes * 60_000)))))
+  return or(...Object.entries(expiry).map(([kind, minutes]) =>
+    and(eq(briefs.kind, kind as keyof typeof expiry), lte(briefs.dueAt, new Date(+now - minutes * 60_000)))))
+}
+
+export type EventSlot = BriefSlot & { kind: 'event', trigger: Record<string, unknown> }
+
+export async function insertEvent(slot: EventSlot) {
+  return getDb().transaction(async tx => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`briefs:events:${slot.localDate}`}))`)
+    const today = await tx.select({ key: briefs.slotKey }).from(briefs)
+      .where(and(eq(briefs.kind, 'event'), eq(briefs.localDate, slot.localDate)))
+    if (today.some(row => row.key === slot.slotKey)) return 'duplicate' as const
+    if (today.length >= 3) return 'dropped' as const
+    await tx.insert(briefs).values(slot)
+    return 'inserted' as const
+  })
 }
 
 export async function planBriefs(plan: SlotPlan, now = new Date()): Promise<number> {
@@ -153,5 +169,8 @@ export async function recordCalls(tx: BriefTransaction, briefId: string, calls: 
     bySymbol.set(call.symbol, row)
     added.push(row)
   }
+  // A crash after publishing must leave durable work for the next order sweep.
+  const jobs = added.filter(c => c.action !== 'hold').map(c => ({ key: `brief:order:${c.id}`, value: { callId: c.id } }))
+  if (jobs.length) await tx.insert(appSettings).values(jobs)
   return added
 }

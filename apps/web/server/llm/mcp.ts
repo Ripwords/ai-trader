@@ -87,6 +87,13 @@ function describeView(name: string, schema: ViewSchema, description?: string): s
   return `${name}: ${purpose} Args: ${args.join(', ') || 'none listed'}`
 }
 
+function foldViewArgs(input: unknown): unknown {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return input
+  const { view, args, ...extra } = input as Record<string, unknown>
+  if (args !== undefined && (!args || typeof args !== 'object' || Array.isArray(args))) return input
+  return { view, args: { ...extra, ...args } }
+}
+
 function ghostfolioTools(
   advertised: { name: string; description?: string; inputSchema?: ViewSchema }[],
   read: typeof callGhostfolioTool,
@@ -104,13 +111,14 @@ function ghostfolioTools(
         'Read the Ghostfolio net-worth tracker. Choose a view and pass its arguments in args.',
         ...Array.from(views.values(), v => v.description),
       ].join('\n'),
-      inputSchema: z.object({
+      inputSchema: z.preprocess(foldViewArgs, z.object({
         view: z.enum(names),
         args: z.record(z.string(), z.unknown()).optional(),
-      }),
-      execute: async ({ view, args = {} }) => {
+      })),
+      execute: async ({ view, args: nested, ...flat }) => {
         const selected = views.get(view)
         if (!selected) return { error: `Unknown Ghostfolio view. Choose one of ${names.join(', ')}.` }
+        const args = { ...flat, ...nested }
         const { required, properties, additionalProperties } = selected.schema
         const missing = required?.filter(key => !Object.hasOwn(args, key)) ?? []
         const extra = properties && additionalProperties === false

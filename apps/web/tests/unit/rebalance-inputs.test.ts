@@ -8,9 +8,9 @@ const yahoo = vi.hoisted(() => ({
   resolveSymbol: vi.fn(),
 }))
 
-vi.mock('../../server/lib/yahoo', () => ({
+vi.mock('../../server/lib/yahoo', async (importOriginal) => ({
   ...yahoo,
-  toYahooSymbol: (s: string) => (s.startsWith('US.') ? s.slice(3) : s === 'MY.1066' ? '1066.KL' : s === 'HK.00700' ? '0700.HK' : s),
+  toYahooSymbol: (await importOriginal<typeof import('../../server/lib/yahoo')>()).toYahooSymbol,
 }))
 
 function position(symbol: string, assetClass: string, value: number, price: number, currency: string): FullPortfolioPosition {
@@ -56,6 +56,15 @@ describe('loadRebalanceInputs', () => {
       { symbol: '1066.KL', name: '1066.KL name', bucket: 'equity', price: 7.2, currency: 'MYR', fx_rate: 1, held_shares: 10, held_value: 7_000, lot_size: 100, candidate: false },
     ])
     expect(out).toMatchObject({ skipped: [], broker_cash: { MYR: 2_000, USD: 12.5 }, broker_status: 'ok', fetched_at: '2026-11-22T01:00:00.000Z' })
+  })
+
+  it('matches broker class shares to the Yahoo spelling in Ghostfolio', async () => {
+    const { loadRebalanceInputs } = await import('../../server/lib/rebalance-inputs')
+    const shares = {
+      ...portfolio, positions: [position('BRK-B', 'EQUITY', 5000, 500, 'USD')], moomoo_live: [live('US.BRK.B')],
+    }
+    const out = await loadRebalanceInputs(shares, summary, [{ symbol: 'US.BRK.B' }])
+    expect(out.instruments).toEqual([expect.objectContaining({ symbol: 'BRK-B', held_shares: 10, candidate: true })])
   })
 
   it('leaves out a holding whose currency has no rate and says so', async () => {

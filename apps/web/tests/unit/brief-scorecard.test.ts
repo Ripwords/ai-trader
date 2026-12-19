@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createFakeDb } from './support/fake-db'
 import {
-  benchmarkForSymbol, gradeCall, gradeMaturedCalls, summarizeScorecard, type DailyClose,
+  benchmarkForSymbol, getScorecard, gradeCall, gradeMaturedCalls, summarizeScorecard, type DailyClose,
 } from '../../server/lib/briefs/scorecard'
 
 const chart = vi.hoisted(() => vi.fn())
@@ -75,24 +75,47 @@ describe('advice grading', () => {
     expect(outcome('hold', 94)).toBe('wrong')
   })
 
-  it('leaves unfinished, missing and no-view calls ungraded, never moving a missing target forward', () => {
+  it('leaves unfinished and no-view calls ungraded', () => {
     const stock = closes(100, 110, 21)
     const index = closes(200, 210, 21)
     expect(gradeCall(call, stock, index, new Date('2026-01-30T17:00Z'))).toEqual([])
     expect(gradeCall(call, stock.slice(0, 20), index.slice(0, 20), now)).toEqual([])
-    expect(gradeCall(call, stock.filter((_, i) => i !== 20), index, now)).toEqual([])
-    expect(gradeCall(call, stock, index.filter((_, i) => i !== 20), now)).toEqual([])
-    expect(gradeCall(call, stock.slice(1), index, now)).toEqual([])
-    expect(gradeCall(call, stock, index.slice(1), now)).toEqual([])
     expect(gradeCall({ ...call, action: 'no_view' }, stock, index, now)).toEqual([])
-    stock[0]!.close = null
-    expect(gradeCall(call, stock, index, now)).toEqual([])
+  })
+
+  it('uses each last valid close up to five sessions back without moving the horizon', () => {
+    const stock = closes(100, 110, 63)
+    const index = closes(200, 210, 63)
+    for (let i = 16; i <= 20; i++) stock[i]!.close = null
+    index[20]!.close = 0
+    stock[21]!.close = 50
+    index[21]!.close = 300
+    expect(gradeCall(call, stock, index, now)[0]).toMatchObject({
+      gradedOn: '2026-01-30', symbolReturnPct: 10, benchmarkReturnPct: 5,
+    })
+    stock[15]!.close = NaN
+    expect(gradeCall(call, stock, index, now).map(g => g.horizon)).toEqual([63])
+  })
+
+  it('starts the horizon at the first pair within five sessions, excluding pre-call prices', () => {
+    const stock = closes(100, 110, 26)
+    const index = closes(200, 210, 26)
+    const late = index.slice(5)
+    late[0]!.close = 200
+    late.unshift({ time: '2026-01-01', close: 10 })
+    for (let i = 1; i <= 5; i++) stock[i]!.close = null
+    expect(gradeCall(call, stock, late, now)).toEqual([expect.objectContaining({
+      gradedOn: stock[25]!.time, symbolReturnPct: 10, benchmarkReturnPct: 5,
+    })])
+    expect(gradeCall(call, stock, index.slice(6), now)).toEqual([])
   })
 
   it('counts only final outcomes, hides small-sample rates and values sized sales in their own currency', () => {
     const grades = gradeCall(call, closes(100, 110, 126), closes(200, 210, 126), now)
     expect(grades.map(g => g.horizon)).toEqual([20, 63, 126])
-    const rows = Array.from({ length: 30 }, (_, i) => ({ ...call, ...grades[2]!, callId: String(i) }))
+    const rows = Array.from({ length: 30 }, (_, i) => ({
+      ...call, ...grades[2]!, callId: String(i), createdAt: new Date(+call.createdAt + (i % 10) * 86_400_000),
+    }))
     const small = summarizeScorecard([...rows.slice(1), { ...call, ...grades[0]! }])
     expect(small.total).toBe(29)
     expect(small.ratePct).toBeNull()
@@ -103,11 +126,42 @@ describe('advice grading', () => {
     expect(summary.sizedCalls.at(-1)).toMatchObject({ callId: 'call', value: -100, currency: 'USD' })
   })
 
-  it('reads adjusted daily closes and leaves a missing adjustment ungraded even when a raw price exists', async () => {
+  it('excludes holds from pooled counts and checks distinct call dates separately per action', () => {
+    const grade = gradeCall(call, closes(100, 110, 126), closes(200, 210, 126), now)[2]!
+    const buys = Array.from({ length: 30 }, (_, i) => ({
+      ...call, ...grade, callId: String(i), createdAt: new Date(+call.createdAt + (i % 9) * 86_400_000 + i * 1000),
+    }))
+    const holds = buys.map((row, i) => ({
+      ...row, callId: `hold-${i}`, action: 'hold' as const, createdAt: new Date(+row.createdAt + i * 86_400_000),
+    }))
+    const summary = summarizeScorecard([...buys, ...holds])
+    expect(summary).toMatchObject({ total: 30, right: 30, wrong: 0, flat: 0, ratePct: null })
+    expect(summary.byAction.hold).toEqual({ total: 30, right: 30, wrong: 0, flat: 0, ratePct: 100 })
+    const mixed = summarizeScorecard([...buys, ...holds, {
+      ...call, ...grade, action: 'trim', outcome: 'flat', createdAt: new Date('2026-02-01'),
+    }])
+    expect(mixed.ratePct).toBeCloseTo(100 * 30 / 31)
+    expect(mixed.byAction.buy?.ratePct).toBeNull()
+  })
+
+  it('reports only overdue calls without a verdict, including holds and superseded calls', async () => {
+    const grade = gradeCall(call, closes(100, 110, 126), closes(200, 210, 126), now)[2]!
+    const cutoff = +now - 190 * 86_400_000
+    fake = createFakeDb(() => [
+      { call, grade },
+      { call: { ...call, id: 'old', supersededAt: now }, grade: null },
+      { call: { ...call, id: 'hold', action: 'hold', createdAt: new Date(cutoff) }, grade: null },
+      { call: { ...call, id: 'recent', createdAt: new Date(cutoff + 1) }, grade: null },
+      { call: { ...call, id: 'skip', action: 'no_view' }, grade: null },
+    ])
+    expect(await getScorecard(now)).toMatchObject({ total: 1, right: 1, ungraded: 2 })
+  })
+
+  it('uses only adjusted daily closes and leaves a gap over five sessions ungraded', async () => {
     fake = createFakeDb(table => table === 'advice_calls' ? [call] : [])
     chart.mockImplementation(async (symbol: string) => ({
       quotes: (symbol === 'SPY' ? closes(200, 210, 63) : closes(100, 110, 63)).map(({ time, close }, i) => ({
-        date: new Date(time), close: 5, adjclose: i === 20 ? null : close,
+        date: new Date(time), close: 5, adjclose: i >= 15 && i <= 20 ? null : close,
       })),
     }))
     await gradeMaturedCalls(now)
