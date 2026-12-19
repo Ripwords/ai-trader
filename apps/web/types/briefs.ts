@@ -1,0 +1,106 @@
+import { z } from 'zod'
+
+export const BRIEF_KINDS = ['morning', 'market_open', 'midday', 'market_close'] as const
+export type BriefKind = typeof BRIEF_KINDS[number]
+
+export const MARKETS = ['US', 'HK', 'SG', 'MY', 'CN', 'JP'] as const
+export type Market = typeof MARKETS[number]
+
+export const BRIEF_STATUSES = ['pending', 'running', 'complete', 'failed', 'skipped'] as const
+export type BriefStatus = typeof BRIEF_STATUSES[number]
+
+/** One scheduled brief. `localDate` is the owner's date for a morning brief, the exchange's date otherwise. */
+export interface BriefSlot {
+  kind: BriefKind
+  /** Null for the morning brief, which covers every market. */
+  market: Market | null
+  localDate: string
+  dueAt: Date
+}
+
+export const briefSettingsSchema = z.object({
+  enabled: z.boolean(),
+  /** Wall-clock HH:mm in the timezone set under Settings → Notifications. */
+  morningTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'use HH:mm'),
+  kinds: z.object({
+    morning: z.boolean(),
+    market_open: z.boolean(),
+    midday: z.boolean(),
+    market_close: z.boolean(),
+  }),
+  /** Null follows the markets the owner holds. */
+  markets: z.array(z.enum(MARKETS)).min(1).nullable(),
+  /** Leave orders in the approval queue. Nothing is ever placed by a brief. */
+  queueOrders: z.boolean(),
+})
+export type BriefSettings = z.infer<typeof briefSettingsSchema>
+
+export const DEFAULT_BRIEF_SETTINGS: BriefSettings = {
+  enabled: true,
+  morningTime: '07:30',
+  kinds: { morning: true, market_open: true, midday: true, market_close: true },
+  markets: null,
+  queueOrders: true,
+}
+
+export const CALL_ACTIONS = ['buy', 'add', 'hold', 'trim', 'sell'] as const
+export type CallAction = typeof CALL_ACTIONS[number]
+
+/** How well sourced a development is. */
+export const EVIDENCE_LEVELS = ['confirmed', 'reported', 'speculative'] as const
+
+export const briefContentSchema = z.object({
+  headline: z.string().min(1).max(160),
+  summary: z.string().min(1).max(1200),
+  developments: z.array(z.object({
+    title: z.string().min(1).max(160),
+    evidence: z.enum(EVIDENCE_LEVELS),
+    /** Ids of gathered sources, never free-form URLs. */
+    sourceIds: z.array(z.string()).min(1),
+    /** What it means beyond the headline: who gains or loses, and through what mechanism. */
+    meaning: z.string().min(1).max(800),
+    /** The strongest reason that reading could be wrong or already priced in. */
+    counterpoint: z.string().min(1).max(400),
+    symbols: z.array(z.string()),
+  })).max(8),
+  calls: z.array(z.object({
+    symbol: z.string().min(1).max(32),
+    action: z.enum(CALL_ACTIONS),
+    /** Chance the call proves right by the grading rule, in percent. */
+    confidence: z.number().int().min(0).max(100),
+    reason: z.string().min(1).max(600),
+    /** The observable fact that would make the call wrong. */
+    invalidation: z.string().min(1).max(300),
+  })).max(10),
+  watch: z.array(z.string().max(240)).max(6),
+  /** What could not be read, so silence is never mistaken for "nothing happened". */
+  gaps: z.array(z.string().max(240)),
+})
+export type BriefContent = z.infer<typeof briefContentSchema>
+
+export interface BriefSource {
+  id: string
+  title: string
+  url: string
+  publisher: string | null
+  publishedAt: string | null
+}
+
+export interface BriefView {
+  id: string
+  kind: BriefKind
+  market: Market | null
+  localDate: string
+  status: BriefStatus
+  content: BriefContent | null
+  sources: BriefSource[]
+  error: string | null
+  createdAt: string
+  finishedAt: string | null
+}
+
+export const CALL_OUTCOMES = ['right', 'wrong', 'flat'] as const
+export type CallOutcome = typeof CALL_OUTCOMES[number]
+
+export const OWNER_RESPONSES = ['approved', 'rejected', 'ignored'] as const
+export type OwnerResponse = typeof OWNER_RESPONSES[number]
