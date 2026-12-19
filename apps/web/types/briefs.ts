@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
-export const BRIEF_KINDS = ['morning', 'market_open', 'midday', 'market_close'] as const
+/** The scheduled kinds plus `event`, raised between briefs by a deterministic trigger. */
+export const BRIEF_KINDS = ['morning', 'market_open', 'midday', 'market_close', 'event'] as const
 export type BriefKind = typeof BRIEF_KINDS[number]
 
 export const MARKETS = ['US', 'HK', 'SG', 'MY', 'CN', 'JP'] as const
@@ -11,8 +12,10 @@ export type BriefStatus = typeof BRIEF_STATUSES[number]
 
 /** One scheduled brief. `localDate` is the owner's date for a morning brief, the exchange's date otherwise. */
 export interface BriefSlot {
+  /** Unique: `<kind>:<market or ALL>:<localDate>`, or `event:<symbol or PORTFOLIO>:<trigger>:<localDate>`. */
+  slotKey: string
   kind: BriefKind
-  /** Null for the morning brief, which covers every market. */
+  /** Null for the morning brief, which covers every market, and for portfolio-wide events. */
   market: Market | null
   localDate: string
   dueAt: Date
@@ -27,6 +30,7 @@ export const briefSettingsSchema = z.object({
     market_open: z.boolean(),
     midday: z.boolean(),
     market_close: z.boolean(),
+    event: z.boolean(),
   }),
   /** Null follows the markets the owner holds. */
   markets: z.array(z.enum(MARKETS)).min(1).nullable(),
@@ -38,12 +42,13 @@ export type BriefSettings = z.infer<typeof briefSettingsSchema>
 export const DEFAULT_BRIEF_SETTINGS: BriefSettings = {
   enabled: true,
   morningTime: '07:30',
-  kinds: { morning: true, market_open: true, midday: true, market_close: true },
+  kinds: { morning: true, market_open: true, midday: true, market_close: true, event: true },
   markets: null,
   queueOrders: true,
 }
 
-export const CALL_ACTIONS = ['buy', 'add', 'hold', 'trim', 'sell'] as const
+/** `no_view` means the evidence is too thin to judge. It is shown, and never graded. */
+export const CALL_ACTIONS = ['buy', 'add', 'hold', 'trim', 'sell', 'no_view'] as const
 export type CallAction = typeof CALL_ACTIONS[number]
 
 /** How well sourced a development is. */
@@ -55,20 +60,23 @@ export const briefContentSchema = z.object({
   developments: z.array(z.object({
     title: z.string().min(1).max(160),
     evidence: z.enum(EVIDENCE_LEVELS),
-    /** Ids of gathered sources, never free-form URLs. */
+    /** Ids of gathered evidence, never free-form URLs. */
     sourceIds: z.array(z.string()).min(1),
     /** What it means beyond the headline: who gains or loses, and through what mechanism. */
     meaning: z.string().min(1).max(800),
     /** The strongest reason that reading could be wrong or already priced in. */
     counterpoint: z.string().min(1).max(400),
     symbols: z.array(z.string()),
+    /** False when an earlier brief already reported it and nothing has changed. */
+    isNew: z.boolean(),
   })).max(8),
   calls: z.array(z.object({
     symbol: z.string().min(1).max(32),
     action: z.enum(CALL_ACTIONS),
-    /** Chance the call proves right by the grading rule, in percent. */
+    /** Chance the call proves right at its final horizon by the grading rule, in percent. */
     confidence: z.number().int().min(0).max(100),
     reason: z.string().min(1).max(600),
+    sourceIds: z.array(z.string()),
     /** The observable fact that would make the call wrong. */
     invalidation: z.string().min(1).max(300),
   })).max(10),
@@ -84,6 +92,10 @@ export interface BriefSource {
   url: string
   publisher: string | null
   publishedAt: string | null
+  /** filing and data are primary; news is secondary. */
+  kind: 'filing' | 'data' | 'news'
+  /** When the app first saw this story, across all briefs. */
+  firstSeenAt: string
 }
 
 export interface BriefView {
@@ -104,3 +116,10 @@ export type CallOutcome = typeof CALL_OUTCOMES[number]
 
 export const OWNER_RESPONSES = ['approved', 'rejected', 'ignored'] as const
 export type OwnerResponse = typeof OWNER_RESPONSES[number]
+
+/** Trading sessions after the call at which it is graded. The last one is the verdict; the others are progress. */
+export const CALL_HORIZONS = [20, 63, 126] as const
+export type CallHorizon = typeof CALL_HORIZONS[number]
+
+/** Below this many final verdicts the scorecard shows counts and no rate. */
+export const MIN_GRADED_FOR_RATE = 30
