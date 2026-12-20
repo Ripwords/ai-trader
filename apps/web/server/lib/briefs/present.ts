@@ -120,7 +120,7 @@ export function positionNotes(call: { symbol: string, action: CallAction }, figu
   }
   if (lastSale) {
     const day = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(new Date(lastSale.date))
-    notes.push(`you sold ${count(lastSale.shares)} on ${day}`)
+    notes.push(lastSale.shares === null ? `you sold some on ${day}` : `you sold ${count(lastSale.shares)} on ${day}`)
   }
   return notes
 }

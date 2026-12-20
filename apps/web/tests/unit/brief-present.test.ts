@@ -103,6 +103,7 @@ describe('positionNotes', () => {
     const lastSale = { date: '2026-12-14', shares: 1 }
     expect(notes('trim', { lastSale })).toEqual(['sell 1 of 4 shares', 'you sold 1 on 14 Dec'])
     expect(notes('add', { lastSale })).toEqual(['you sold 1 on 14 Dec'])
+    expect(notes('add', { lastSale: { ...lastSale, shares: null } })).toEqual(['you sold some on 14 Dec'])
   })
 })
 
