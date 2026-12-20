@@ -37,7 +37,7 @@ describe('advice grading', () => {
   it('grades 110/100 vs 210/200 as +5 pp, 100/100 as -5 pp and 107/100 as exactly +2 pp', () => {
     const grade = (price: number) => gradeCall(call, closes(100, price), closes(200, 210), now)[0]
     expect(grade(110)).toEqual({
-      callId: 'call', horizon: 20, gradedOn: '2026-01-30', symbolReturnPct: 10, benchmarkReturnPct: 5, outcome: 'right',
+      callId: 'call', horizon: 20, gradedOn: '2026-01-30', symbolReturnPct: 10, benchmarkReturnPct: 5, outcome: 'right', entryPrice: null,
     })
     expect(grade(100)?.outcome).toBe('wrong')
     expect(grade(107)?.outcome).toBe('flat')
@@ -114,12 +114,12 @@ describe('advice grading', () => {
     const grades = gradeCall(call, closes(100, 110, 126), closes(200, 210, 126), now)
     expect(grades.map(g => g.horizon)).toEqual([20, 63, 126])
     const rows = Array.from({ length: 30 }, (_, i) => ({
-      ...call, ...grades[2]!, callId: String(i), createdAt: new Date(+call.createdAt + (i % 10) * 86_400_000),
+      ...call, ...grades[2]!, entryPrice: 100, callId: String(i), createdAt: new Date(+call.createdAt + (i % 10) * 86_400_000),
     }))
     const small = summarizeScorecard([...rows.slice(1), { ...call, ...grades[0]! }])
     expect(small.total).toBe(29)
     expect(small.ratePct).toBeNull()
-    const summary = summarizeScorecard([...rows, { ...call, ...grades[2]!, action: 'sell', outcome: 'wrong' }])
+    const summary = summarizeScorecard([...rows, { ...call, ...grades[2]!, entryPrice: 100, action: 'sell', outcome: 'wrong' }])
     expect(summary.ratePct).toBeCloseTo(100 * 30 / 31)
     expect(summary.byAction.buy?.right).toBe(30)
     expect(summary.byAction.sell?.ratePct).toBeNull()
@@ -177,7 +177,25 @@ describe('advice grading', () => {
   })
 })
 
-it('cannot distinguish different entry prices from stored grades alone', () => {
-  const grade = (entry: number, exit: number) => gradeCall(call, closes(entry, exit, 126), closes(200, 210, 126), now)[2]!
-  expect(grade(50, 55)).toEqual(grade(120, 132))
+it('values a sized call from the price it was graded from, not the quote in the brief', () => {
+  const traded = closes(120, 132, 126).map(bar => ({ ...bar, traded: bar.close }))
+  const grade = gradeCall(call, traded, closes(200, 210, 126), now)[2]!
+  expect(grade.entryPrice).toBe(120)
+  expect(summarizeScorecard([{ ...call, ...grade }]).sizedCalls[0]?.value).toBeCloseTo(120)
+  expect(summarizeScorecard([{ ...call, ...grade, entryPrice: null }]).sizedCalls).toEqual([])
+})
+
+it('records the entry price as it traded, before later splits and dividends', async () => {
+  fake = createFakeDb(table => table === 'advice_calls' ? [call] : [])
+  // Bought at $100 on 2 January, then a 2-for-1 split: Yahoo now reports that day as $50, or $49 after a dividend.
+  chart.mockImplementation(async (symbol: string) => symbol === 'SPY'
+    ? { quotes: closes(200, 210, 20).map(({ time, close }) => ({ date: new Date(time), close, adjclose: close })) }
+    : {
+        quotes: closes(49, 53.9, 20).map(({ time, close }, i) => ({ date: new Date(time), close: i ? 54 : 50, adjclose: close })),
+        events: { splits: [{ date: new Date('2026-01-12T14:30Z'), numerator: 2, denominator: 1, splitRatio: '2:1' }] },
+      })
+  await gradeMaturedCalls(now)
+  const [insert] = fake.inserts
+  expect(insert?.values).toMatchObject({ horizon: 20, entryPrice: 100 })
+  expect((insert?.values as { symbolReturnPct: number }).symbolReturnPct).toBeCloseTo(10)
 })

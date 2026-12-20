@@ -572,7 +572,7 @@ describe.skipIf(!url)('brief store on Postgres', () => {
     }, drizzleProposalStore())
     const [row] = await db.update(adviceCalls).set({ proposalId: proposal.id }).returning()
     await db.insert(adviceGrades).values({
-      callId: row!.id, horizon: 126, gradedOn: '2026-09-09', symbolReturnPct: 10, benchmarkReturnPct: 2, outcome: 'right',
+      callId: row!.id, horizon: 126, gradedOn: '2026-09-09', symbolReturnPct: 10, benchmarkReturnPct: 2, outcome: 'right', entryPrice: 12.5,
     })
     const detail = (await getBriefDetail(brief.id))!
     expect(detail.calls).toMatchObject([

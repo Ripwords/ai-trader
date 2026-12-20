@@ -11,7 +11,7 @@ vi.mock('../../server/lib/investment-history', async original => ({
 vi.mock('../../db/client', () => ({
   getDb: () => ({
     select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }),
-    insert: () => ({ values: () => ({ returning }) }),
+    insert: () => ({ values: () => ({ onConflictDoNothing: () => ({ returning }) }) }),
   }),
 }))
 

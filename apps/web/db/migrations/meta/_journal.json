@@ -120,6 +120,13 @@
       "when": 1797677575267,
       "tag": "0016_backed_ideas",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797768777314,
+      "tag": "0017_one_auto_snapshot_a_day",
+      "breakpoints": true
     }
   ]
 }

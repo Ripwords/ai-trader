@@ -296,6 +296,7 @@ export const portfolioSnapshots = pgTable('portfolio_snapshots', {
   resolver: jsonb('resolver'),
 }, t => ({
   byCapturedAt: index('portfolio_snapshots_captured_at_idx').on(t.capturedAt),
+  oneAutoPerDay: uniqueIndex('portfolio_snapshots_auto_day_uq').on(sql`((${t.capturedAt} at time zone 'UTC')::date)`).where(sql`source = 'auto'`),
 }))
 
 // Equity curve for the INVESTMENTS layer (moomoo live positions), kept in its
@@ -320,6 +321,7 @@ export const investmentSnapshots = pgTable('investment_snapshots', {
   accounts: jsonb('accounts').notNull().default([]),
 }, t => ({
   byCapturedAt: index('investment_snapshots_captured_at_idx').on(t.capturedAt),
+  oneAutoPerDay: uniqueIndex('investment_snapshots_auto_day_uq').on(sql`((${t.capturedAt} at time zone 'UTC')::date)`).where(sql`source = 'auto'`),
 }))
 
 // Ledger of every paper order the system places, regardless of origin.
@@ -596,6 +598,8 @@ export const adviceGrades = pgTable('advice_grades', {
   symbolReturnPct: numeric('symbol_return_pct', { mode: 'number' }).notNull(),
   benchmarkReturnPct: numeric('benchmark_return_pct', { mode: 'number' }).notNull(),
   outcome: text('outcome').$type<CallOutcome>().notNull(),
+  /** What a share cost at the close the return starts from, before later splits and dividends. */
+  entryPrice: numeric('entry_price', { mode: 'number' }),
 }, t => ({
   pk: primaryKey({ columns: [t.callId, t.horizon] }),
 }))

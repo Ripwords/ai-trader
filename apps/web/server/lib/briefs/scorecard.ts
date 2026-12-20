@@ -18,13 +18,16 @@ export function benchmarkForSymbol(symbol: string): string | null {
 
 export interface DailyClose {
   time: string
+  /** Adjusted for splits and dividends. */
   close: number | null
+  /** The price on the day itself. */
+  traded?: number | null
 }
 
 type Call = typeof adviceCalls.$inferSelect
 type Grade = typeof adviceGrades.$inferSelect
 type GradeInput = Pick<Call, 'id' | 'symbol' | 'action' | 'createdAt'>
-type ScoreRow = Grade & Pick<Call, 'symbol' | 'action' | 'createdAt' | 'priceAtCall' | 'qty' | 'currency'>
+type ScoreRow = Grade & Pick<Call, 'symbol' | 'action' | 'createdAt' | 'qty' | 'currency'>
 const FINAL = CALL_HORIZONS[CALL_HORIZONS.length - 1]!
 
 const MAX_GAP_SESSIONS = 5
@@ -48,6 +51,7 @@ export function gradeCall(call: GradeInput, stock: DailyClose[], benchmark: Dail
   const start = utcToZonedLocal(call.createdAt, zone)
   const local = utcToZonedLocal(now, zone)
   const prices = new Map(stock.map(b => [b.time, b.close]))
+  const traded = new Map(stock.map(b => [b.time, b.traded ?? null]))
   const index = new Map(benchmark.map(b => [b.time, b.close]))
   // The first close after the call is the first price the owner could act on.
   const sessions = [...new Set([...prices.keys(), ...index.keys()])]
@@ -72,6 +76,8 @@ export function gradeCall(call: GradeInput, stock: DailyClose[], benchmark: Dail
   for (let i = 0; i <= MAX_GAP_SESSIONS && !entry; i++) entry = pair(i)
   if (!entry) return []
 
+  // Walks back from the same session as the return, so both start from one close.
+  const entryPrice = latest(traded, entry.at) ?? null
   const grades: Grade[] = []
   for (const horizon of CALL_HORIZONS) {
     const end = pair(entry.at + horizon)
@@ -81,7 +87,7 @@ export function gradeCall(call: GradeInput, stock: DailyClose[], benchmark: Dail
     const benchmarkReturnPct = 100 * (end.base - entry.base) / entry.base
     // Floating-point noise at exactly 2 or 10 pp must not flip a verdict.
     const excess = Number((symbolReturnPct - benchmarkReturnPct).toFixed(10))
-    grades.push({ callId: call.id, horizon, gradedOn, symbolReturnPct, benchmarkReturnPct, outcome: outcome(action, excess) })
+    grades.push({ callId: call.id, horizon, gradedOn, symbolReturnPct, benchmarkReturnPct, outcome: outcome(action, excess), entryPrice })
   }
   return grades
 }
@@ -96,7 +102,7 @@ export function summarizeScorecard(rows: ScoreRow[]) {
   const byAction: Partial<Record<CallAction, ReturnType<typeof counts>>> = {}
   const sizedCalls: { callId: string, symbol: string, action: CallAction, value: number, currency: string }[] = []
   for (const row of rows) {
-    const { action, callId, symbol, qty, currency, priceAtCall } = row
+    const { action, callId, symbol, qty, currency, entryPrice } = row
     if (row.horizon !== FINAL || action === 'no_view') continue
     const date = row.createdAt.toISOString().slice(0, 10)
     for (const key of [action, 'all'] as const) {
@@ -110,9 +116,9 @@ export function summarizeScorecard(rows: ScoreRow[]) {
         tally.ratePct = 100 * tally.right / tally.total
       }
     }
-    if (qty && currency && validPrice(priceAtCall)) {
+    if (qty && currency && validPrice(entryPrice)) {
       const sign = action === 'hold' ? 0 : action === 'sell' || action === 'trim' ? -1 : 1
-      const value = sign * qty * priceAtCall * row.symbolReturnPct / 100
+      const value = sign * qty * entryPrice * row.symbolReturnPct / 100
       sizedCalls.push({ callId, symbol, action, currency, value })
     }
   }
@@ -141,7 +147,13 @@ async function adjustedCloses(symbol: string, period1: Date): Promise<DailyClose
   // getDailyBars drops adjclose. Keep the same Yahoo daily chart and never substitute raw closes.
   const { yahooClient, toYahooSymbol } = await import('../yahoo')
   const chart = await yahooClient.chart(toYahooSymbol(symbol), { period1, interval: '1d' })
-  return chart.quotes.map(q => ({ time: q.date.toISOString().slice(0, 10), close: q.adjclose ?? null }))
+  // Yahoo restates old closes after a split. Undo that, because a call's share count is from before it.
+  const splits = (chart.events?.splits ?? []).map(s => ({ day: s.date.toISOString().slice(0, 10), ratio: s.numerator / s.denominator }))
+  return chart.quotes.map(q => {
+    const time = q.date.toISOString().slice(0, 10)
+    const ratio = splits.reduce((product, s) => s.day > time ? product * s.ratio : product, 1)
+    return { time, close: q.adjclose ?? null, traded: q.close === null ? null : q.close * ratio }
+  })
 }
 
 export async function gradeMaturedCalls(now = new Date(), read = adjustedCloses): Promise<number> {

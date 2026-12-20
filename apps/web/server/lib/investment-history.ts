@@ -142,6 +142,15 @@ export interface InvestmentCaptureResult {
   row: InvestmentSnapshotRow | null
 }
 
+async function capturedToday(): Promise<InvestmentCaptureResult | null> {
+  const [row] = await getDb()
+    .select({ id: investmentSnapshots.id, capturedAt: investmentSnapshots.capturedAt })
+    .from(investmentSnapshots)
+    .where(and(eq(investmentSnapshots.source, 'auto'), gte(investmentSnapshots.capturedAt, startOfUtcDay(new Date()))))
+    .limit(1)
+  return row ? { id: row.id, capturedAt: row.capturedAt.toISOString(), source: 'auto', skipped: true, row: null } : null
+}
+
 /**
  * Persist one `investment_snapshots` row. source='auto' is idempotent per UTC
  * day so every portfolio page load can fire it; manual captures always insert.
@@ -149,23 +158,8 @@ export interface InvestmentCaptureResult {
 export async function captureInvestmentSnapshot(source: SnapshotSource): Promise<InvestmentCaptureResult> {
   const db = getDb()
   if (source === 'auto') {
-    const existing = await db
-      .select({ id: investmentSnapshots.id, capturedAt: investmentSnapshots.capturedAt })
-      .from(investmentSnapshots)
-      .where(and(
-        eq(investmentSnapshots.source, 'auto'),
-        gte(investmentSnapshots.capturedAt, startOfUtcDay(new Date())),
-      ))
-      .limit(1)
-    if (existing[0]) {
-      return {
-        id: existing[0].id,
-        capturedAt: existing[0].capturedAt.toISOString(),
-        source,
-        skipped: true,
-        row: null,
-      }
-    }
+    const today = await capturedToday()
+    if (today) return today
   }
 
   const { getInvestmentPortfolio } = await import('./investment-portfolio')
@@ -187,8 +181,13 @@ export async function captureInvestmentSnapshot(source: SnapshotSource): Promise
       positions: row.positions,
       accounts: row.accounts,
     })
+    .onConflictDoNothing()
     .returning({ id: investmentSnapshots.id, capturedAt: investmentSnapshots.capturedAt })
   const inserted0 = inserted[0]
+  if (!inserted0 && source === 'auto') {
+    const today = await capturedToday()
+    if (today) return today
+  }
   return {
     id: inserted0?.id ?? null,
     capturedAt: inserted0?.capturedAt ? inserted0.capturedAt.toISOString() : null,

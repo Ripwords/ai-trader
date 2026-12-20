@@ -88,6 +88,15 @@ function startOfUtcDay(now: Date): Date {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()))
 }
 
+async function capturedToday(): Promise<CaptureResult | null> {
+  const [row] = await getDb()
+    .select({ id: portfolioSnapshots.id, capturedAt: portfolioSnapshots.capturedAt })
+    .from(portfolioSnapshots)
+    .where(and(eq(portfolioSnapshots.source, 'auto'), gte(portfolioSnapshots.capturedAt, startOfUtcDay(new Date()))))
+    .limit(1)
+  return row ? { id: row.id, capturedAt: row.capturedAt.toISOString(), source: 'auto', skipped: true, totals: null } : null
+}
+
 /**
  * Run the live portfolio fetch and persist one `portfolio_snapshots` row.
  * source='auto' is idempotent per UTC day: if an auto snapshot already exists
@@ -97,23 +106,8 @@ function startOfUtcDay(now: Date): Date {
 export async function capturePortfolioSnapshot(source: SnapshotSource): Promise<CaptureResult> {
   const db = getDb()
   if (source === 'auto') {
-    const existing = await db
-      .select({ id: portfolioSnapshots.id, capturedAt: portfolioSnapshots.capturedAt })
-      .from(portfolioSnapshots)
-      .where(and(
-        eq(portfolioSnapshots.source, 'auto'),
-        gte(portfolioSnapshots.capturedAt, startOfUtcDay(new Date())),
-      ))
-      .limit(1)
-    if (existing[0]) {
-      return {
-        id: existing[0].id,
-        capturedAt: existing[0].capturedAt.toISOString(),
-        source,
-        skipped: true,
-        totals: null,
-      }
-    }
+    const today = await capturedToday()
+    if (today) return today
   }
 
   // Raw (uncached) fetch on purpose — recorded history must never be stale.
@@ -132,8 +126,14 @@ export async function capturePortfolioSnapshot(source: SnapshotSource): Promise<
       perAccount: detail.perAccount,
       positions: detail.positions,
     })
+    .onConflictDoNothing()
     .returning({ id: portfolioSnapshots.id, capturedAt: portfolioSnapshots.capturedAt })
   const row = inserted[0]
+  // Another capture recorded today while this one was reading.
+  if (!row && source === 'auto') {
+    const today = await capturedToday()
+    if (today) return today
+  }
   return {
     id: row?.id ?? null,
     capturedAt: row?.capturedAt ? row.capturedAt.toISOString() : null,

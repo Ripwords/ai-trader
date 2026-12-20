@@ -308,7 +308,7 @@ A call is buy, add, hold, trim or sell on one symbol. Its confidence is the anal
 - **Hold** is wrong only when it trails by more than 10 points, and right when it leads or trails by no more than 2. Holds are counted on their own line and never enter the overall figures.
 - **Hit rate.** Shown only from 30 verdicts on calls made on at least 10 different days. Until then the page shows the counts and when the next verdict is expected.
 - **Ungraded.** A call old enough for a verdict with none recorded, most often because prices were missing, is counted on its own line, not guessed.
-- **What following the calls was worth.** For buy, add, trim and sell calls with a verdict, share count, recorded price and currency, the scorecard estimates the gain or loss against doing nothing. It applies the 126-session return to the recorded position size, reversing the sign for trims and sells. Totals stay separate by currency and include calls you did not act on, before fees and tax.
+- **What following the calls was worth.** For buy, add, trim and sell calls with a verdict, share count and currency, the scorecard estimates the gain or loss against doing nothing. It applies the 126-session return to the share count at the first closing price after the call, the same price the grade starts from, reversing the sign for trims and sells. Totals stay separate by currency and include calls you did not act on, before fees and tax.
 
 ### What a brief never does
 
