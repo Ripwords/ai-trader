@@ -1,17 +1,15 @@
-function field(obj: object, key: string): unknown {
-  return (obj as Record<string, unknown>)[key]
+function text(obj: unknown, key: string): string | null {
+  const value = field(obj, key)
+  return typeof value === 'string' && value ? value : null
 }
 
+function field(obj: unknown, key: string): unknown {
+  return typeof obj === 'object' && obj !== null ? (obj as Record<string, unknown>)[key] : undefined
+}
+
+/** The reason in a failed request. HTTP/2 carries no status text, so it is read from the body first. */
 export function apiErrorMessage(e: unknown, fallback: string): string {
-  if (typeof e !== 'object' || e === null) return fallback
-  const data = field(e, 'data')
-  if (typeof data === 'object' && data !== null) {
-    const detail = field(data, 'detail')
-    if (typeof detail === 'string' && detail) return detail
-  }
-  const statusMessage = field(e, 'statusMessage')
-  if (typeof statusMessage === 'string' && statusMessage) return statusMessage
-  const message = field(e, 'message')
-  if (typeof message === 'string' && message) return message
-  return fallback
+  const body = field(e, 'data')
+  return text(body, 'detail') ?? text(field(body, 'data'), 'detail') ?? text(body, 'statusMessage')
+    ?? text(e, 'statusMessage') ?? text(e, 'message') ?? fallback
 }

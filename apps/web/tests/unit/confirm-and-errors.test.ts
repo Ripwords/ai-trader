@@ -31,6 +31,13 @@ describe('apiErrorMessage', () => {
     expect(apiErrorMessage({ statusMessage: 'Bad Gateway', message: 'x' }, 'fallback')).toBe('Bad Gateway')
   })
 
+  // ofetch puts the app's own error body in `data`, so an h3 `data` sits one level deeper.
+  it('reads the reason out of the body of the app\'s own errors', () => {
+    const body = { statusCode: 409, statusMessage: 'short', message: 'short', data: { detail: 'This order changed.' } }
+    expect(apiErrorMessage({ data: body, message: '[POST] "/x": 409' }, 'fallback')).toBe('This order changed.')
+    expect(apiErrorMessage({ data: { ...body, data: undefined }, statusMessage: '', message: '[POST] "/x": 409' }, 'fallback')).toBe('short')
+  })
+
   it('falls back to the error message', () => {
     expect(apiErrorMessage(new Error('fetch failed'), 'fallback')).toBe('fetch failed')
   })

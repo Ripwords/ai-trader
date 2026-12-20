@@ -8,5 +8,7 @@ export default defineAppConfig({
       primary: 'brand',
       neutral: 'zinc',
     },
+    // The close button sits over the header, so a long title needs room beside it.
+    modal: { slots: { title: 'pe-8' } },
   },
 })
