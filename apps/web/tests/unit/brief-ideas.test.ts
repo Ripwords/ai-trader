@@ -211,3 +211,39 @@ it('will not admit a foreign bank receipt or a conflicting security type', () =>
   expect(candidateFor({ ...q, typeDisp: 'ETF' }, ideaDetails(), NOW)).toBeNull()
   expect(candidateFor({ ...q, shortName: 'ABC ADR' }, { ...ideaDetails(), industry: 'Banks - Regional' }, NOW)).toBeNull()
 })
+
+it('accepts the last close over the weekend but rejects a stale or undated Yahoo idea quote', async () => {
+  const { liveSources } = await import('../../server/lib/briefs/gather')
+  const quote = vi.fn()
+  vi.doMock('../../server/lib/yahoo', async original => ({
+    ...await original<typeof import('../../server/lib/yahoo')>(), yahooClient: { quote }, getScreenDetails: async () => ideaDetails(),
+  }))
+  vi.useFakeTimers({ toFake: ['Date'] })
+  try {
+    const lookup = liveSources().lookupIdea
+    const close = new Date('2026-12-18T21:00Z')
+    const sunday = new Date('2026-12-20T12:00Z')
+    vi.setSystemTime(sunday)
+    quote.mockResolvedValue({ ...ideaQuote('ABC'), regularMarketTime: close })
+    expect((await lookup('US.ABC', sunday))?.symbol).toBe('US.ABC')
+    const monday = new Date('2026-12-21T23:00Z')
+    vi.setSystemTime(monday)
+    expect(await lookup('US.ABC', monday)).toBeNull()
+    quote.mockResolvedValue(ideaQuote('ABC'))
+    expect(await lookup('US.ABC', monday)).toBeNull()
+    quote.mockResolvedValue({ ...ideaQuote('ABC'), regularMarketTime: new Date('2026-12-21T21:00Z') })
+    expect((await lookup('US.ABC', monday))?.symbol).toBe('US.ABC')
+
+    const holiday = new Date('2026-12-25T23:00Z')
+    vi.setSystemTime(holiday)
+    const earlyClose = new Date('2026-12-24T18:00Z')
+    quote.mockImplementation(async (symbol: string) => ({
+      ...ideaQuote(symbol), regularMarketTime: earlyClose, marketState: 'CLOSED',
+    }))
+    expect((await lookup('US.ABC', holiday))?.symbol).toBe('US.ABC')
+  }
+  finally {
+    vi.useRealTimers()
+    vi.doUnmock('../../server/lib/yahoo')
+  }
+})

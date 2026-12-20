@@ -224,6 +224,14 @@ describe('material filings', () => {
     expect(await sec.getRecentFilings('US.AMZN', '2026-12-01')).toEqual([])
   })
 
+  it('opens the primary document when the event provided only the accession', async () => {
+    const folder = 'https://www.sec.gov/Archives/edgar/data/1018724/000101872426000038/'
+    ofetch.mockImplementation(async (url: string) => url === folder + 'amzn-20261029.htm'
+      ? '<p>Quarterly results</p>' : INDEX_HTML.replaceAll('8-K', '10-Q'))
+    const text = await sec.getFilingText({ form: '10-Q', url: folder + '0001018724-26-000038-index.html' }, 4000)
+    expect(text).toContain('Quarterly results')
+  })
+
   it('reads the press release of an 8-K rather than its cover page', async () => {
     ofetch.mockImplementation(async (url: string) => routeSec(url))
     const text = await sec.getFilingText({ form: '8-K', url: 'https://www.sec.gov/Archives/edgar/data/1018724/000101872426000038/amzn-20261029.htm' }, 4_000)

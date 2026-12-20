@@ -135,7 +135,7 @@ describe('buildOwnerContext', () => {
   })
 
   it('requires a tracker answer even when moomoo could be read', async () => {
-    const none = { answer_source: 'none' as const, owned_quantity: 0, owned_market_value: 0, positions: [], allocation_pct: null }
+    const none = { answer_source: 'none' as const, moomoo_status: 'ok' as const, owned_quantity: 0, owned_market_value: 0, positions: [], allocation_pct: null }
     holding.mockResolvedValueOnce({ ...none, net_worth_total: 520000, net_worth_currency: 'MYR', ghostfolio_status: 'ok' })
     holding.mockResolvedValueOnce({ ...none, net_worth_total: null, net_worth_currency: null, ghostfolio_status: 'failing' })
 
@@ -143,18 +143,28 @@ describe('buildOwnerContext', () => {
     expect((await buildOwnerContext('US.NVDA', 'user-1')).position).toEqual({ status: 'unknown' })
   })
 
-  it.each(['failing', 'partial'])('leaves a tracker miss unknown when moomoo is %s', async (status) => {
-    holding.mockResolvedValue({ answer_source: 'none', ghostfolio_status: 'ok' })
-    portfolio.mockResolvedValue({ ghostfolio_status: 'ok', moomoo_status: status })
-
+  it.each(['failing', 'partial'] as const)('does not trust cached success when the holding read is %s', async status => {
+    holding.mockResolvedValue({ answer_source: 'none', ghostfolio_status: 'ok', moomoo_status: status })
     expect((await buildOwnerContext('US.NVDA', 'user-1')).position).toEqual({ status: 'unknown' })
   })
 
-  it('leaves a tracker miss unknown when the full portfolio cannot be read', async () => {
-    holding.mockResolvedValue({ answer_source: 'none', ghostfolio_status: 'ok' })
-    portfolio.mockRejectedValue(new Error('portfolio unavailable'))
-
+  it('uses the tracker completeness of the holding lookup itself', async () => {
+    const none = { answer_source: 'none', ghostfolio_status: 'ok', moomoo_status: 'ok' } as const
+    holding.mockResolvedValueOnce({ ...none, positions_unavailable: true }).mockResolvedValueOnce(none)
     expect((await buildOwnerContext('US.NVDA', 'user-1')).position).toEqual({ status: 'unknown' })
+    portfolio.mockRejectedValue(new Error('portfolio unavailable'))
+    expect((await buildOwnerContext('US.NVDA', 'user-1')).position).toEqual({ status: 'not_held' })
+  })
+
+  it('leaves investable assets and weight unknown when locked holdings could not be read', async () => {
+    planning.mockResolvedValue({ monthly_contribution: 3000, locked_symbols: ['PENSION'] })
+    portfolio.mockResolvedValue({
+      ghostfolio_status: 'ok', net_worth_currency: 'MYR', net_worth_total: 520000, positions: [], positions_unavailable: true,
+    })
+    holding.mockResolvedValue({ answer_source: 'moomoo_live', owned_quantity: 10, owned_market_value: 1200, positions: [position({})] })
+    expect(await buildOwnerContext('US.NVDA', 'user-1')).toMatchObject({
+      investable_total: null, position: { status: 'held', weight_pct: null },
+    })
   })
 
   it('does not send a size the api would reject', async () => {

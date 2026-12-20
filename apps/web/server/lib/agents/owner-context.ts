@@ -48,10 +48,10 @@ function investmentSize(symbol: string, portfolio: FullPortfolio, settings: Plan
   return { total: total != null && total >= 0 ? total : null, weight }
 }
 
-function ownerPosition(h: HoldingSummary, weight: number | null, moomooOk: boolean): OwnerPosition {
+function ownerPosition(h: HoldingSummary, weight: number | null): OwnerPosition {
   if (h.answer_source === 'none') {
     // A holding may exist only in a moomoo account the tracker does not cover.
-    return { status: h.ghostfolio_status === 'ok' && moomooOk ? 'not_held' : 'unknown' }
+    return { status: h.ghostfolio_status === 'ok' && !h.positions_unavailable && h.moomoo_status === 'ok' ? 'not_held' : 'unknown' }
   }
   // The api rejects a negative size, and a short is not something to add to.
   if (!(h.owned_quantity >= 0) || !(h.owned_market_value >= 0)) return { status: 'unknown' }
@@ -92,15 +92,14 @@ export async function buildOwnerContext(symbol: string, userId: string): Promise
     listMemories(userId),
   ])
   const h = holding.status === 'fulfilled' ? holding.value : null
-  const moomooOk = portfolio.status === 'fulfilled' && portfolio.value.moomoo_status === 'ok'
   const assets = portfolio.status === 'fulfilled' && portfolio.value.ghostfolio_status === 'ok' ? portfolio.value : null
-  const size = assets?.net_worth_currency && planning.status === 'fulfilled'
+  const size = assets?.net_worth_currency && !assets.positions_unavailable && planning.status === 'fulfilled'
     ? investmentSize(symbol, assets, planning.value)
     : null
   const monthly = planning.status === 'fulfilled' ? planning.value.monthly_contribution : 0
   return {
     base_currency: assets?.net_worth_currency ?? h?.net_worth_currency ?? null,
-    position: h ? ownerPosition(h, size?.weight ?? null, moomooOk) : { status: 'unknown' },
+    position: h ? ownerPosition(h, size?.weight ?? null) : { status: 'unknown' },
     investable_total: size?.total ?? null,
     monthly_contribution: monthly > 0 ? monthly : null,
     notes: memories.status === 'fulfilled' ? memories.value.map(m => m.content) : [],

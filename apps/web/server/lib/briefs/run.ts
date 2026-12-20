@@ -4,14 +4,17 @@ import { toBriefSource, type EvidenceStore } from './evidence'
 import { figuresOf, gather, liveSources, type BriefHistory, type BriefRequest, type Dossier, type GatherDeps } from './gather'
 import { DATA_ONLY_GAP, firstSentence } from './present'
 import type { ClaimedBrief, RunBriefDeps } from './store'
+import { eventFilings } from '../sec-edgar'
 import { untilAborted, within } from '../within'
 import { clipGap, plainHeadlines, plainIntroduction, planStep, shorten } from './plain'
-import { noView } from './validate'
+import { noView, salvageBrief } from './validate'
 import { whyNoAnalysis } from './why-no-analysis'
 
 export type ProduceDeps = GatherDeps & AnalyseDeps
 
 export interface ProducedBrief extends Omit<BriefDraft, 'calls'> {
+  droppedIdea?: string
+  triggerSourceIds: string[]
   intro: ReturnType<typeof plainIntroduction>
   names: Record<string, string>
   /** What the app knows about each called symbol. The model never supplies these. */
@@ -48,10 +51,26 @@ export async function produceBrief(request: BriefRequest, deps: ProduceDeps): Pr
   const d = await gather(request, deps)
   let content: BriefDraft['content']
   let cited: string[]
+  let droppedIdea: string | undefined
   let analysisError: string | null = null
   try {
     const signal = AbortSignal.any([...(deps.signal ? [deps.signal] : []), AbortSignal.timeout(Math.max(0, Math.min(RUN_MS, (deps.deadline ?? Infinity) - Date.now())))])
-    const answer = await untilAborted(analyse(d, { ...deps, signal }), signal)
+    let answer = await untilAborted(analyse(d, { ...deps, signal }), signal)
+    const buy = answer.calls.find(c => c.action === 'buy')
+    if (buy && d.ideas) {
+      const { symbol } = buy
+      const refreshed = await untilAborted(within(d.ideas.lookup(symbol), QUOTE_MS, null), signal)
+      if (refreshed?.symbol === symbol) {
+        d.ideas.candidates.set(symbol, refreshed)
+        const { regularMarketPrice: price, currency } = refreshed.facts
+        d.quotes.set(symbol, { price, currency, previousClose: null, changePct: null })
+      } else d.quotes.delete(symbol)
+      // Run the same hard filters and price checks against the new evidence.
+      const checked = salvageBrief(answer, d)
+      if (!checked) throw new Error('The new idea failed its final quote check.')
+      if (!checked.calls.some(c => c.action === 'buy')) droppedIdea = symbol
+      answer = checked
+    }
     content = answer
     cited = [...answer.developments, ...answer.calls, ...answer.options].flatMap(x => x.sourceIds)
   }
@@ -61,12 +80,13 @@ export async function produceBrief(request: BriefRequest, deps: ProduceDeps): Pr
     ;({ content, cited } = plainBrief(d, whyNoAnalysis(err, request.timezone)))
   }
   const fallback = planStep(d)
+  cited.push(...d.triggerSourceIds)
   if (fallback) cited.push(...fallback.sourceIds)
   return {
-    planStep: fallback,
+    planStep: fallback, triggerSourceIds: d.triggerSourceIds, droppedIdea,
     content: { ...content, figures: figuresOf(d), ideas: d.ideas?.summary(content.calls) },
     intro: plainIntroduction(d, []),
-    names: Object.fromEntries(content.calls.map(c => [c.symbol, d.names.get(c.symbol) ?? ''])),
+    names: Object.fromEntries([...content.calls.map(c => c.symbol), ...(droppedIdea ? [droppedIdea] : [])].map(s => [s, d.names.get(s) ?? ''])),
     sources: [...new Set(cited)].flatMap(id => d.book.get(id) ?? []).map(toBriefSource),
     positions: content.calls.map(({ symbol }) => {
       const quote = d.quotes.get(symbol)
@@ -94,6 +114,7 @@ const INDEX: Record<Market, string> = { US: '^GSPC', HK: '^HSI', SG: '^STI', MY:
 function triggerOf(raw: ClaimedBrief['trigger']): BriefRequest['trigger'] {
   if (!raw) return null
   return {
+    ...(raw.type === 'filing' && { filings: eventFilings(raw.cik, raw.filings) }),
     symbol: typeof raw.symbol === 'string' ? raw.symbol : null,
     reason: typeof raw.reason === 'string' ? raw.reason : 'A check between briefs found a material move.',
   }
@@ -149,7 +170,8 @@ export async function runBrief(brief: ClaimedBrief, deps: RunBriefDeps, given?: 
 
   const calls = await callsToRecord(made, ports)
   signal.throwIfAborted()
-  const staged = await deps.finish({ content: made.content, sources: made.sources, calls, intro: made.intro, names: made.names, planStep: made.planStep })
+  const { positions: _positions, analysisError: _analysisError, ...draft } = made
+  const staged = await deps.finish({ ...draft, calls })
   if (!staged) console.warn(`[briefs] ${brief.slotKey} lost its lease before checking`)
 }
 

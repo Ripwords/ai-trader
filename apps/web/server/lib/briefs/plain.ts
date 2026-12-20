@@ -2,6 +2,7 @@ import { WEEKEND_LIMITS, type BriefContent, type BriefOption } from '../../../ty
 import { toYahooSymbol } from '../yahoo'
 import { isWeekendBrief } from './calendar'
 import type { Dossier } from './gather'
+import { coverageNote } from './present'
 import { mentionsSymbol } from './subjects'
 
 const signed = (n: number) => `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`
@@ -57,12 +58,14 @@ export function plainIntroduction(d: Dossier, developments: BriefContent['develo
   }
   const inv = d.investments
   const move = inv?.total_day_change_pct ?? null
+  const coverage = coverageNote(inv?.day_change_coverage_pct)
+  const qualified = coverage ? ` (${coverage})` : ''
   const summary = [
-    inv === null ? 'The investments could not be read.' : `${inv.positions.length} holding${inv.positions.length === 1 ? '' : 's'}${move === null ? '' : `, ${signed(move)} together since the previous close`}.`,
+    inv === null ? 'The investments could not be read.' : `${inv.positions.length} holding${inv.positions.length === 1 ? '' : 's'}${move === null ? '' : `, ${signed(move)} together since the previous close${qualified}`}.`,
     ...(d.movers.length ? [`Largest effects: ${d.movers.slice(0, 3).map(m => `${toYahooSymbol(m.symbol)} ${signed(m.changePct)}`).join(', ')}.`] : []),
   ].join(' ')
   return {
-    headline: weekend ? 'Last session figures' : developments[0]?.title ?? (move === null ? 'The investment move is unknown' : `Investments ${signed(move)} since the previous close`),
+    headline: weekend ? 'Last session figures' : developments[0]?.title ?? (move === null ? 'The investment move is unknown' : `Investments ${signed(move)} since the previous close${qualified}`),
     summary: shorten(summary, 320),
   }
 }
@@ -77,8 +80,8 @@ export function planStep({ plan, monthlyContribution }: Pick<Dossier, 'plan' | '
   return { symbol: null, text, sourceIds: ['data-plan'] }
 }
 
-const INTRO = /^(?:(?:please|now|then|let['’]s|you (?:can|should|must|could)|(?:i|we)(?:['’]d| (?:would|should|can|recommend))|consider|time to|a good time to|an? (?:opportunity|chance) to|my pick is to|worth)\s+)+/i
-const ACTION = /^(buy|add|trim|sell|accumulate|exit|reduce|buying|adding|trimming|selling|accumulating|exiting|reducing)\s+(.+)/i
+const INTRO = /^(?:(?:please|now|then|let['’]s|you (?:can|should|must|could)|(?:i|we)(?:['’]d| (?:would|should|can|recommend))|consider|(?:it(?:['’]s| is) )?time to|a good time to|an? (?:opportunity|chance) to|my pick is to|worth)\s+)+/i
+const ACTION = /^(buy|add|trim|sell|cut|cutting|scale back|scaling back|lighten|lightening|offload|offloading|increase|increasing|accumulate|exit|reduce|buying|adding|trimming|selling|accumulating|exiting|reducing)\s+(.+)/i
 const RATING = /^(.+?)\s+(?:(?:is|looks like|remains|becomes) (?:now |still )?(?:a |an )?(?:strong )?(?:buy|add|trim|sell)|(?:should|must) be (?:bought|added to(?=[.!?]?$)|trimmed|sold))\b(?!-)/i
 
 /** Whether the words name a company this brief is about. */

@@ -6,6 +6,7 @@
  * 10 requests/second (https://www.sec.gov/os/accessing-edgar-data). Every
  * request goes through `secJson`/`secText`, which sets the header and spaces calls.
  */
+import { z } from 'zod'
 import { filingHtmlToText, prioritiseSections } from './filing-text'
 
 const DEFAULT_USER_AGENT = 'ai-trader contact@jjteoh.com'
@@ -144,9 +145,13 @@ export function findLatestEarnings8K(sub: Submissions): EarningsFiling | null {
 
 /** Absolute URL of the EX-99.1 document in an EDGAR filing index page. */
 export function findExhibit991(indexHtml: string): string | null {
+  return indexDocument(indexHtml, /^EX-99(\.0?1)?$/i)
+}
+
+function indexDocument(indexHtml: string, type: RegExp | string): string | null {
   for (const row of indexHtml.match(/<tr[\s\S]*?<\/tr>/gi) ?? []) {
     const cells = (row.match(/<td[^>]*>[\s\S]*?<\/td>/gi) ?? []).map(c => c.replace(/<[^>]+>/g, '').trim())
-    if (!cells.some(c => /^EX-99(\.0?1)?$/i.test(c))) continue
+    if (!cells.some(c => typeof type === 'string' ? c === type : type.test(c))) continue
     const href = row.match(/href="([^"]+)"/i)?.[1]
     if (!href) continue
     // Inline-XBRL viewer links look like /ix?doc=/Archives/...
@@ -171,6 +176,19 @@ export interface RecentFiling {
   /** 8-K item numbers, such as 2.02 for results. */
   items: string[]
   url: string
+}
+
+const eventFiling = z.object({
+  accession: z.string().regex(/^\d{10}-\d{2}-\d{6}$/), form: z.enum(['8-K', '6-K', '10-Q', '10-K']),
+  filingDate: z.string().date(),
+})
+
+export function eventFilings(cik: unknown, filings: unknown): RecentFiling[] {
+  if (typeof cik !== 'string' || !/^\d{1,10}$/.test(cik) || !Array.isArray(filings)) return []
+  return filings.flatMap(raw => {
+    const f = eventFiling.safeParse(raw).data
+    return f ? [{ ...f, items: [], url: filingFolder(cik, f.accession) + `${f.accession}-index.html` }] : []
+  })
 }
 
 /** The filings that can move a holding, newest first. Insider, proxy and ownership forms are left out. */
@@ -235,10 +253,14 @@ export async function getFilingText(filing: Pick<RecentFiling, 'form' | 'url'>, 
   if (!m) throw new Error('Not an EDGAR document address.')
   const [, cik = '', ...parts] = m
   const accession = parts.join('-')
-  const release = /^[86]-K/.test(filing.form)
-    ? findExhibit991(await secText(`${filingFolder(cik, accession)}${accession}-index.html`))
-    : null
-  const text = filingHtmlToText(await secText(release ?? filing.url))
+  const folder = filingFolder(cik, accession)
+  const indexUrl = `${folder}${accession}-index.html`
+  const short = /^[86]-K/.test(filing.form)
+  const index = short || filing.url === indexUrl ? await secText(indexUrl) : ''
+  const release = short ? findExhibit991(index) : null
+  const url = release ?? (filing.url === indexUrl ? indexDocument(index, filing.form) : filing.url)
+  if (!url || !url.startsWith(folder) || !EDGAR_DOCUMENT.test(url)) throw new Error('No filing document found in the EDGAR index.')
+  const text = filingHtmlToText(await secText(url))
   return (release ? prioritiseSections(text, maxChars).text : filingSubstance(filing.form, text)).slice(0, maxChars)
 }
 

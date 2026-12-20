@@ -70,6 +70,12 @@ export const countOf = (n: number, one: string, many: string) => `${n} ${n === 1
 const signedPct = (pct: number) => (pct / 100)
   .toLocaleString('en-US', { style: 'percent', minimumFractionDigits: 2, maximumFractionDigits: 2, signDisplay: 'exceptZero' })
 
+/** Says what share of the holdings a day's move covers. Null when it covers them all. */
+export function coverageNote(pct: number | null | undefined): string | null {
+  if (pct == null || pct >= 99.995) return null
+  return `covers ${Math.min(99, Math.max(1, Math.round(pct)))}% of value`
+}
+
 /** Whole units are enough for a glance. */
 function signedMoney(amount: number, currency: string): string {
   const whole = Math.round(amount)
@@ -84,7 +90,9 @@ export function figureItems(figures: BriefFigures | undefined): FigureItem[] {
   const { day, movers } = figures
   const pct = day?.changePct ?? null
   const money = day && day.change !== null ? signedMoney(day.change, day.currency) : null
-  const value = pct === null ? money : `${signedPct(pct)}${money ? ` (${money})` : ''}`
+  const move = pct === null ? money : `${signedPct(pct)}${money ? ` (${money})` : ''}`
+  const coverage = coverageNote(day?.coveragePct)
+  const value = move && coverage ? `${move}, ${coverage}` : move
   const direction = (n: number) => Math.sign(Math.round(n * 100)) || 0
   return [
     ...(value ? [{ label: 'Investments', value, direction: direction(pct ?? day?.change ?? 0) }] : []),

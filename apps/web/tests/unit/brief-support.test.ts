@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest'
+import { briefMessage } from '../../server/lib/briefs/message'
 import type { BriefDraft, CallAction, CallResearch } from '../../types/briefs'
 import { backedAction, countsAgainstLimit, filterDraft, freshResearch, nextChecks, planChecks, publicationWindow, type Check } from '../../server/lib/briefs/support'
 import { briefCall, briefContent, briefFigures, briefSource } from './support/brief-fixtures'
@@ -217,7 +218,7 @@ it('does not discard factual coverage of a holding when its advice is dropped', 
   made.content.developments[0]!.title = 'Newcomer to buy a rival and add two plants'
   made.content.watch = ['AAA reports on Tuesday']
   const { content } = filterDraft(made, new Map())
-  expect(content).toMatchObject({ headline: made.content.headline, summary: made.content.summary, watch: made.content.watch })
+  expect(content).toMatchObject({ ...intro, watch: made.content.watch })
   expect(content.developments).toEqual(made.content.developments)
 })
 
@@ -298,4 +299,35 @@ it('allows a separate trigger about a rejected company without trading it', () =
   made.content.options[1]!.text = 'Add to bonds until they reach 5%. Revisit AAA after earnings.'
   const result = filterDraft(made, new Map([['US.AAA', { ...research, rating: 'hold' }]]))
   expect(result.content.general).toEqual(made.content.options[1])
+})
+
+it.each([['MY.1066', '1066.KL'], ['HK.00700', '0700.HK']])('shares a running debate for %s', (symbol, resolved) => {
+  const check = { symbol, runId: null, started: false, error: null, status: null }
+  const active = { symbol: resolved, id: 'shared' }
+  const plan = planChecks(draft('add').content, [check], new Map(), active, 0, now, new Date(+now + 1000))
+  expect(plan).toMatchObject({ waiting: true, updates: [{ symbol, runId: active.id }] })
+})
+
+it.each([
+  "It's time to sell AAA.", 'Cut AAA to 5% of the portfolio.', 'Scale back AAA.', 'Lighten AAA.',
+  'Offload AAA.', 'Increase the position in AAA.', 'Consider reducing AAA.', 'Consider offloading AAA.', 'AAA looks expensive. Increase the position.',
+])('keeps rejected advice out of the introduction, general view and notifications: %s', text => {
+  const made = withOptions()
+  made.content.headline = 'A change at AAA'
+  made.content.summary = text
+  made.content.options[1]!.text = text
+  const published = filterDraft(made, new Map([['US.AAA', { ...research, rating: 'hold' }]]))
+  expect(published.content).toMatchObject(intro)
+  expect(published.content.general).toBeUndefined()
+  const message = briefMessage({ ...published, id: 'b', kind: 'morning', localDate: '2026-12-18', trigger: null, market: null }, null)
+  expect(JSON.stringify(message)).not.toContain(text)
+})
+
+it('keeps factual trades in developments but prefers a neutral introduction', () => {
+  const made = draft('sell')
+  made.content.headline = made.content.developments[0]!.title = 'AAA insiders sell shares'
+  made.content.summary = made.content.developments[0]!.meaning = 'Newcomer buys a startup.'
+  const { content } = filterDraft(made, new Map())
+  expect(content.developments).toEqual(made.content.developments)
+  expect(content).toMatchObject(intro)
 })

@@ -38,6 +38,8 @@ describe('holdings summary', () => {
     }))
     const { getFullPortfolio } = await import('../../server/lib/holdings')
     expect((await getFullPortfolio()).moomoo_status).toBe('partial')
+    const { getHoldingForSymbol } = await import('../../server/lib/holdings')
+    expect((await getHoldingForSymbol('US.NVDA')).moomoo_status).toBe('partial')
   })
 
   it('tells a tracker whose holdings failed from one with none', async () => {
@@ -51,7 +53,27 @@ describe('holdings summary', () => {
       return import('../../server/lib/holdings').then(m => m.getFullPortfolio())
     }
     expect(await answer(null)).toMatchObject({ ghostfolio_status: 'ok', net_worth_total: 900, positions: [], positions_unavailable: true })
+    const { getHoldingForSymbol } = await import('../../server/lib/holdings')
+    expect(await getHoldingForSymbol('US.NVDA')).toMatchObject({ moomoo_status: 'ok', positions_unavailable: true })
     expect((await answer({ holdings: [] })).positions_unavailable).toBeUndefined()
+  })
+
+  it('finds a broker-only holding by the resolved listing without combining markets', async () => {
+    vi.doMock('../../server/llm/mcp', () => ({
+      getGhostfolioStatus: async () => 'ok', callGhostfolioTool: async () => ({ holdings: [] }),
+    }))
+    vi.doMock('../../server/llm/http', () => ({
+      getApiClient: () => ({
+        listAccounts: async () => [{ acc_id: 'live', trd_env: 'REAL' }],
+        getPortfolio: async () => ({
+          positions: [{ code: 'MY.1066', qty: 100 }, { code: 'CA.SHOP', qty: 8 }, { code: 'US.SHOP', qty: 12 }],
+        }),
+      }),
+    }))
+    const { getHoldingForSymbol } = await import('../../server/lib/holdings')
+    expect((await getHoldingForSymbol('1066.KL')).owned_quantity).toBe(100)
+    expect((await getHoldingForSymbol('SHOP.TO')).owned_quantity).toBe(8)
+    expect((await getHoldingForSymbol('US.SHOP')).owned_quantity).toBe(12)
   })
 
   it('identifies tracker-only quantities when the broker has no position', async () => {
