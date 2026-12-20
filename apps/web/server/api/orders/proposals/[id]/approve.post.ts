@@ -1,5 +1,5 @@
 import { getApiClient } from '../../../../llm/http'
-import { approveProposal, drizzleProposalStore, parseProposalId } from '../../../../lib/order-proposals'
+import { approvalSchema, approveProposal, drizzleProposalStore, parseProposalId } from '../../../../lib/order-proposals'
 import { recordPaperOrder } from '../../../../lib/paper-orders'
 
 /**
@@ -8,5 +8,6 @@ import { recordPaperOrder } from '../../../../lib/paper-orders'
  */
 export default defineEventHandler(async (event) => {
   const id = parseProposalId(getRouterParam(event, 'id'))
-  return approveProposal(id, { store: drizzleProposalStore(), client: getApiClient(), recordPaper: recordPaperOrder })
+  const expected = await readValidatedBody(event, approvalSchema.parse)
+  return approveProposal(id, { expected, store: drizzleProposalStore(), client: getApiClient(), recordPaper: recordPaperOrder })
 })

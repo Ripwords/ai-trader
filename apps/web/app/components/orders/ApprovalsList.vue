@@ -92,6 +92,11 @@ async function act(p: Proposal, request: () => Promise<unknown>, failure: string
 }
 
 async function approve(p: Proposal) {
+  const body = {
+    symbol: p.symbol, side: p.side, accId: p.accId, trdEnv: p.trdEnv, qty: p.qty, orderType: p.orderType,
+    price: p.price, triggerPrice: p.triggerPrice, trailType: p.trailType, trailValue: p.trailValue,
+    trailSpread: p.trailSpread, timeInForce: p.timeInForce, session: p.session,
+  }
   const live = p.trdEnv === 'REAL'
   const ok = await askConfirm(o => overlay.create(ConfirmModal, { destroyOnClose: true }).open(o), {
     title: live ? 'Approve and place a LIVE order?' : 'Approve and place this paper order?',
@@ -99,7 +104,7 @@ async function approve(p: Proposal) {
     confirmLabel: live ? 'place live order' : 'place paper order',
   })
   if (!ok) return
-  await act(p, () => $fetch(`/api/orders/proposals/${p.id}/approve`, { method: 'POST' }), 'the order was not placed')
+  await act(p, () => $fetch(`/api/orders/proposals/${p.id}/approve`, { method: 'POST', body }), 'the order was not placed')
 }
 
 /** Submitting for longer than an approval can take: the approval died midway. */

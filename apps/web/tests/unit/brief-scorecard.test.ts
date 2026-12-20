@@ -176,3 +176,8 @@ describe('advice grading', () => {
     expect(fake.inserts).toEqual([{ table: 'advice_grades', values: expect.objectContaining({ horizon: 63, outcome: 'right' }) }])
   })
 })
+
+it('cannot distinguish different entry prices from stored grades alone', () => {
+  const grade = (entry: number, exit: number) => gradeCall(call, closes(entry, exit, 126), closes(200, 210, 126), now)[2]!
+  expect(grade(50, 55)).toEqual(grade(120, 132))
+})

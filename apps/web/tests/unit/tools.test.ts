@@ -1,9 +1,38 @@
+import type { SQL } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ApiClient } from '../../server/llm/http'
 import { containsPhrase, makeTools } from '../../server/llm/tools'
-import { resetLiveConfirmations } from '../../server/llm/live-confirmations'
+import { createFakeDb } from './support/fake-db'
+import { claimLiveConfirmation } from '../../server/llm/live-confirmations'
 
-beforeEach(() => resetLiveConfirmations())
+const spent = new Set<unknown>()
+const insertClaim = vi.fn((_table: string, values: Record<string, unknown>) => {
+  if (spent.has(values.key)) return []
+  spent.add(values.key)
+  return [values]
+})
+vi.mock('../../db/client', () => ({
+  getDb: () => ({
+    ...createFakeDb(undefined, { insertReturning: insertClaim }).db,
+    delete: () => ({ where: async (where: SQL) => spent.delete(new PgDialect().sqlToQuery(where).params[0]) }),
+  }),
+}))
+beforeEach(() => { spent.clear() })
+
+it('keeps live confirmations spent across restarts and beyond one day', async () => {
+  const key = 'message-id|LIVE PLACE BUY 1 US.NVDA NORMAL @ 100'
+  expect(await claimLiveConfirmation(key)).toBe(true)
+  vi.resetModules()
+  vi.useFakeTimers()
+  try {
+    vi.advanceTimersByTime(90_000_000)
+    const restarted = await import('../../server/llm/live-confirmations')
+    expect(await restarted.claimLiveConfirmation(key)).toBe(false)
+  } finally {
+    vi.useRealTimers()
+  }
+})
 
 const portfolioCorrelationMock = vi.hoisted(() => ({
   getPortfolioCorrelationCached: vi.fn(async () => ({
@@ -498,12 +527,24 @@ describe('tool catalogue', () => {
     expect(modify.safeParse({ order_id: '1', acc_id: '2', trail_type: 'AMOUNT', trail_value: 1, trail_spread: 0.1 }).success).toBe(true)
   })
 
-  it('places a confirmed live order once, even when the model calls the tool twice in that turn', async () => {
+  function confirmedOrder() {
     const c = fakeClient()
     const phrase = 'LIVE PLACE BUY 1 US.NVDA NORMAL @ 100'
     const tools = makeTools(c as unknown as ApiClient, { latestUserText: phrase, latestUserMessageId: 'm1' })
     const place = (tools['trade_place_order'] as { execute: (args: Record<string, unknown>) => Promise<unknown> }).execute
     const args = { code: 'US.NVDA', side: 'BUY', qty: 1, price: 100, order_type: 'NORMAL', trd_env: 'REAL', live_confirmation: phrase }
+    return { c, place, args }
+  }
+
+  it('blocks live placement if the confirmation cannot be persisted', async () => {
+    const { c, place, args } = confirmedOrder()
+    insertClaim.mockImplementationOnce(() => { throw new Error('database down') })
+    await expect(place(args)).rejects.toThrow(/could not save/i)
+    expect(c.placeOrder).not.toHaveBeenCalled()
+  })
+
+  it('places a confirmed live order once, even when the model calls the tool twice in that turn', async () => {
+    const { c, place, args } = confirmedOrder()
     const results = await Promise.allSettled([place(args), place(args)])
     expect(results.map(r => r.status).sort()).toEqual(['fulfilled', 'rejected'])
     expect(c.placeOrder).toHaveBeenCalledTimes(1)

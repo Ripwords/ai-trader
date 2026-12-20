@@ -1,5 +1,5 @@
 import { createError } from 'h3'
-import { and, desc, eq, gt, inArray, lte, or, sql } from 'drizzle-orm'
+import { and, desc, eq, getTableColumns, gt, inArray, lte, ne, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { getDb } from '../../db/client'
 import { agentDecisions, agentRuns, orderProposals } from '../../db/schema'
@@ -99,15 +99,19 @@ export const proposalInputSchema = z.object({
 })
 export type ProposalInput = z.infer<typeof proposalInputSchema>
 
+export const approvalSchema = proposalInputSchema
+  .omit({ source: true, decisionId: true, algoStrategyId: true, rationale: true }).required()
+type ApprovalTerms = z.infer<typeof approvalSchema>
+
 export type ProposalInsert = Omit<Proposal, 'id' | 'createdAt' | 'expiresAt' | 'status' | 'moomooOrderId' | 'error' | 'decidedAt' | 'claimedAt'>
 export type ProposalPatch = Partial<Omit<Proposal, 'id' | 'createdAt'>>
 
 export interface ProposalStore {
   insert(values: ProposalInsert): Promise<Proposal>
   get(id: string): Promise<Proposal | null>
-  /** pending and unexpired → submitting, in one step; null when it was not both. */
-  claim(id: string): Promise<Proposal | null>
-  finish(id: string, patch: ProposalPatch): Promise<Proposal | null>
+  claim(id: string, expected: ApprovalTerms): Promise<Proposal | null>
+  finish(id: string, patch: ProposalPatch, claimedAt: Proposal['claimedAt']): Promise<Proposal | null>
+  recordAccepted(id: string, patch: ApprovalTerms & { status: 'submitted', moomooOrderId: string, decidedAt: Date, error: null }): Promise<Proposal | null>
   /** Applies the patch only while the row is pending; null otherwise. */
   updatePending(id: string, patch: ProposalPatch): Promise<Proposal | null>
 }
@@ -221,7 +225,14 @@ function errorDetail(e: unknown): string {
   return err.message || 'the api did not answer'
 }
 
+async function finishClaim(store: ProposalStore, claim: Proposal, patch: ProposalPatch) {
+  const row = await store.finish(claim.id, patch, claim.claimedAt)
+  if (!row) throw createError({ statusCode: 409, statusMessage: 'This submission changed. Refresh the order list.' })
+  return row
+}
+
 export interface ApproveDeps {
+  expected: ApprovalTerms
   store: ProposalStore
   client: OrderPlacer
   /** Writes the paper ledger row; best effort, never throws. */
@@ -237,19 +248,23 @@ export interface ApproveDeps {
  */
 export async function approveProposal(id: string, deps: ApproveDeps): Promise<Proposal> {
   const { store, client } = deps
-  const claimed = await store.claim(id)
+  const claimed = await store.claim(id, deps.expected)
   if (!claimed) {
     const current = await store.get(id)
     if (!current) throw createError({ statusCode: 404, statusMessage: 'proposal not found' })
     if (current.status === 'pending') {
-      await store.updatePending(id, { status: 'expired', decidedAt: new Date() })
+      const expired = await store.updatePending(id, { status: 'expired', decidedAt: new Date() })
+      if (!expired) {
+        const message = 'This order changed. Review the updated order before approving it.'
+        throw createError({ statusCode: 409, statusMessage: message, data: { detail: message } })
+      }
       throw createError({ statusCode: 409, statusMessage: 'this proposal expired; create a new one' })
     }
     throw createError({ statusCode: 409, statusMessage: `this proposal is already ${current.status}` })
   }
 
   const backToQueue = async (statusCode: number, message: string) => {
-    await store.finish(id, { status: 'pending', error: message, claimedAt: null })
+    await finishClaim(store, claimed, { status: 'pending', error: message, claimedAt: null })
     return createError({ statusCode, statusMessage: message.replace(/\s+/g, ' ').slice(0, 200), data: { detail: message } })
   }
 
@@ -269,7 +284,12 @@ export async function approveProposal(id: string, deps: ApproveDeps): Promise<Pr
   const remark = remarkFor(id)
   const order = proposalOrder(claimed)
   const submitted = async (orderId: string, status: string | null) => {
-    const row = await store.finish(id, { status: 'submitted', moomooOrderId: orderId, accId, error: null, decidedAt: new Date() })
+    const patch = { status: 'submitted' as const, moomooOrderId: orderId, accId, error: null, decidedAt: new Date() }
+    // Recovery may have reopened the row while the broker was accepting the original terms.
+    const row = await store.finish(id, patch, claimed.claimedAt)
+      ?? await store.recordAccepted(id, { ...approvalSchema.parse(claimed), ...patch })
+      ?? await store.get(id)
+    if (!row || row.status !== 'submitted') throw new Error('Could not record the accepted order')
     if (claimed.trdEnv === 'SIMULATE' && deps.recordPaper) {
       await deps.recordPaper({
         source: claimed.source === 'debate' || claimed.source === 'brief' ? 'agent_decision' : claimed.source,
@@ -286,12 +306,12 @@ export async function approveProposal(id: string, deps: ApproveDeps): Promise<Pr
         raw: { proposal_id: id },
       })
     }
-    return row ?? { ...claimed, status: 'submitted' as const, moomooOrderId: orderId, accId }
+    return row
   }
 
   try {
     const res = await client.placeOrder({ ...order, remark, trd_env: claimed.trdEnv, acc_id: accId })
-    return await submitted(res.order_id, res.status)
+    return submitted(res.order_id, res.status)
   } catch (e) {
     const status = errorStatus(e)
     if (status !== undefined && status >= 400 && status < 500) throw await backToQueue(status, errorDetail(e))
@@ -305,7 +325,7 @@ export async function approveProposal(id: string, deps: ApproveDeps): Promise<Pr
     }
     if (found) return await submitted(found.order_id, found.status)
     const message = `${errorDetail(e)}. No order with this proposal's remark was found, but one may still appear: check Active before retrying.`
-    await store.finish(id, { status: 'failed', accId, error: message, decidedAt: new Date() })
+    await finishClaim(store, claimed, { status: 'failed', accId, error: message, decidedAt: new Date() })
     throw createError({ statusCode: 502, statusMessage: message.replace(/\s+/g, ' ').slice(0, 200), data: { detail: message } })
   }
 }
@@ -354,20 +374,17 @@ export async function resolveSubmitting(id: string, deps: ResolveDeps): Promise<
   }
 
   if (found) {
-    const row = await store.finish(id, { status: 'submitted', moomooOrderId: found.order_id, accId, error: null, decidedAt: now })
-    return row ?? { ...current, status: 'submitted', moomooOrderId: found.order_id, accId }
+    return finishClaim(store, current, { status: 'submitted', moomooOrderId: found.order_id, accId, error: null, decidedAt: now })
   }
   if (lookupError === null) {
     const error = 'It was stuck placing. No order carries its remark on moomoo, so it is back in the queue.'
-    const row = await store.finish(id, { status: 'pending', error, claimedAt: null })
-    return row ?? { ...current, status: 'pending', error, claimedAt: null }
+    return finishClaim(store, current, { status: 'pending', error, claimedAt: null })
   }
   if (!deps.force) {
     throw createError({ statusCode: 502, statusMessage: `could not check moomoo for its order: ${lookupError}`.slice(0, 200), data: { detail: lookupError } })
   }
   const error = `Marked failed by you without checking moomoo (${lookupError}). The order may still exist: check Active before queueing it again.`
-  const row = await store.finish(id, { status: 'failed', error, decidedAt: now })
-  return row ?? { ...current, status: 'failed', error }
+  return finishClaim(store, current, { status: 'failed', error, decidedAt: now })
 }
 
 /** The order ticket's "Place now": the same order a proposal would hold, sent straight away. */
@@ -422,7 +439,13 @@ export async function placeNow(
 
 // --- Drizzle store ---------------------------------------------------------
 
-type Row = typeof orderProposals.$inferSelect
+type Row = Omit<typeof orderProposals.$inferSelect, 'claimedAt'> & Pick<Proposal, 'claimedAt'>
+
+// JS Date drops Postgres microseconds. Keep the full timestamp when reading a claim to finish.
+const claimFields = {
+  ...getTableColumns(orderProposals),
+  claimedAt: sql<string | null>`${orderProposals.claimedAt}::text`,
+}
 
 const num = (v: string | null): number | null => (v == null ? null : Number(v))
 const dec = (v: number | null | undefined): string | null | undefined => (v === undefined ? undefined : v === null ? null : String(v))
@@ -516,23 +539,35 @@ export function drizzleProposalStore(db: ReturnType<typeof getDb> | Transaction 
       })
     },
     async get(id) {
-      const rows = await db.select().from(orderProposals).where(eq(orderProposals.id, id)).limit(1)
+      const rows = await db.select(claimFields).from(orderProposals).where(eq(orderProposals.id, id)).limit(1)
       return rows[0] ? rowToProposal(rows[0]) : null
     },
-    async claim(id) {
+    async claim(id, expected) {
+      const fields = approvalSchema.keyof().options
+      const matches = fields.map(key => sql`${orderProposals[key]} is not distinct from ${expected[key]}`)
       const rows = await db.update(orderProposals)
-        .set({ status: 'submitting', claimedAt: sql`now()` })
-        .where(and(eq(orderProposals.id, id), eq(orderProposals.status, 'pending'), gt(orderProposals.expiresAt, sql`now()`)))
+        .set({ status: 'submitting', claimedAt: sql`clock_timestamp()` })
+        .where(and(eq(orderProposals.id, id), eq(orderProposals.status, 'pending'), gt(orderProposals.expiresAt, sql`now()`), ...matches))
+        .returning(claimFields)
+      return rows[0] ? rowToProposal(rows[0]) : null
+    },
+    async finish(id, patch, claimedAt) {
+      const stamp = claimedAt instanceof Date ? claimedAt.toISOString() : claimedAt
+      const rows = await db.update(orderProposals).set(toRowPatch(patch))
+        .where(and(eq(orderProposals.id, id), eq(orderProposals.status, 'submitting'),
+          sql`${orderProposals.claimedAt} is not distinct from ${stamp}::timestamptz`))
         .returning()
       return rows[0] ? rowToProposal(rows[0]) : null
     },
-    async finish(id, patch) {
-      const rows = await db.update(orderProposals).set(toRowPatch(patch)).where(eq(orderProposals.id, id)).returning()
+    async recordAccepted(id, patch) {
+      const rows = await db.update(orderProposals).set({ ...toRowPatch(patch), decisionReason: null })
+        .where(and(eq(orderProposals.id, id), ne(orderProposals.status, 'submitted'))).returning()
       return rows[0] ? rowToProposal(rows[0]) : null
     },
     async updatePending(id, patch) {
       const rows = await db.update(orderProposals).set(toRowPatch(patch))
-        .where(and(eq(orderProposals.id, id), eq(orderProposals.status, 'pending')))
+        .where(and(eq(orderProposals.id, id), eq(orderProposals.status, 'pending'),
+          patch.status === 'expired' ? lte(orderProposals.expiresAt, sql`now()`) : undefined))
         .returning()
       return rows[0] ? rowToProposal(rows[0]) : null
     },

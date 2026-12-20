@@ -100,6 +100,18 @@ describe('validateBrief', () => {
     }
   })
 
+  it.each([true, false])('keeps the sale time when a quantity is missing (split fill %s)', async split => {
+    const d = await dossier({ fills: async () => [
+      ...(split ? [{ code: 'US.NVDA', side: 'SELL' as const, qty: 2, fill_at: '2026-12-14T10:00:00' }] : []),
+      { code: 'US.NVDA', side: 'SELL', qty: null, fill_at: '2026-12-14T11:00:00' },
+    ] })
+    expect(d.positions.get('US.NVDA')).toMatchObject({
+      lastSaleAt: Date.parse('2026-12-14T16:00Z'), text: expect.stringMatching(/sold.*unknown/),
+      facts: { salesRead: false, lastSale: { date: '2026-12-14', shares: null } },
+    })
+    expect(validateBrief(content({ calls: [call({ action: 'trim' })] }), d).errors.join()).toMatch(/after.*2026-12-14/)
+  })
+
   it('checks publication time against the last fill on the sale date', async () => {
     const d = await dossier({ fills: async () => [
       { code: 'US.NVDA', side: 'SELL', qty: 2, fill_at: '2026-12-14T11:00:00' },

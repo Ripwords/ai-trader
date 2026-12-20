@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest'
 import { latestReason, decideOrders, processOrders, boardLot, brokerPrice, reservedCash, type OrderFacts } from '../../server/lib/briefs/orders'
 
 const now = new Date('2026-03-09T16:30Z')
-const buy = { decisionId: 'decision', id: 'c', symbol: 'US.X', action: 'buy' as const, reason: 'growth', confidence: 75 }
+const buy = { briefId: 'brief', decisionId: 'decision', id: 'c', symbol: 'US.X', action: 'buy' as const, reason: 'growth', confidence: 75 }
 const sell = { ...buy, action: 'sell' as const }
 const facts: OrderFacts = {
   call: buy, locked: false, working: false, pending: false, accId: 'target', trdEnv: 'REAL',
@@ -100,4 +100,17 @@ it('rejects delayed intraday prints after the close and uses the latest session 
   const price = (quoteTime: string) => brokerPrice('US.X', { lastPrice: 12, prevClosePrice: 9, quoteTime }, after)
   expect(price('2026-03-09T19:45Z')).toBeNull()
   expect(price('2026-03-09T20:00Z')).toBe(12)
+})
+
+it('allows an exactly affordable board lot and rejects even a tiny shortfall', () => {
+  const exact = { ...facts, price: 1.36, lot: 100, cash: 136, planned: 100 }
+  expect(decideOrders([exact]).proposals[0]?.input.qty).toBe(100)
+  expect(decideOrders([{ ...exact, cash: 135.99999999999997 }]).proposals).toEqual([])
+  expect(decideOrders([{ ...exact, reserved: 0.0000001 }]).proposals).toEqual([])
+  expect(decideOrders([{ ...exact, price: 0.29, cash: 28.999999 }]).proposals).toEqual([])
+})
+
+it('keeps a lot exactly affordable after a reservation and another purchase', () => {
+  const cheap = { ...facts, price: 0.1, lot: 1, cash: 0.4, reserved: 0.1, planned: 2 }
+  expect(decideOrders([cheap, { ...cheap, call: { ...buy, symbol: 'US.Y' } }]).proposals.map(p => p.input.qty)).toEqual([2, 1])
 })

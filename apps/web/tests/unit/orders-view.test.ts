@@ -39,6 +39,18 @@ describe('labels', () => {
 })
 
 describe('priceSummary', () => {
+  it('preserves fractional limit, trigger and trailing prices in the queue and confirmation', () => {
+    const order = { code: 'MY.1066', side: 'BUY' as const, qty: 100, order_type: 'STOP_LIMIT' as const, trigger_price: 0.123456, price: 0.125 }
+    expect(priceSummary(order)).toBe('trig 0.123456 · lmt 0.125')
+    expect(describeOrder(order, { trdEnv: 'REAL', accountLabel: 'Live' })).toContain('trigger 0.123456, limit 0.125')
+    expect(priceSummary({ trail_type: 'AMOUNT', trail_value: 0.835, trail_spread: 0.001 })).toBe('trail 0.835 · spread 0.001')
+  })
+  it('includes an explicit zero spread on a trailing stop limit', () => {
+    const order = { code: 'MY.1066', side: 'SELL' as const, qty: 100, order_type: 'TRAILING_STOP_LIMIT' as const,
+      trail_type: 'AMOUNT' as const, trail_value: 0.125, trail_spread: 0 }
+    expect(priceSummary(order)).toBe('trail 0.125 · spread 0.00')
+    expect(describeOrder(order, { trdEnv: 'REAL', accountLabel: 'Live' })).toContain('trail 0.125, spread 0.00')
+  })
   it('shows the limit for a limit order', () => {
     expect(priceSummary({ order_type: 'NORMAL', price: 120 })).toBe('lmt 120.00')
   })

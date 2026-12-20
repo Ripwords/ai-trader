@@ -70,3 +70,22 @@ it('returns public views with ISO dates and null for a missing brief', async () 
   expect(view).not.toHaveProperty('leaseUntil')
   expect(await listBriefs()).toEqual([view])
 })
+
+it('withdraws only a linked pending brief proposal when a hold replaces a sale', async () => {
+  const prior = { ...hold, action: 'sell', id: 'old', proposalId: 'order' }
+  fake = createFakeDb(() => [prior], { insertReturning: (_, values) => [values] })
+  await getDb().transaction(tx => recordCalls(tx, brief.id, [hold], now))
+  const update = fake.updates.find(u => u.table === 'order_proposals')
+  expect(update?.params).toEqual(['order', 'brief', 'pending'])
+  expect(update?.set).toMatchObject({ status: 'expired', decidedAt: now, decisionReason: expect.stringMatching(/superseded/i) })
+})
+
+it('starts a backed call and its job when the same older advice lacked research', async () => {
+  const trim = { ...hold, action: 'trim' as const }
+  fake = createFakeDb(table => table === 'advice_calls' ? [{ ...trim, id: 'old', briefId: 'legacy' }] : [
+    { id: 'legacy', research: null }, { id: brief.id, research: { [trim.symbol]: { runId: 'run' } } },
+  ], { insertReturning: (_, values) => [{ ...values, id: 'new' }] })
+  const added = await getDb().transaction(tx => recordCalls(tx, brief.id, [trim], now))
+  expect(added).toMatchObject([{ id: 'new', briefId: brief.id }])
+  expect(fake.inserts.at(-1)).toMatchObject({ table: 'app_settings', values: [{ key: 'brief:order:new' }] })
+})
