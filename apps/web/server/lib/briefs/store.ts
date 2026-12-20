@@ -200,11 +200,20 @@ export async function recordCalls(tx: BriefTransaction, briefId: string, calls: 
   const open = await tx.select().from(adviceCalls)
     .where(and(isNull(adviceCalls.supersededAt), inArray(adviceCalls.symbol, calls.map(c => c.symbol)))).for('update')
   const bySymbol = new Map(open.map(c => [c.symbol, c]))
+  const repeats = open.filter(prior => !prior.proposalId && prior.action !== 'hold'
+    && calls.some(c => c.symbol === prior.symbol && c.action === prior.action))
+  const evidence = repeats.length
+    ? await tx.select({ id: briefs.id, research: sql<BriefContent['research']>`${briefs.content}->'research'` }).from(briefs)
+      .where(inArray(briefs.id, [briefId, ...repeats.map(c => c.briefId)]))
+    : []
+  const research = new Map(evidence.map(b => [b.id, b.research]))
   const added = []
   for (const call of calls) {
     if (call.action === 'no_view') continue
     const prior = bySymbol.get(call.symbol)
-    if (prior?.action === call.action) {
+    const newlyBacked = prior && !prior.proposalId && !research.get(prior.briefId)?.[call.symbol]
+      && research.get(briefId)?.[call.symbol]
+    if (prior?.action === call.action && !newlyBacked) {
       if (prior.proposalId) {
         await tx.update(orderProposals).set({ rationale: call.reason })
           .where(and(eq(orderProposals.id, prior.proposalId), eq(orderProposals.source, 'brief'),
@@ -212,7 +221,13 @@ export async function recordCalls(tx: BriefTransaction, briefId: string, calls: 
       }
       continue
     }
-    if (prior) await tx.update(adviceCalls).set({ supersededAt: now }).where(eq(adviceCalls.id, prior.id))
+    if (prior) {
+      await tx.update(adviceCalls).set({ supersededAt: now }).where(eq(adviceCalls.id, prior.id))
+      if (prior.proposalId) {
+        await tx.update(orderProposals).set({ status: 'expired', decidedAt: now, decisionReason: 'Superseded by a later brief' })
+          .where(and(eq(orderProposals.id, prior.proposalId), eq(orderProposals.source, 'brief'), eq(orderProposals.status, 'pending')))
+      }
+    }
     const [row] = await tx.insert(adviceCalls).values({ ...call, briefId, createdAt: now }).returning()
     if (!row) throw new Error('failed to record advice call')
     bySymbol.set(call.symbol, row)

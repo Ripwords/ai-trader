@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, isNull, lte, or, sql } from 'drizzle-orm'
+import { and, desc, eq, gte, inArray, isNull, lte, ne, or, sql } from 'drizzle-orm'
 import { getDb } from '../../../db/client'
 import { adviceCalls, agentDecisions, appSettings, briefs, orderProposals } from '../../../db/schema'
 import { utcToZonedLocal, zonedLocalToUtc } from '../../../types/zoned-time'
@@ -19,7 +19,12 @@ import { boardLot, saleShares } from './positions'
 import { getBriefSettings } from './settings'
 
 const DAY = 86_400_000
-type Call = Pick<typeof adviceCalls.$inferSelect, 'id' | 'symbol' | 'action' | 'reason' | 'confidence'> & { decisionId: string }
+type Call = Pick<typeof adviceCalls.$inferSelect, 'id' | 'briefId' | 'symbol' | 'action' | 'reason' | 'confidence'> & { decisionId: string }
+
+interface Budget {
+  limit: number
+  currency: string
+}
 
 export interface OrderFacts {
   call: Call
@@ -31,6 +36,7 @@ export interface OrderFacts {
   held: number
   sellable?: number | null
   reserved?: number
+  budget?: Budget
   lot: number | null
   price: number | null
   fx: number | null
@@ -77,6 +83,25 @@ interface Outstanding extends Target {
   qty: number
 }
 
+// Proposal prices have six decimal places. Keep the lot cost integral and never round available cash up.
+const SCALE = 1_000_000
+function cashUnits(value: number, round: 'up' | 'down') {
+  const units = Math.round(value * SCALE)
+  if (round === 'up' && units / SCALE < value) return units + 1
+  if (round === 'down' && units / SCALE > value) return units - 1
+  return units
+}
+
+function availableUnits(cash: number, reserved = 0) {
+  return cashUnits(cash, 'down') - cashUnits(reserved, 'up')
+}
+
+function affordableShares(available: number, price: number, lot: number, fx = 1) {
+  if (!Number.isSafeInteger(available) || available <= 0) return 0
+  const cost = cashUnits(price, 'up') * lot * fx
+  return Math.floor(available / cost) * lot
+}
+
 export function reservedCash(target: Target, orders: Outstanding[]) {
   let total = 0
   for (const order of orders) {
@@ -85,9 +110,9 @@ export function reservedCash(target: Target, orders: Outstanding[]) {
     if (marketForSymbol(order.symbol) !== marketForSymbol(target.symbol)) continue
     const price = Number(order.price)
     if (!positive(price)) return Infinity
-    total += order.qty * price
+    total += order.qty * cashUnits(price, 'up')
   }
-  return total
+  return total / SCALE
 }
 
 function workingOrders(open: OpenOrders): Outstanding[] {
@@ -101,7 +126,7 @@ function workingOrders(open: OpenOrders): Outstanding[] {
 export function decideOrders(facts: OrderFacts[]) {
   const proposals: { call: Call, input: ProposalInput, facts: OrderFacts }[] = []
   const skipped: { call: Call, reason: string, retry: boolean }[] = []
-  const spent = new Map<string, number>()
+  const spentUnits = new Map<string, number>()
   const sorted = [...facts].sort((a, b) => b.call.confidence - a.call.confidence)
   for (const f of sorted) {
     const { call, accId, trdEnv, lot, price, planned, cash, fx } = f
@@ -116,18 +141,18 @@ export function decideOrders(facts: OrderFacts[]) {
     if (!positive(price)) { skip('missing price', true); continue }
     let qty: number
     const key = `${trdEnv}:${accId}:${marketForSymbol(call.symbol)}`
-    const used = spent.get(key) ?? 0
+    const used = spentUnits.get(key) ?? 0
     if (buy) {
       if (!positive(fx)) { skip('unknown FX', true); continue }
       if (!positive(planned)) { skip('no contribution plan allocation'); continue }
       if (!positive(cash)) { skip('unknown or insufficient cash'); continue }
-      const available = cash - (f.reserved ?? 0) - used
-      qty = Math.floor(Math.min(planned, available / price) / lot) * lot
+      const available = availableUnits(cash, f.reserved) - used
+      qty = Math.min(Math.floor(planned / lot) * lot, affordableShares(available, price, lot))
     } else {
       qty = saleShares(f.held, lot, call.action === 'trim', f.sellable ?? 0)
     }
     if (!Number.isSafeInteger(qty) || qty < 1) { skip('less than one board lot'); continue }
-    if (buy) spent.set(key, used + qty * price)
+    if (buy) spentUnits.set(key, used + qty * cashUnits(price, 'up'))
     proposals.push({ call, facts: f, input: {
       source: 'brief', decisionId: call.decisionId,
       accId, trdEnv, symbol: call.symbol, side: buy ? 'BUY' : 'SELL', qty, price, rationale: call.reason,
@@ -171,7 +196,8 @@ export async function loadOrderFacts(calls: Call[], now: Date): Promise<OrderFac
     getDb().select().from(orderProposals).where(outstandingProposals()),
   ])
   const working = workingOrders(open)
-  const summary = buildPlanningSummary(portfolio, plan)
+  const summary = portfolio.ghostfolio_status === 'ok' && !portfolio.positions_unavailable
+    ? buildPlanningSummary(portfolio, plan) : null
   const locked = new Set(plan.locked_symbols.map(s => toYahooSymbol(s.toUpperCase())))
   const accounts = new Map<string, ReturnType<typeof client.getPortfolio>>()
   const trdEnv = settings.trdEnv
@@ -192,6 +218,7 @@ export async function loadOrderFacts(calls: Call[], now: Date): Promise<OrderFac
     }
     const market = marketForSymbol(symbol)
     if (!market || !accId || f.locked || f.pending || f.working) return f
+    if (buying(call) && !summary) return { ...f, problem: 'Ghostfolio holdings unavailable', retry: true }
     try {
       const snap: BrokerSnapshot = await client.getSnapshot({ code: symbol })
       f.lot = boardLot(symbol, snap.lotSize)
@@ -200,11 +227,11 @@ export async function loadOrderFacts(calls: Call[], now: Date): Promise<OrderFac
       const limits = await client.get<OrderLimits>('/quote/order-limits', {
         code: symbol, price: f.price, acc_id: accId, trd_env: trdEnv,
       })
-      if (buying(call)) {
+      if (buying(call) && summary) {
         f.fx = await getFxRate(currencies[market], summary.base_currency)
         f.cash = limits.max_cash_buy == null
           ? (await accountFor(accId)).cash_by_currency[currencies[market]] ?? null
-          : limits.max_cash_buy * f.price
+          : limits.max_cash_buy * cashUnits(f.price, 'up') / SCALE
         f.reserved = reservedCash({ symbol, accId, trdEnv }, [...pending, ...working])
       } else {
         const account = await accountFor(accId)
@@ -219,7 +246,44 @@ export async function loadOrderFacts(calls: Call[], now: Date): Promise<OrderFac
     return f
   }))
 
-  return allocateContribution(facts, portfolio, summary, plan.monthly_contribution)
+  if (!summary) return facts
+  const budget = { limit: plan.monthly_contribution, currency: summary.base_currency }
+  const groups = new Map<string, OrderFacts[]>()
+  for (const f of facts) {
+    if (!buying(f.call) || f.problem) continue
+    const group = groups.get(f.call.briefId) ?? []
+    group.push(f)
+    groups.set(f.call.briefId, group)
+  }
+  for (const [briefId, group] of groups) {
+    const remaining = await remainingContribution(getDb(), briefId, budget)
+    if (remaining === null) {
+      for (const f of group) Object.assign(f, { problem: 'unknown committed contribution', retry: true })
+      continue
+    }
+    allocateContribution(group, portfolio, summary, remaining)
+    for (const f of group) f.budget = budget
+  }
+  return facts
+}
+
+type Transaction = Parameters<Parameters<ReturnType<typeof getDb>['transaction']>[0]>[0]
+
+async function remainingContribution(db: ReturnType<typeof getDb> | Transaction, briefId: string, budget: Budget) {
+  const buys = await db.select({ symbol: orderProposals.symbol, price: orderProposals.price, qty: orderProposals.qty })
+    .from(adviceCalls).innerJoin(orderProposals, eq(adviceCalls.proposalId, orderProposals.id))
+    .where(and(eq(adviceCalls.briefId, briefId), eq(orderProposals.side, 'BUY'),
+      inArray(orderProposals.status, ['pending', 'submitting', 'submitted'])))
+  let remaining = cashUnits(budget.limit, 'down')
+  for (const buy of buys) {
+    const market = marketForSymbol(buy.symbol)
+    const price = Number(buy.price)
+    if (!market || !positive(price)) return null
+    const fx = await getFxRate(currencies[market], budget.currency)
+    if (!positive(fx)) return null
+    remaining -= buy.qty * cashUnits(price, 'up') * fx
+  }
+  return Math.max(0, remaining / SCALE)
 }
 
 function allocateContribution(facts: OrderFacts[], portfolio: FullPortfolio, summary: PlanningSummary, monthlyContribution: number) {
@@ -228,7 +292,7 @@ function allocateContribution(facts: OrderFacts[], portfolio: FullPortfolio, sum
     const { symbol } = f.call
     const market = marketForSymbol(symbol)
     if (!market || f.problem || !buying(f.call) || !positive(f.price) || !positive(f.lot) || !positive(f.fx)
-      || !positive(f.cash) || f.cash - (f.reserved ?? 0) < f.price * f.lot) continue
+      || !positive(f.cash) || affordableShares(availableUnits(f.cash, f.reserved), f.price, f.lot) < f.lot) continue
     const key = toYahooSymbol(symbol)
     const held = portfolio.positions.find(p => p.symbol.toUpperCase() === key)
     instruments.push({
@@ -241,9 +305,7 @@ function allocateContribution(facts: OrderFacts[], portfolio: FullPortfolio, sum
     instruments, skipped: [], broker_cash: portfolio.moomoo_live_cash,
     broker_status: portfolio.moomoo_status, fetched_at: portfolio.fetched_at,
   }, { mode: 'contribute_only', contribution: monthlyContribution })
-  return facts.map(f => ({
-    ...f, planned: contribution.trades.find(t => t.symbol === f.call.symbol)?.shares ?? null,
-  }))
+  for (const f of facts) f.planned = contribution.trades.find(t => t.symbol === f.call.symbol)?.shares ?? null
 }
 
 const jobKey = (id: string) => `brief:order:${id}`
@@ -267,21 +329,29 @@ async function queue(call: Call, input: ProposalInput, facts: OrderFacts) {
     if (!current) return
     await lockProposalSymbol(tx, call.symbol)
     if (input.side === 'BUY') {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`brief:budget:${current.briefId}`}))`)
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`brief:cash:${input.trdEnv}:${input.accId}`}))`)
     }
     const pending = await tx.select().from(orderProposals).where(outstandingProposals())
     if (pending.some(p => p.symbol === call.symbol)) return
     if (input.decisionId) {
       const [existing] = await tx.select({ id: orderProposals.id }).from(orderProposals)
-        .where(eq(orderProposals.decisionId, input.decisionId)).limit(1)
+        .where(and(eq(orderProposals.decisionId, input.decisionId),
+          or(ne(orderProposals.source, 'brief'), ne(orderProposals.status, 'expired'),
+            sql`${orderProposals.decisionReason} is distinct from 'Superseded by a later brief'`))).limit(1)
       if (existing) return
     }
     const working = workingOrders(await loadOpenOrders(getApiClient()))
     if (working.some(o => o.symbol === call.symbol)) return
     if (input.side === 'BUY') {
-      const available = (facts.cash ?? 0) - reservedCash(input, [...pending, ...working])
-      if (!input.price || !facts.lot) return
-      const qty = Math.floor(available / input.price / facts.lot) * facts.lot
+      if (!input.price || !facts.lot || !facts.fx || !facts.budget) return
+      const remaining = await remainingContribution(tx, current.briefId, facts.budget)
+      if (remaining === null) throw new Error('unknown committed contribution')
+      const reserved = reservedCash(input, [...pending, ...working])
+      const qty = Math.min(
+        affordableShares(availableUnits(facts.cash ?? 0, reserved), input.price, facts.lot),
+        affordableShares(availableUnits(remaining), input.price, facts.lot, facts.fx),
+      )
       if (qty < 1) return
       input = { ...input, qty: Math.min(qty, input.qty) }
     }
@@ -290,7 +360,7 @@ async function queue(call: Call, input: ProposalInput, facts: OrderFacts) {
       .orderBy(desc(briefs.finishedAt), desc(briefs.id))
     const rationale = latestReason(current, recent.map(b => b.calls))
     const proposal = await createProposal({ ...input, rationale }, drizzleProposalStore(tx))
-    await tx.update(adviceCalls).set({ proposalId: proposal.id, qty: proposal.qty }).where(eq(adviceCalls.id, call.id))
+    await tx.update(adviceCalls).set({ proposalId: proposal.id, qty: current.qty ?? proposal.qty }).where(eq(adviceCalls.id, call.id))
   })
 }
 
@@ -300,8 +370,7 @@ export async function queueBriefOrders(now = new Date(), load = loadOrderFacts) 
   const rows = await db.select({ call: adviceCalls, decisionId: agentDecisions.id }).from(adviceCalls)
     .innerJoin(appSettings, sql`${appSettings.key} = 'brief:order:' || ${adviceCalls.id}::text`)
     .innerJoin(briefs, eq(briefs.id, adviceCalls.briefId))
-    .leftJoin(agentDecisions, and(eq(agentDecisions.symbol, adviceCalls.symbol),
-      sql`${agentDecisions.runId} = (${briefs.content}->'research'->${adviceCalls.symbol}->>'runId')::uuid`))
+    .leftJoin(agentDecisions, sql`${agentDecisions.runId} = (${briefs.content}->'research'->${adviceCalls.symbol}->>'runId')::uuid`)
   const active: Call[] = []
   const remove: string[] = []
   for (const { call, decisionId } of rows) {

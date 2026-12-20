@@ -25,7 +25,7 @@ interface DailyTrade {
   at: number
   date: string
   side: Trade['side']
-  shares: number
+  shares: number | null
 }
 
 // OpenD can give a wall-clock time without an offset. An unknown time cannot prove same-day news came later.
@@ -44,18 +44,19 @@ export function tradesBySymbol(fills: Trade[], start: string, end: string) {
     const date = fill.fill_at.slice(0, 10)
     if (date < start || date > end) continue
     const symbol = symbolKey(fill.code)
-    if (fill.qty === null || !Number.isFinite(fill.qty) || fill.qty <= 0) {
+    const shares = fill.qty !== null && Number.isFinite(fill.qty) && fill.qty > 0 ? fill.qty : null
+    if (shares === null) {
       incomplete.add(symbol)
-      continue
+      if (fill.side !== 'SELL') continue
     }
     const trades = daily.get(symbol)
     const same = trades?.find(t => t.date === date && t.side === fill.side)
     const at = fillTime(symbol, fill.fill_at)
     if (same) {
-      same.shares += fill.qty
+      same.shares = same.shares === null || shares === null ? null : same.shares + shares
       same.at = Math.max(same.at, at)
     }
-    else daily.set(symbol, [...(trades ?? []), { date, side: fill.side, shares: fill.qty, at }])
+    else daily.set(symbol, [...(trades ?? []), { date, side: fill.side, shares, at }])
   }
   for (const trades of daily.values()) trades.sort((a, b) => b.date.localeCompare(a.date))
   return { daily, incomplete }
@@ -71,7 +72,9 @@ export function describeTrades(held: number, lot: number | null, trades: DailyTr
     : facts.trimShares ? `a trim would sell ${facts.trimShares} of ${held} shares`
       : held <= lot ? 'too small to trim: a sale closes the position'
         : `too small to trim: the smallest sale is ${lot} of ${held} shares`
-  const known = trades.map(t => `${t.side === 'BUY' ? 'bought' : 'sold'} ${t.shares} share${t.shares === 1 ? '' : 's'} on ${t.date}`)
+  const known = trades.map(t => t.shares === null
+    ? `sold on ${t.date} (share count unknown)`
+    : `${t.side === 'BUY' ? 'bought' : 'sold'} ${t.shares} share${t.shares === 1 ? '' : 's'} on ${t.date}`)
   if (!salesRead) known.push('trade history incomplete')
   const history = known.join(', ') || 'no trades in the last 90 days'
   return { facts, lastSaleAt: sale && Number.isFinite(sale.at) ? sale.at : null, text: `${size}; ${history}` }

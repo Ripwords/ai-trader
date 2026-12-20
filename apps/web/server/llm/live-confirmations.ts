@@ -1,25 +1,20 @@
-/**
- * Confirmation phrases already spent on a REAL order. A phrase confirms one
- * order: without this, a second tool call in the same turn, or a retry that
- * resends the same message, placed the order again. Kept in memory: the web
- * runs as one process, and a restart losing the record errs towards asking.
- */
-const TTL_MS = 24 * 60 * 60 * 1000
-const used = new Map<string, number>()
+import { createHash } from 'node:crypto'
+import { eq } from 'drizzle-orm'
+import { getDb } from '../../db/client'
+import { appSettings } from '../../db/schema'
 
-/** Claim `key` for one order; false if it was already claimed. */
-export function claimLiveConfirmation(key: string, now = Date.now()): boolean {
-  for (const [k, at] of used) if (now - at > TTL_MS) used.delete(k)
-  if (used.has(key)) return false
-  used.set(key, now)
-  return true
+// Saved messages can be retried indefinitely. Hash the message and phrase to fit the 64-character key.
+function confirmationKey(key: string) {
+  return 'live:' + createHash('sha256').update(key).digest('base64url')
 }
 
-/** Hand `key` back after the api refused the order, so nothing was sent. */
-export function releaseLiveConfirmation(key: string): void {
-  used.delete(key)
+export async function claimLiveConfirmation(key: string): Promise<boolean> {
+  const rows = await getDb().insert(appSettings)
+    .values({ key: confirmationKey(key), value: true })
+    .onConflictDoNothing().returning({ key: appSettings.key })
+  return rows.length === 1
 }
 
-export function resetLiveConfirmations(): void {
-  used.clear()
+export async function releaseLiveConfirmation(key: string) {
+  await getDb().delete(appSettings).where(eq(appSettings.key, confirmationKey(key)))
 }

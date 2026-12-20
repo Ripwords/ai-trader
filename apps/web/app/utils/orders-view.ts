@@ -60,7 +60,7 @@ interface PriceFields {
   trail_spread?: number | null
 }
 
-const money = (n: number) => n.toFixed(2)
+const money = new Intl.NumberFormat('en-US', { useGrouping: false, minimumFractionDigits: 2, maximumFractionDigits: 6 }).format
 
 /** The price column: limit, trigger and trail, whichever the type uses. */
 export function priceSummary(o: PriceFields): string {
@@ -71,7 +71,7 @@ export function priceSummary(o: PriceFields): string {
   if (o.trail_value) {
     parts.push(o.trail_type === 'RATIO' ? `trail ${o.trail_value}%` : `trail ${money(o.trail_value)}`)
   }
-  if (o.trail_spread) parts.push(`spread ${money(o.trail_spread)}`)
+  if (o.trail_spread || (type === 'TRAILING_STOP_LIMIT' && o.trail_spread === 0)) parts.push(`spread ${money(o.trail_spread)}`)
   const limitPriced = type === 'NORMAL' || type === 'STOP_LIMIT' || type === 'LIMIT_IF_TOUCHED'
   if (limitPriced && o.price) parts.push(`lmt ${money(o.price)}`)
   return parts.length ? parts.join(' · ') : '—'
@@ -83,7 +83,7 @@ function pricePhrase(o: OrderSettings): string {
   const bits: string[] = []
   if (o.trigger_price) bits.push(`trigger ${money(o.trigger_price)}`)
   if (o.trail_value) bits.push(o.trail_type === 'RATIO' ? `trail ${o.trail_value}%` : `trail ${money(o.trail_value)}`)
-  if (o.trail_spread) bits.push(`spread ${money(o.trail_spread)}`)
+  if (o.trail_spread != null) bits.push(`spread ${money(o.trail_spread)}`)
   if (o.price && (type === 'NORMAL' || type === 'STOP_LIMIT' || type === 'LIMIT_IF_TOUCHED')) {
     bits.push(type === 'NORMAL' ? `at ${money(o.price)}` : `limit ${money(o.price)}`)
   }

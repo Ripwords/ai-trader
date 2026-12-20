@@ -140,7 +140,10 @@ async function onceForPhrase<T>(
 ): Promise<T> {
   if (trdEnv !== 'REAL') return run()
   const key = `${options.latestUserMessageId ?? normalizeConfirmationText(options.latestUserText)}|${normalizeConfirmationText(phrase)}`
-  if (!claimLiveConfirmation(key)) {
+  const claimed = await claimLiveConfirmation(key).catch(() => {
+    throw new Error('Live trade blocked. Could not save the confirmation. No order was sent.')
+  })
+  if (!claimed) {
     throw new Error(
       `This confirmation was already used: ${normalizeConfirmationText(phrase)}. Do not place it again. List today's orders with trade_orders to see what went through; to send another, the user must type the phrase again in a new message.`,
     )
@@ -149,7 +152,7 @@ async function onceForPhrase<T>(
     return await run()
   } catch (e) {
     const status = (e as { status?: number; statusCode?: number }).status ?? (e as { statusCode?: number }).statusCode
-    if (status != null && status >= 400 && status < 500) releaseLiveConfirmation(key)
+    if (status != null && status >= 400 && status < 500) await releaseLiveConfirmation(key)
     throw e
   }
 }

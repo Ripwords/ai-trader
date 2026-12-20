@@ -6,6 +6,7 @@ import { Pool } from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { adviceCalls, adviceGrades, agentDecisions, agentMessages, agentRuns, appSettings, briefResearch, briefs, notifications, orderProposals, users } from '../../db/schema'
 import { queueBriefOrders, sweepResponses, type OrderFacts } from '../../server/lib/briefs/orders'
+import { claimLiveConfirmation, releaseLiveConfirmation } from '../../server/llm/live-confirmations'
 import { createProposal, drizzleProposalStore } from '../../server/lib/order-proposals'
 import { checkBriefs } from '../../server/lib/briefs/checks'
 import { claimFilingCheck } from '../../server/lib/briefs/events'
@@ -24,6 +25,7 @@ const working = vi.hoisted(() => vi.fn(async (): Promise<import('../../server/li
 vi.mock('../../server/lib/agents/owner-context', () => ({ buildOwnerContext: async () => null }))
 vi.mock('../../server/lib/yahoo', async original => ({
   ...await original<typeof import('../../server/lib/yahoo')>(),
+  getFxRate: async (from: string, to: string) => from === to ? 1 : 0.25,
   resolveSymbol: async (symbol: string) => ({ status: 'resolved', symbol, name: symbol }),
 }))
 vi.mock('../../server/lib/open-orders', () => ({ loadOpenOrders: working }))
@@ -185,6 +187,130 @@ describe.skipIf(!url)('brief store on Postgres', () => {
     return brief.id
   }
 
+  it('claims a live phrase once and releases only the refused phrase', async () => {
+    const key = randomUUID() + '|LIVE PLACE BUY 1 US.NVDA NORMAL @ 100'
+    const results = await Promise.all([claimLiveConfirmation(key), claimLiveConfirmation(key)])
+    expect(results.sort()).toEqual([false, true])
+    expect(await claimLiveConfirmation(key + '0')).toBe(true)
+    await releaseLiveConfirmation(key)
+    expect(await claimLiveConfirmation(key + '0')).toBe(false)
+    expect(await claimLiveConfirmation(key)).toBe(true)
+  })
+
+  it('checks numeric terms without scale differences and only finishes the observed claim', async () => {
+    const store = drizzleProposalStore()
+    const p = await createProposal({
+      source: 'ticket', symbol: 'MY.1066', side: 'BUY', qty: 100, price: 0.125, trdEnv: 'REAL', accId: '42',
+    }, store)
+    expect(await store.claim(p.id, { ...p, qty: 200 })).toBeNull()
+    expect(await store.claim(p.id, { ...p, price: 0.126 })).toBeNull()
+    const first = await store.claim(p.id, p)
+    expect(first?.price).toBe(0.125)
+    expect(await store.finish(p.id, { status: 'pending' }, new Date(0))).toBeNull()
+    expect(await store.finish(p.id, { status: 'submitted', moomooOrderId: '42' }, first!.claimedAt)).toMatchObject({ status: 'submitted' })
+    expect(await store.finish(p.id, { status: 'pending' }, first!.claimedAt)).toBeNull()
+  })
+
+  it.each(['hold', 'sell', 'no_view'] as const)('handles a pending trim followed by %s', async action => {
+    await publishTrim(now, 'first', 10)
+    await queueBriefOrders(now, trimFacts)
+    const [old] = await db.select().from(orderProposals)
+    const later = new Date(+now + 60_000)
+    const next = await claimAt(later)
+    const [decision] = await db.select().from(agentDecisions)
+    await finishBrief(next, backed(decision!.runId, 'sell'), async tx => {
+      await recordCalls(tx, next.id, [{ ...call, action, qty: 100 }], later)
+    }, later)
+    await queueBriefOrders(later, trimFacts)
+    await sweepResponses()
+    const orders = await db.select().from(orderProposals)
+    if (action === 'no_view') {
+      expect(orders).toEqual([old])
+      return
+    }
+    expect(orders.find(o => o.id === old!.id)).toMatchObject({ status: 'expired', decisionReason: expect.stringMatching(/superseded/i) })
+    expect((await db.select().from(adviceCalls)).every(c => c.ownerResponse === null)).toBe(true)
+    if (action === 'sell') {
+      expect(orders.find(o => o.status === 'pending')).toMatchObject({ qty: 32 })
+      expect(await openCalls()).toMatchObject([{ qty: 100 }])
+    } else expect(orders).toHaveLength(1)
+  })
+
+  it.each(['submitting', 'submitted'])('preserves a %s proposal when superseding its call', async status => {
+    await publishTrim(now, 'first', 10)
+    await queueBriefOrders(now, trimFacts)
+    const [old] = await db.update(orderProposals).set({ status }).returning()
+    const next = await claimAt(new Date(+now + 60_000))
+    await finishBrief(next, result, async tx => {
+      await recordCalls(tx, next.id, [{ ...call, action: 'hold' }], next.dueAt)
+    }, next.dueAt)
+    expect(await db.select().from(orderProposals)).toEqual([old])
+  })
+
+  it('replaces an unbacked trim with a backed trim that queues', async () => {
+    const [old] = await db.insert(briefs).values({ ...slot, content: result.content, status: 'complete' }).returning()
+    await db.insert(adviceCalls).values({ ...call, action: 'trim', briefId: old!.id, createdAt: now })
+    const later = new Date(+now + 60_000)
+    const briefId = await publishTrim(later, 'backed', 10)
+    expect(await openCalls()).toMatchObject([{ briefId }])
+    await queueBriefOrders(later, trimFacts)
+    expect(await db.select().from(orderProposals)).toMatchObject([{ status: 'pending' }])
+  })
+
+  it('queues an exactly affordable Malaysian lot from a Yahoo-form decision', async () => {
+    const runId = await debate('complete', now, 'buy')
+    await db.update(agentDecisions).set({ symbol: '1066.KL' })
+    await db.update(agentRuns).set({ symbol: '1066.KL' })
+    const symbol = 'MY.1066'
+    const brief = await claimAt(now)
+    const research = { [symbol]: backed(runId).content.research[call.symbol]! }
+    await finishBrief(brief, { ...result, content: { ...result.content, research } }, async tx => {
+      await recordCalls(tx, brief.id, [{ ...call, symbol }], now)
+    }, now)
+    await queueBriefOrders(now, async calls => calls.map(call => ({
+      call, locked: false, pending: false, working: false, trdEnv: 'SIMULATE', accId: 'paper',
+      held: 0, lot: 100, price: 1.36, fx: 1, cash: 136, planned: 100, budget: { limit: 136, currency: 'MYR' },
+    })))
+    expect(await db.select().from(orderProposals)).toMatchObject([{ symbol, qty: 100 }])
+  })
+
+  it('deducts only committed purchases on this brief at the base currency rate', async () => {
+    const brief = await claimAt(now)
+    await finishBrief(brief, backed(await debate('complete', now, 'buy')), async tx => {
+      await recordCalls(tx, brief.id, [call], now)
+    }, now)
+    for (const [i, status] of ['pending', 'submitting', 'submitted', 'rejected', 'expired', 'failed'].entries()) {
+      const symbol = 'MY.' + (1066 + i)
+      const [proposal] = await db.insert(orderProposals).values({
+        source: 'brief', symbol, side: 'BUY', qty: 100, price: '4', trdEnv: 'SIMULATE', status,
+      }).returning()
+      await db.insert(adviceCalls).values({ ...call, symbol, briefId: brief.id, proposalId: proposal!.id })
+    }
+    await queueBriefOrders(now, async calls => calls.map(call => ({
+      call, locked: false, pending: false, working: false, trdEnv: 'SIMULATE', accId: 'paper',
+      held: 0, lot: 1, price: 10, fx: 1, cash: 2000, planned: 50, budget: { limit: 500, currency: 'USD' },
+    })))
+    expect(await db.select().from(orderProposals).where(eq(orderProposals.symbol, call.symbol))).toMatchObject([{ qty: 20 }])
+  })
+
+  it('caps overlapping sweeps for different accounts at the same brief contribution', async () => {
+    const brief = await claimAt(now)
+    const calls = [call, { ...call, symbol: 'US.Y' }]
+    const research = Object.fromEntries(await Promise.all(calls.map(async c => {
+      const runId = await debate('complete', now, 'buy')
+      await db.update(agentDecisions).set({ symbol: c.symbol }).where(eq(agentDecisions.runId, runId))
+      return [c.symbol, backed(runId).content.research[call.symbol]!]
+    })))
+    await finishBrief(brief, { ...result, content: { ...result.content, research } }, async tx => {
+      await recordCalls(tx, brief.id, calls, now)
+    }, now)
+    await Promise.all(calls.map(c => queueBriefOrders(now, async rows => rows.filter(r => r.symbol === c.symbol).map(call => ({
+      call, locked: false, pending: false, working: false, trdEnv: 'SIMULATE', accId: call.symbol,
+      held: 0, lot: 1, price: 10, fx: 1, cash: 2000, planned: 40, budget: { limit: 500, currency: 'USD' },
+    })))))
+    expect((await db.select().from(orderProposals)).map(p => p.qty).sort()).toEqual([10, 40])
+  })
+
   it('queues with the last finished repeat even when it arrives during pricing, keeping the first call for grading', async () => {
     const briefId = await publishTrim(now, 'first', 10)
     const later = new Date(+now + 60_000)
@@ -273,7 +399,7 @@ describe.skipIf(!url)('brief store on Postgres', () => {
     }, now)
     await queueBriefOrders(now, async calls => calls.map(call => ({
       call, locked: false, pending: false, working: false, trdEnv: 'SIMULATE', accId: 'paper',
-      held: 0, lot: 1, price: 10, fx: 1, cash: 50, planned: 3,
+      held: 0, lot: 1, price: 10, fx: 1, cash: 50, planned: 3, budget: { limit: 500, currency: 'USD' },
     })))
     expect(await fromTee()).toMatchObject({ source: 'brief', qty: 3 })
     expect(await db.select().from(orderProposals)).toHaveLength(1)
@@ -528,7 +654,7 @@ describe.skipIf(!url)('brief store on Postgres', () => {
       })
       return calls.map(call => ({
         call, locked: false, pending: false, working: false, trdEnv: 'SIMULATE', accId: 'paper',
-        held: 0, lot: 1, price: 10, fx: 1, cash: 100, planned: 10,
+        held: 0, lot: 1, price: 10, fx: 1, cash: 100, planned: 10, budget: { limit: 500, currency: 'USD' },
         }))
     })
     expect(await openCalls()).toMatchObject([{ qty: 3 }])

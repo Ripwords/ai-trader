@@ -1,16 +1,29 @@
+import type { SQL } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import { expect, it, vi } from 'vitest'
-import { createFakeDb } from './support/fake-db'
 import { decideOrders, loadOrderFacts, processOrders } from '../../server/lib/briefs/orders'
 import { normalizePlanningSettings } from '../../server/lib/planning'
 import { getPlanningSettings } from '../../server/lib/planning-settings'
 
 const api = vi.hoisted(() => ({ getSnapshot: vi.fn(), get: vi.fn(), getPortfolio: vi.fn() }))
+const portfolioStatus = { ghostfolio_status: 'ok', positions_unavailable: false }
+const committed: { briefId: string, symbol: string, price: string, qty: number }[] = []
 const pending = { symbol: 'US.P', side: 'SELL', accId: '42', trdEnv: 'REAL', qty: 1, price: '10' }
 const working = { code: 'US.W', side: 'SELL', acc_id: '42', trd_env: 'REAL', qty: 6, dealt_qty: 2, price: 5 }
 vi.mock('../../db/client', () => ({
-  getDb: () => createFakeDb(table => table === 'order_proposals'
-    ? [pending, { ...pending, symbol: 'US.A', side: 'BUY' }]
-    : []).db,
+  getDb: () => ({
+    select: () => ({
+      from: () => ({
+        where: () => [pending, { ...pending, symbol: 'US.A', side: 'BUY' }],
+        innerJoin: () => ({
+          where: (where: SQL) => {
+            const { params } = new PgDialect().sqlToQuery(where)
+            return committed.filter(row => params.includes(row.briefId))
+          },
+        }),
+      }),
+    }),
+  }),
 }))
 vi.mock('../../server/llm/http', () => ({ getApiClient: () => api }))
 vi.mock('../../server/db/repo', () => ({ getOwnerId: async () => 'owner' }))
@@ -28,12 +41,12 @@ vi.mock('../../server/lib/planning-settings', () => ({
 }))
 vi.mock('../../server/lib/portfolio-cache', () => ({
   getFullPortfolioCached: async () => ({
-    positions: [{ symbol: 'X', market_price: 9999, asset_class: 'EQUITY', market_value: 100 }],
+    ...portfolioStatus, positions: [{ symbol: 'X', market_price: 9999, asset_class: 'EQUITY', market_value: 100 }],
     moomoo_live_cash: { MYR: 20000 }, net_worth_total: 20000, net_worth_currency: 'USD',
   }),
 }))
 vi.mock('../../server/lib/yahoo', () => ({
-  toYahooSymbol: (symbol: string) => symbol.slice(3), getFxRate: async () => 1,
+  toYahooSymbol: (symbol: string) => symbol.slice(3), getFxRate: async (from: string) => from === 'MYR' ? 0.25 : 1,
 }))
 
 it('checks both sides, prices the plan from the broker and subtracts pending and unfilled buys', async () => {
@@ -45,7 +58,7 @@ it('checks both sides, prices the plan from the broker and subtracts pending and
   api.get.mockResolvedValue({ max_cash_buy: 10, max_position_sell: 3 })
   api.getPortfolio.mockResolvedValue({ positions: [{ code: 'US.S', qty: 9 }] })
   const calls = ['P', 'W', 'BAD', 'X', 'S'].map(id => ({
-    id, decisionId: id, symbol: 'US.' + id, action: id === 'S' ? 'sell' as const : 'buy' as const, reason: 'change', confidence: 80,
+    id, briefId: 'brief', decisionId: id, symbol: 'US.' + id, action: id === 'S' ? 'sell' as const : 'buy' as const, reason: 'change', confidence: 80,
   }))
   const facts = await loadOrderFacts(calls, now)
   expect(api.getSnapshot).toHaveBeenCalledTimes(3)
@@ -65,7 +78,7 @@ it('uses only native cash for missing broker limits and respects an explicit zer
   api.get.mockResolvedValueOnce({ max_cash_buy: null }).mockResolvedValueOnce({ max_cash_buy: 0 })
   api.getPortfolio.mockResolvedValue({ positions: [], cash_by_currency: { MYR: 20000, USD: 55 } })
   const facts = await loadOrderFacts(['X', 'Y'].map(id => ({
-    id, decisionId: id, symbol: 'US.' + id, action: 'buy' as const, reason: 'change', confidence: 80,
+    id, briefId: 'brief', decisionId: id, symbol: 'US.' + id, action: 'buy' as const, reason: 'change', confidence: 80,
   })), now)
   expect(facts).toMatchObject([{ cash: 55 }, { cash: 0 }])
 })
@@ -87,14 +100,14 @@ it.each([
   }))
   api.getSnapshot.mockResolvedValueOnce({ code: 'US.X', lastPrice: 10, quoteTime: now.toISOString() })
   api.get.mockResolvedValueOnce({ max_cash_buy: 100 })
-  const facts = await loadOrderFacts([{ id: 'X', decisionId: 'x', symbol: 'US.X', action: 'buy', reason: 'change', confidence: 80 }], now)
+  const facts = await loadOrderFacts([{ id: 'X', briefId: 'brief', decisionId: 'x', symbol: 'US.X', action: 'buy', reason: 'change', confidence: 80 }], now)
   expect(facts).toMatchObject([{ planned }])
 })
 
 it.each(['2026-12-19', '2026-12-20'])('queues backed US and Malaysian calls on %s at Friday’s closes', async date => {
   const now = new Date(date + 'T07:30:00+08:00')
   const calls = ['US.X', 'MY.1155'].map(symbol => ({
-    id: symbol, decisionId: 'debate-' + symbol, symbol, action: 'trim' as const, reason: 'valuation', confidence: 70,
+    id: symbol, briefId: 'brief', decisionId: 'debate-' + symbol, symbol, action: 'trim' as const, reason: 'valuation', confidence: 70,
   }))
   api.getSnapshot.mockImplementation(async ({ code }: { code: string }) => ({
     code, lastPrice: 10, lotSize: code === 'US.X' ? 1 : 100,
@@ -107,4 +120,39 @@ it.each(['2026-12-19', '2026-12-20'])('queues backed US and Malaysian calls on %
   for (const call of calls) expect(queue).toHaveBeenCalledWith(call, expect.objectContaining({
     source: 'brief', decisionId: call.decisionId, symbol: call.symbol, qty: 100, price: 10, side: 'SELL',
   }), expect.objectContaining({ price: 10 }))
+})
+
+it.each([['ok', true], ['error', false]] as const)('retries only purchases with tracker %s and unavailable positions %s', async (status, unavailable) => {
+  const now = new Date('2026-03-09T16:30Z')
+  api.getSnapshot.mockImplementation(async ({ code }: { code: string }) => ({ code, lastPrice: 10, quoteTime: now.toISOString() }))
+  api.get.mockResolvedValue({ max_cash_buy: 100, max_position_sell: 10 })
+  api.getPortfolio.mockResolvedValue({ positions: [{ code: 'US.S', qty: 10 }] })
+  const common = { id: 'x', briefId: 'brief', decisionId: 'x', reason: 'growth', confidence: 70 }
+  portfolioStatus.ghostfolio_status = status
+  portfolioStatus.positions_unavailable = unavailable
+  try {
+    const result = decideOrders(await loadOrderFacts([
+      { ...common, symbol: 'US.X', action: 'add' }, { ...common, symbol: 'US.S', action: 'sell' },
+    ], now))
+    expect(result.skipped).toMatchObject([{ call: { symbol: 'US.X' }, retry: true }])
+    expect(result.proposals).toMatchObject([{ input: { symbol: 'US.S', qty: 10 } }])
+  } finally {
+    portfolioStatus.ghostfolio_status = 'ok'
+    portfolioStatus.positions_unavailable = false
+  }
+})
+
+it('deducts existing commitments in base currency separately for each brief', async () => {
+  const now = new Date('2026-03-09T16:30Z')
+  api.getSnapshot.mockImplementation(async ({ code }: { code: string }) => ({ code, lastPrice: 10, quoteTime: now.toISOString() }))
+  api.get.mockResolvedValue({ max_cash_buy: 200 })
+  committed.push({ briefId: 'first', symbol: 'MY.1066', price: '4.000000', qty: 300 })
+  try {
+    const calls = ['first', 'second'].map((briefId, i) => ({
+      briefId, id: briefId, symbol: i ? 'US.Y' : 'US.X', decisionId: briefId, action: 'add' as const, reason: 'growth', confidence: 70,
+    }))
+    expect(await loadOrderFacts(calls, now)).toMatchObject([{ planned: 20 }, { planned: 50 }])
+  } finally {
+    committed.length = 0
+  }
 })
