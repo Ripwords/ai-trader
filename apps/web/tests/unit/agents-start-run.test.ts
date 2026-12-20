@@ -5,7 +5,7 @@ let fake = createFakeDb()
 vi.mock('../../db/client', () => ({ getDb: () => fake.db }))
 vi.mock('../../server/db/repo', () => ({ getOwnerId: async () => 'user-1' }))
 vi.mock('../../server/lib/yahoo', () => ({
-  resolveSymbol: async () => ({ status: 'resolved', symbol: 'US.NVDA', name: 'NVIDIA' }),
+  resolveSymbol: vi.fn(async () => ({ status: 'resolved', symbol: 'US.NVDA', name: 'NVIDIA' })),
 }))
 const OWNER = { base_currency: 'MYR', position: { status: 'not_held' }, investable_total: 1, monthly_contribution: null, notes: [] }
 vi.mock('../../server/lib/agents/owner-context', () => ({
@@ -92,4 +92,20 @@ it('links the run inside its insert transaction before opening the stream', asyn
   expect(reserve).toHaveBeenCalledWith(expect.anything(), 'run-new')
   expect(fake.inserts[0]?.values.origin).toBe('brief')
   expect(fetch).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['MY.1066', '1066.KL'], ['SG.D05', 'D05.SI'], ['JP.7203', '7203.T'],
+  ['AU.BHP', 'BHP.AX'], ['CA.SHOP', 'SHOP.TO'], ['HK.00700', '0700.HK'],
+])('admits %s for the same listing while keeping the resolved symbol', async (symbol, resolved) => {
+  const { resolveSymbol } = await import('../../server/lib/yahoo')
+  vi.mocked(resolveSymbol).mockResolvedValueOnce({ status: 'resolved', symbol: resolved, name: resolved, moomoo: null, yahoo: resolved, exchange: '', quoteType: 'EQUITY' })
+  const reserve = vi.fn(async () => { throw new Error('reserved') })
+  await expect(startAgentRun({ symbol }, reserve)).rejects.toThrow('reserved')
+  expect(fake.inserts[0]?.values.symbol).toBe(resolved)
+})
+
+it('refuses a brief reservation for a different listing even if the resolved symbol is running', async () => {
+  setup([{ id: 'other' }])
+  await expect(startAgentRun({ symbol: 'CA.NVDA' }, vi.fn())).rejects.toMatchObject({ statusCode: 422 })
 })

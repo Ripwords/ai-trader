@@ -6,11 +6,14 @@ import { utcToZonedLocal } from '../../../types/zoned-time'
 import { getOwnerId } from '../../db/repo'
 import { AGENT_JOBS_KEY } from '../agents'
 import { drainIntoTee, startAgentRun } from '../agents/start-run'
+import { symbolKey } from './listing'
+import { EXPIRY_MINUTES } from './slots'
 import { finishBrief, recordCalls, type BriefTransaction } from './store'
 import { countsAgainstLimit, filterDraft, planChecks } from './support'
 
 const limits: Record<BriefKind, number> = { morning: 3, event: 1, market_open: 0, midday: 0, market_close: 0 }
 const DAILY_LIMIT = 5
+const PUBLISH_GRACE_MS = 15 * 60_000
 
 interface Request {
   briefId: string
@@ -30,23 +33,45 @@ async function remaining(tx: BriefTransaction, timezone: string, now: Date) {
   return DAILY_LIMIT - await usedPlaces(tx, sql`(${briefResearch.createdAt} at time zone ${timezone})::date = ${today}::date`)
 }
 
+// Rank the latest run under each stored spelling before looking for a decision.
+// A newer complete run without a decision rules out every older one.
+export async function latestRunIds(db: BriefTransaction | ReturnType<typeof getDb>, userId: string) {
+  const runs = db.selectDistinctOn([agentRuns.symbol], {
+    symbol: agentRuns.symbol, id: agentRuns.id, finishedAt: agentRuns.finishedAt, startedAt: agentRuns.startedAt,
+  }).from(agentRuns).where(and(eq(agentRuns.status, 'complete'), eq(agentRuns.userId, userId)))
+    .orderBy(agentRuns.symbol, desc(agentRuns.finishedAt), desc(agentRuns.startedAt), desc(agentRuns.id)).as('runs')
+  const rows = await db.select().from(runs).orderBy(desc(runs.finishedAt), desc(runs.startedAt), desc(runs.id))
+  const ids = new Map<string, string>()
+  for (const row of rows) {
+    const key = symbolKey(row.symbol)
+    if (!ids.has(key)) ids.set(key, row.id)
+  }
+  return ids
+}
+
 async function latestDecisions(tx: BriefTransaction, userId: string, symbols: string[]) {
   const latest = new Map<string, CallResearch>()
   if (!symbols.length) return latest
-  // Keep the left join: a newer complete run without a decision still rules out every older one.
-  const rows = await tx.selectDistinctOn([agentRuns.symbol], {
-    symbol: agentRuns.symbol, runId: agentRuns.id, finishedAt: agentRuns.finishedAt, rating: agentDecisions.rating,
+  const ids = await latestRunIds(tx, userId)
+  const requested = symbols.flatMap(s => ids.get(symbolKey(s)) ?? [])
+  if (!requested.length) return latest
+  const rows = await tx.select({
+    runId: agentRuns.id, finishedAt: agentRuns.finishedAt, rating: agentDecisions.rating,
     ownerVerdict: sql<string | null>`(
       select m.payload->>'owner_verdict' from ${agentMessages} m
       where m.run_id = ${agentRuns.id} and m.kind = 'decision' order by m.seq desc limit 1
     )`,
   }).from(agentRuns)
-    .leftJoin(agentDecisions, and(eq(agentDecisions.runId, agentRuns.id), eq(agentDecisions.userId, userId),
+    .innerJoin(agentDecisions, and(eq(agentDecisions.runId, agentRuns.id), eq(agentDecisions.userId, userId),
       eq(agentDecisions.symbol, agentRuns.symbol)))
-    .where(and(eq(agentRuns.status, 'complete'), eq(agentRuns.userId, userId), inArray(agentRuns.symbol, symbols)))
-    .orderBy(agentRuns.symbol, desc(agentRuns.finishedAt), desc(agentRuns.startedAt), desc(agentRuns.id))
-  for (const { symbol, runId, rating, finishedAt, ownerVerdict } of rows) {
-    if (finishedAt && rating) latest.set(symbol, { runId, rating, ownerVerdict, finishedAt: finishedAt.toISOString() })
+    .where(inArray(agentRuns.id, requested))
+  const byId = new Map(rows.map(row => [row.runId, row]))
+  for (const symbol of symbols) {
+    const runId = ids.get(symbolKey(symbol))
+    const row = runId && byId.get(runId)
+    if (row && row.finishedAt && row.rating) latest.set(symbol, {
+      runId: row.runId, rating: row.rating, ownerVerdict: row.ownerVerdict, finishedAt: row.finishedAt.toISOString(),
+    })
   }
   return latest
 }
@@ -71,6 +96,12 @@ async function reconcile(userId: string, timezone: string, now: Date) {
     let request: Request | undefined
     for (const brief of pending) {
       const { draft, publishAt, publishBy, id: briefId } = brief
+      const minutes = brief.kind === 'event' ? 60 : EXPIRY_MINUTES[brief.kind]
+      // One written late can have a deadline past its slot's expiry, and publishes at the check after that.
+      if (+now >= Math.max(+brief.dueAt + minutes * 60_000, +(publishBy ?? 0) + PUBLISH_GRACE_MS)) {
+        await tx.update(briefs).set({ status: 'skipped', draft: null, finishedAt: now }).where(eq(briefs.id, briefId))
+        continue
+      }
       if (!draft || !publishAt || !publishBy) continue
       const rows = await tx.select({
         ...runOutcome, symbol: briefResearch.symbol, runId: briefResearch.runId, error: briefResearch.error,

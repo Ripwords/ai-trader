@@ -112,7 +112,8 @@ export interface PositionFacts {
 /** Set by code from what was gathered, never by the model. */
 export interface BriefFigures {
   /** The investments total since the previous close. Null parts are unknown. */
-  day: { changePct: number | null, change: number | null, currency: string } | null
+  /** `coveragePct` is set only when some holdings have no previous close, so the move leaves them out. */
+  day: { changePct: number | null, change: number | null, currency: string, coveragePct?: number } | null
   /** The largest moves by effect on the investments total, at most four. */
   movers: Array<{ symbol: string, changePct: number }>
   positions: Record<string, PositionFacts>

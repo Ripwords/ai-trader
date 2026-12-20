@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { NewsResult } from '../../server/lib/search'
-import { gather, type BriefRequest, type GatherSources } from '../../server/lib/briefs/gather'
+import { plainIntroduction } from '../../server/lib/briefs/plain'
+import { figureItems } from '../../server/lib/briefs/present'
+import { figuresOf, gather, type BriefRequest, type GatherSources } from '../../server/lib/briefs/gather'
 import type { BriefHistory } from '../../server/lib/briefs/gather'
 import { MORNING, NOW, content, earnings, emptyHistory, fundamentals, investments, memoryEvidenceStore, netWorth, position, quietSources, tracked } from '../fixtures/briefs'
 
@@ -394,6 +396,28 @@ describe('gather', () => {
       expect(item.withoutAmounts).toBe(item.excerpt)
       expect(item.excerpt).not.toMatch(/1,000|4,000/)
     })
+  })
+
+  it('withholds the aggregate when an account could not be read', async () => {
+    const d = await run({ investments: async () => investments([position('US.UP', { day_change_pct: 10 })], {
+      unread_accounts: ['unread'], total_day_change_pct: 10, total_day_change_reporting: 40,
+    }) })
+    expect(d.book.get('data-investments')?.excerpt).toContain('since the previous close unknown')
+    const intro = plainIntroduction(d, [])
+    expect(intro.headline).not.toContain('10.00%')
+    expect(intro.summary).not.toContain('together')
+    expect(figureItems(figuresOf(d)).map(f => f.label)).toEqual(['US.UP'])
+  })
+
+  it('says how much of the portfolio a partial aggregate covers, everywhere it is shown', async () => {
+    const d = await run({ investments: async () => investments([position('US.UP', { day_change_pct: 10 })], {
+      day_change_missing_symbols: ['MY.1066'], day_change_coverage_pct: 92.6, total_day_change_pct: 10, total_day_change_reporting: 40,
+    }) })
+    expect(d.book.get('data-investments')?.excerpt).toContain('that move covers 93% of value')
+    const intro = plainIntroduction({ ...d, brief: { ...d.brief, kind: 'market_close' } }, [])
+    expect(intro.headline).toContain('+10.00% since the previous close (covers 93% of value)')
+    expect(intro.summary).toContain('(covers 93% of value)')
+    expect(figureItems(figuresOf(d))[0]?.value).toMatch(/^\+10\.00% \(.*40\), covers 93% of value$/)
   })
 
   it('withholds points for every holding when one currency has no usable weight', async () => {

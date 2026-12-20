@@ -209,7 +209,7 @@ export function renderDossier(d: Dossier, audience: Audience = 'writing'): strin
   })
   // 200 for the fence and the line that says what was left out.
   let room = DOSSIER_CHARS - context.length - 200
-  const kept = new Set(rows.filter(r => isEssential(r.item)))
+  const kept = new Set(rows.filter(r => isEssential(r.item) || d.triggerSourceIds.includes(r.item.id)))
   for (const r of kept) room -= r.text.length + 1
   for (const r of rows.filter(x => !kept.has(x)).sort((a, b) => relevance(b.item, d) - relevance(a.item, d))) {
     if (r.text.length + 1 > room) continue

@@ -1,8 +1,12 @@
 import type { BriefContent, BriefDraft, BriefSlot, CallAction, CallResearch } from '../../../types/briefs'
+import { symbolKey } from './listing'
 import { MORNING_LEAD_MS } from './slots'
 import { mentionsSymbol } from './subjects'
 import { tradeAdvice } from './plain'
 import { noView } from './validate'
+
+const TRADE = /\b(buy(?:ing)?|bought|add(?:ing|ed)?|trim(?:ming|med)?|sell(?:ing)?|sold|exit(?:ing)?|reduc(?:e|ing)|accumulat(?:e|ing)|unload(?:ing)?|top up|purchase|invest|allocate|put .* into|cut(?:ting)?|scal(?:e|ing) back|lighten(?:ing)?|offload(?:ing)?|increas(?:e|ing))\b/i
+const POSITION_TRADE = /\b(?:increase|reduce|cut|scale back|lighten|offload|sell|trim|exit) (?:the |your |our |this )?(?:position|stake|holding|exposure)\b/i
 
 const LATE_CHECK_MS = 25 * 60_000
 /** About the length of a debate. One started later would miss the brief. */
@@ -51,15 +55,17 @@ export function nextChecks(content: BriefContent, waiting: string[], places: num
 export type WrittenBrief = BriefDraft & {
   intro?: Pick<BriefContent, 'headline' | 'summary'>
   names?: Record<string, string>
+  triggerSourceIds?: string[]
+  droppedIdea?: string
 }
 
 export function filterDraft(draft: WrittenBrief, decisions: ReadonlyMap<string, CallResearch>): BriefDraft {
   const { options, ...content } = draft.content
   delete content.general
-  const rejected: string[] = []
+  const rejected = draft.droppedIdea ? [draft.droppedIdea] : []
   const unchecked = new Set<string>()
   const research: Record<string, CallResearch> = {}
-  const changed: string[] = []
+  const changed = [...rejected]
   const kept: Call[] = []
   for (const call of content.calls) {
     const { symbol, action } = call
@@ -85,29 +91,31 @@ export function filterDraft(draft: WrittenBrief, decisions: ReadonlyMap<string, 
 
   const names = new Map(Object.entries(draft.names ?? {}))
   for (const idea of content.ideas?.shown ?? []) names.set(idea.symbol, idea.name)
-  const mentions = (text: string, symbols = changed) => symbols.some(s => mentionsSymbol(text, s, names)
+  const mentions = (text: string) => changed.some(s => mentionsSymbol(text, s, names)
     || text.split(/[^A-Za-z0-9]+/).includes(s.slice(s.indexOf('.') + 1)))
   // News about the company stays. Only advice on a dropped call goes.
   const advises = (text: string) => mentions(text) && tradeAdvice(text, mentions)
-  // Another call's reasoning is not news, so any word of advice on a dropped one is enough.
-  const leaks = (text: string) => mentions(text) && /\b(buy|add|trim|sell|exit|reduce|accumulate|unload)\b/i.test(text)
+  const leaks = (text: string) => changed.length > 0 && (POSITION_TRADE.test(text) || (mentions(text) && TRADE.test(text)))
   const developments = content.developments.filter(d => ![d.title, d.meaning, d.counterpoint].some(advises))
   const calls = kept.map(c => ({
     ...c,
     reason: leaks(c.reason) ? 'The original explanation relied on another call that did not pass its checks.' : c.reason,
     invalidation: leaks(c.invalidation) ? 'No separate test was given for this call.' : c.invalidation,
   }))
-  const intro = advises(content.headline) || advises(content.summary)
+  const intro = leaks(`${content.headline} ${content.summary}`)
     ? draft.intro ?? { headline: 'Portfolio update', summary: 'Only calls supported by a recent debate are included.' }
     : {}
   if (!calls.some(needsCheck)) {
-    const tradesRejected = (text: string) => text.split(/(?:[.!?](?=\s)|[;–—])/).some(sentence =>
-      mentions(sentence, rejected) && /\b(buy(?:ing)?|bought|add(?:ing|ed)?|trim(?:ming|med)?|sell(?:ing)?|sold|exit|reduce|accumulate|unload|top up|purchase|invest|allocate|put .* into)\b/i.test(sentence))
-    const option = options?.find(o => (o.symbol === null || !rejected.includes(o.symbol)) && !tradesRejected(o.text))
+    const option = options?.find(o => {
+      if (o.symbol && rejected.includes(o.symbol)) return false
+      if (o.symbol && changed.includes(o.symbol) && TRADE.test(o.text)) return false
+      return !o.text.split(/(?:[.!?](?=\s)|[;–—])/).some(leaks)
+    })
     if (option) content.general = option.symbol && unchecked.has(option.symbol) ? { ...option, unchecked: true } : option
     else if (draft.planStep) content.general = draft.planStep
   }
   const used = new Set([...developments, ...calls].flatMap(c => c.sourceIds))
+  for (const id of draft.triggerSourceIds ?? []) used.add(id)
   for (const id of content.general?.sourceIds ?? []) used.add(id)
   const ideas = content.ideas
   const recorded = calls.flatMap(c => {
@@ -183,7 +191,7 @@ export function planChecks(
     const limited = planLimit(check)
     if ((started && !runId) || (runId && !limited && status !== 'complete' && status !== 'running')) {
       updates.push({ symbol, runId, error: 'The debate did not finish.' })
-    } else if (!blocked && now < deadline && (status === 'running' || (!runId && running?.symbol === symbol))) {
+    } else if (!blocked && now < deadline && (status === 'running' || (!runId && running && symbolKey(running.symbol) === symbolKey(symbol)))) {
       waiting = true
       if (!runId && running) updates.push({ symbol, runId: running.id, error: null })
     } else if (decision && freshResearch(decision, now, deadline) && (blocked || status !== 'running')) {

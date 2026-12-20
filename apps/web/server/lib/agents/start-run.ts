@@ -5,6 +5,7 @@ import { agentRuns, RUNNING_PER_SYMBOL_UQ } from '../../../db/schema'
 import { getOwnerId } from '../../db/repo'
 import { resolveSymbol } from '../../lib/yahoo'
 import { AgentRunTee } from '../../utils/agents-tee'
+import { symbolKey } from '../briefs/listing'
 import { buildOwnerContext } from './owner-context'
 import { splitNdjson } from '../../utils/ndjson'
 
@@ -28,7 +29,7 @@ type Reserve = (tx: Transaction, runId: string) => Promise<void>
 async function requireIdle(tx: Transaction, userId: string, symbol: string) {
   const [active] = await tx.select({ id: agentRuns.id, userId: agentRuns.userId, symbol: agentRuns.symbol })
     .from(agentRuns).where(eq(agentRuns.status, 'running')).limit(1)
-  if (active) throw alreadyRunning(active.userId === userId && active.symbol === symbol ? active.id : null)
+  if (active) throw alreadyRunning(active.userId === userId && symbolKey(active.symbol) === symbolKey(symbol) ? active.id : null)
 }
 
 export interface StartedRun {
@@ -63,9 +64,9 @@ export async function startAgentRun(body: AgentsRunBody, reserve?: Reserve): Pro
   const tradeDate = body.trade_date ?? new Date().toISOString().slice(0, 10)
   const db = getDb()
 
+  if (reserve && symbolKey(symbol) !== symbolKey(body.symbol)) throw createError({ statusCode: 422, statusMessage: 'listing mismatch' })
   const inflight = await runningRunId(userId, symbol)
   if (inflight) throw alreadyRunning(inflight)
-  if (reserve && symbol !== body.symbol) throw createError({ statusCode: 422, statusMessage: 'listing mismatch' })
   const ownerContext = await buildOwnerContext(symbol, userId)
   const run = await db.transaction(async tx => {
     if (reserve) await requireIdle(tx, userId, symbol)

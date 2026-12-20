@@ -32,7 +32,7 @@ import type { AnalystAgent } from '../../server/lib/briefs/analyse'
 import type { GatherSources } from '../../server/lib/briefs/gather'
 import type { ToolAccess } from '../../types/agent-config'
 import { APICallError, RetryError, type ToolSet } from 'ai'
-import { MORNING, NOW, content, emptyHistory, investments, memoryEvidenceStore, netWorth, position, quietSources } from '../fixtures/briefs'
+import { MORNING, NOW, content, emptyHistory, idea, investments, memoryEvidenceStore, netWorth, position, quietSources } from '../fixtures/briefs'
 
 const CLOSE = { ...MORNING, kind: 'market_close' as const, market: 'US' as const, localDate: '2026-12-18', trigger: null }
 const deps = (sources: Partial<GatherSources> = {}) => ({ sources: quietSources(sources), evidence: memoryEvidenceStore(), history: emptyHistory() })
@@ -807,6 +807,47 @@ describe('runBrief', () => {
     expect(result.calls).toEqual([])
   })
 
+  it.each([7, 4, null])('checks and records a buy using the refreshed price (%s)', async price => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(NOW)
+    const buy = { symbol: 'US.AMD', action: 'buy' as const, confidence: 70, reason: 'Margins rose.', sourceIds: ['data-valuation-US.AMD'], invalidation: 'Margins fall.' }
+    const t = setup({ answer: content({ calls: [buy], options: [
+      { symbol: null, text: 'Buy AMD if margins hold.', sourceIds: [] }, ...content().options,
+    ] }) })
+    const candidate = idea('AMD')
+    const lookupIdea = vi.fn(async () => price === null ? null : { ...candidate, facts: { ...candidate.facts, regularMarketPrice: price } })
+    const sources = quietSources({
+      investments: async () => investments([]), lookupIdea,
+      ideaScreen: async () => ({ at: new Date(+NOW - 3 * 86400000), candidates: [candidate] }),
+    })
+    await runBrief(row({ ...MORNING }), t.runDeps, { ...t.ports, sources })
+    const draft = t.finish.mock.calls[0]![0]
+    expect(draft.calls).toMatchObject(price === 7 ? [{ action: 'buy', symbol: 'US.AMD', priceAtCall: 7, currency: 'USD' }] : [])
+    expect(lookupIdea).toHaveBeenCalledOnce()
+    if (price !== 7) {
+      expect(draft.content.calls).toEqual([])
+      expect(draft.content.ideas?.shown).toEqual([])
+      expect(filterDraft(draft, new Map()).content.general?.text).not.toContain('AMD')
+    }
+  })
+
+  it('includes the triggering SEC filings in the analyst evidence and published sources despite a stale list', async () => {
+    const t = setup()
+    const filings = [
+      { accession: '0001045810-26-000123', form: '8-K', filingDate: '2026-12-18' },
+      { accession: '0001045810-26-000124', form: '10-Q', filingDate: '2026-12-18' },
+    ]
+    const trigger = { type: 'filing', symbol: 'US.NVDA', reason: 'NVDA filed with the SEC.', cik: '0001045810', filings }
+    const sources = quietSources({ filings: async () => [], filingText: async f => 'Material news from ' + f.accession })
+    await runBrief(row({ kind: 'event', trigger }), t.runDeps, { ...t.ports, sources })
+    const prompt = JSON.stringify(t.model.calls[0]!.prompt)
+    expect(prompt).toContain('Material news from 0001045810-26-000123')
+    expect(prompt).toContain('NVDA 10-Q')
+    const result = filterDraft(t.finish.mock.calls[0]![0], new Map())
+    expect(result.sources.filter(s => s.kind === 'filing').map(s => s.url)).toEqual(filings.map(f =>
+      `https://www.sec.gov/Archives/edgar/data/1045810/${f.accession.replaceAll('-', '')}/${f.accession}-index.html`))
+  })
+
   it('skips a market holiday before spending anything on it', async () => {
     const t = setup({ open: 'no' })
     await runBrief(row(), t.runDeps, t.ports)
@@ -920,14 +961,13 @@ it('keeps ownership private while allowing public searches and up to three held 
 })
 
 it('adds verified ideas to the produced content and removes a weak call after one repair', async () => {
-  const { idea } = await import('../fixtures/briefs')
   const calls = [
     { symbol: 'US.AMD', action: 'buy' as const, confidence: 60, reason: 'Improving margins diversify income.', sourceIds: ['data-valuation-US.AMD'], invalidation: 'Margins fall.' },
     { symbol: 'US.NVDA', action: 'trim' as const, confidence: 50, reason: 'Margins fell.', sourceIds: ['data-position-US.NVDA'], invalidation: 'Margins rise.' },
   ]
   const model = scripted([write(content({ calls })), write(content({ calls }))])
   const result = await produceBrief(MORNING, {
-    ...deps({ ideaScreen: async () => ({ at: NOW, candidates: [idea('AMD')] }), investments: async () => investments([position('US.NVDA')]) }),
+    ...deps({ ideaScreen: async () => ({ at: NOW, candidates: [idea('AMD')] }), lookupIdea: async () => idea('AMD'), investments: async () => investments([position('US.NVDA')]) }),
     resolve: agentWith(model, 'none').resolve, tools, now: NOW,
   })
   expect(model.calls).toHaveLength(2)

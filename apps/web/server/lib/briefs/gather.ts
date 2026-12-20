@@ -15,6 +15,7 @@ import { isWeekendBrief } from './calendar'
 import { EvidenceBook, parseWhen, type EvidenceStore, type RawEvidence } from './evidence'
 import { candidateFor, excludedIssuer, portfolioExclusions, readCandidate, recentExclusions, SCREEN_KEY, type Candidate } from './ideas'
 import { symbolKey } from './listing'
+import { coverageNote } from './present'
 import { boardLot, describeTrades, tradesBySymbol, type PositionEvidence, type Trade } from './positions'
 import { mentionsSymbol } from './subjects'
 import { describeDebate, describeIdea, describeValuation, type LatestDebate } from './valuation'
@@ -28,7 +29,7 @@ export interface BriefRequest {
   /** The owner's IANA timezone. */
   timezone: string
   /** What raised an event brief. `symbol` is null when it was the whole portfolio. */
-  trigger: { symbol: string | null; reason: string } | null
+  trigger: { symbol: string | null; reason: string; filings?: RecentFiling[] } | null
   /** What the caller already knows could not be read, such as the index used to detect a holiday. */
   knownGaps?: readonly string[]
 }
@@ -140,6 +141,7 @@ export interface Dossier {
     register(candidate: Candidate): string
   }
   book: EvidenceBook
+  triggerSourceIds: string[]
   gaps: string[]
 }
 
@@ -226,10 +228,11 @@ function describeInvestments(inv: InvestmentPortfolio): string {
   const ccy = inv.reporting_currency
   const money = (n: number | null) => n === null ? 'unknown' : amount(n, ccy)
   const cash = Object.entries(inv.cash_by_currency).map(([c, n]) => amount(n, c)).join(', ') || 'none'
+  const coverage = coverageNote(inv.day_change_coverage_pct)
   return [
     `Total ${money(inv.total_market_value_reporting)} across ${inv.positions.length} holdings`,
     `since the previous close ${inv.total_day_change_pct === null ? 'unknown' : percent(inv.total_day_change_pct)} (${money(inv.total_day_change_reporting)})`,
-    ...(inv.day_change_coverage_pct !== null && inv.day_change_coverage_pct < 99.5 ? [`that move covers only ${inv.day_change_coverage_pct.toFixed(0)}% of the value`] : []),
+    ...(coverage ? [`that move ${coverage}`] : []),
     `unrealised profit ${money(inv.total_unrealized_pl_reporting)}`,
     `cash ${cash}`,
   ].join('; ')
@@ -286,7 +289,7 @@ function moversOf(inv: InvestmentPortfolio | null): Mover[] {
       before: known ? rate * (p.market_value - p.day_change_value!) : 0,
     }
   })
-  const totalBefore = moves.some(m => m.change === null) ? 0 : moves.reduce((sum, m) => sum + m.before, 0)
+  const totalBefore = inv?.total_day_change_pct == null || moves.some(m => m.change === null) ? 0 : moves.reduce((sum, m) => sum + m.before, 0)
   return moves
     .flatMap(({ symbol, changePct, change }) => changePct ? [{ symbol, changePct, contributionPct: change === null || totalBefore <= 0 ? null : change / totalBefore * 100 }] : [])
     .sort((a, b) => Math.abs(b.contributionPct ?? 0) - Math.abs(a.contributionPct ?? 0) || Math.abs(b.changePct) - Math.abs(a.changePct))
@@ -297,7 +300,10 @@ export function figuresOf(d: Dossier): BriefFigures {
   const inv = d.investments
   const scope = new Set(inScope(d.brief, inv?.positions ?? []))
   return {
-    day: inv ? { changePct: inv.total_day_change_pct, change: inv.total_day_change_reporting, currency: inv.reporting_currency } : null,
+    day: inv ? {
+      changePct: inv.total_day_change_pct, change: inv.total_day_change_reporting, currency: inv.reporting_currency,
+      ...(inv.day_change_coverage_pct !== null && coverageNote(inv.day_change_coverage_pct) && { coveragePct: inv.day_change_coverage_pct }),
+    } : null,
     movers: d.movers.slice(0, 4).map(({ symbol, changePct }) => ({ symbol, changePct })),
     positions: Object.fromEntries([...d.positions]
       .filter(([symbol, p]) => scope.has(symbol) && p.facts.held > 0)
@@ -351,6 +357,11 @@ export async function gather(request: BriefRequest, deps: GatherDeps): Promise<D
   }
   if (investments) {
     const unread = investments.unread_accounts.length
+    // An unread account's size is unknown, so nothing can say how much of the total this move covers.
+    if (unread) {
+      investments.total_day_change_pct = null
+      investments.total_day_change_reporting = null
+    }
     if (unread > 0) gaps.push(`${unread} moomoo account${unread === 1 ? '' : 's'} could not be read, so the holdings there are missing.`)
     if (investments.day_change_missing_symbols.length > 0) gaps.push(`No previous close for ${nameList(investments.day_change_missing_symbols)}, so the move since then is unknown.`)
     if (investments.positions.length > 0 && investments.total_market_value_reporting === null) gaps.push('An exchange rate could not be read, so the investments total is unknown.')
@@ -497,10 +508,15 @@ export async function gather(request: BriefRequest, deps: GatherDeps): Promise<D
     await book.add(newsEvidence(got.value.contextual, now))
   }
 
+  const triggerSourceIds: string[] = []
   const readFilings = async (symbol: string) => {
     const got = await attempt(() => sources.filings(symbol, isoDay(new Date(now.getTime() - FILING_DAYS * DAY_MS))), FILINGS_MS)
     if (!got) failed.filings.push(symbol)
-    for (const f of got?.value ?? []) {
+    // The event poll can see an accession before the cached filing list does.
+    const triggered = new Map(brief.trigger?.filings?.map(f => [f.accession, f]))
+    const filings = new Map(triggered)
+    for (const f of got?.value ?? []) filings.set(f.accession, f)
+    for (const f of filings.values()) {
       let excerpt = 'Not read yet. Open it with read_filing before relying on it.'
       let wasRead = false
       if (/^[86]-K/.test(f.form) && textsLeft > 0) {
@@ -512,10 +528,11 @@ export async function gather(request: BriefRequest, deps: GatherDeps): Promise<D
         }
         else failed.texts.push(symbol)
       }
-      await book.add([{
+      const [item] = await book.add([{
         kind: 'filing', title: `${ticker(symbol)} ${f.form}${f.items.length ? ` (items ${f.items.join(', ')})` : ''}, filed ${f.filingDate}`,
         url: f.url, excerpt, read: wasRead, symbols: [symbol], publisher: 'SEC', publishedAt: f.filingDate, form: f.form,
       }])
+      if (item && triggered.has(f.accession)) triggerSourceIds.push(item.id)
     }
   }
 
@@ -574,7 +591,7 @@ export async function gather(request: BriefRequest, deps: GatherDeps): Promise<D
         .flatMap(([job, missed]) => searched.map(symbol => ({ job, missed, symbol }))),
       PARALLEL_READS,
       async ({ job, missed, symbol }) => {
-        if (Date.now() < stopStartingAt) await job(symbol)
+        if (Date.now() < stopStartingAt || (job === readFilings && brief.trigger?.filings?.length)) await job(symbol)
         else missed.push(symbol)
       },
     ),
@@ -613,7 +630,7 @@ export async function gather(request: BriefRequest, deps: GatherDeps): Promise<D
     previous: previous ?? [],
     openCalls: (openCalls ?? []).map(c => ({ ...c, symbol: symbolKey(c.symbol) })),
     scorecard,
-    quotes, names, book, gaps, ideas,
+    quotes, names, book, triggerSourceIds, gaps, ideas,
     mentions: new Set(brief.trigger?.symbol ? [brief.trigger.symbol] : []),
   }
 }
@@ -622,6 +639,7 @@ const FILING_EXCERPT_CHARS = 5_000
 
 /** The reads a running server makes. */
 export function liveSources(): GatherSources {
+  let debates: Promise<Map<string, string>> | undefined
   return {
     ideaScreen: async () => {
       const [{ getDb }, { appSettings, ideaCandidates }, { eq, desc }, { z }] = await Promise.all([
@@ -657,9 +675,20 @@ export function liveSources(): GatherSources {
     },
     watchlist: async () => (await (await import('../../llm/http')).getApiClient().listWatchlist({ group: 'All' })).map(w => w.code),
     lookupIdea: async (symbol, now) => {
-      const { yahooClient, getScreenDetails } = await import('../yahoo')
+      const [{ yahooClient, getScreenDetails }, { brokerPrice }] = await Promise.all([import('../yahoo'), import('./orders')])
       const quote = await yahooClient.quote(toYahooSymbol(symbol))
-      if (!quote || symbolKey(quote.symbol) !== symbol) return null
+      if (!quote || symbolKey(quote.symbol) !== symbol || !quote.regularMarketTime || !quote.regularMarketPrice) return null
+      const at = quote.regularMarketTime
+      const received = new Date()
+      const price = brokerPrice(symbol, {
+        quoteTime: at.toISOString(), lastPrice: quote.regularMarketPrice, prevClosePrice: quote.regularMarketPreviousClose ?? null,
+      }, received)
+      if (price === null) {
+        // On holidays and early closes, confirm the last session against the US index.
+        if (quote.marketState !== 'CLOSED' || at > received || +received - +at > 4 * DAY_MS) return null
+        const index = await yahooClient.quote('^GSPC')
+        if (index?.symbol !== '^GSPC' || !index.regularMarketTime || Math.abs(+at - +index.regularMarketTime) > 10 * 60_000) return null
+      }
       return candidateFor(quote, await getScreenDetails(symbol), now)
     },
     investments: async () => (await import('../investment-portfolio')).getInvestmentPortfolio(),
@@ -690,14 +719,18 @@ export function liveSources(): GatherSources {
     fundamentals: async symbol => (await import('../yahoo')).getFinancialMetrics(symbol),
     ttmCashflow: async symbol => (await import('../cashflow-series')).getTtmCashflow(symbol),
     debate: async (symbol) => {
-      const [{ getLatestRunForSymbol, getRunVerdict }, { getOwnerId }] = await Promise.all([import('../agents/runs-query'), import('../../db/repo')])
+      const [{ latestRunIds }, { getRunVerdict }, { getOwnerId }, { getDb }] = await Promise.all([
+        import('./checks'), import('../agents/runs-query'), import('../../db/repo'), import('../../../db/client'),
+      ])
       const owner = await getOwnerId()
-      const run = await getLatestRunForSymbol(owner, symbol)
-      if (run?.status !== 'complete' || !run.rating || !run.finishedAt) return null
-      const verdict = await getRunVerdict(owner, run.runId)
+      debates ??= latestRunIds(getDb(), owner)
+      const runId = (await debates).get(symbolKey(symbol))
+      if (!runId) return null
+      const verdict = await getRunVerdict(owner, runId)
+      if (!verdict?.rating || !verdict.finishedAt) return null
       return {
-        runId: run.runId, rating: run.rating, cappedFrom: run.originalRating, finishedAt: run.finishedAt,
-        ownerVerdict: verdict && verdict.rating !== null ? verdict.owner_verdict : null,
+        runId, rating: verdict.rating, cappedFrom: verdict.rating_cap?.original_rating ?? null, finishedAt: verdict.finishedAt,
+        ownerVerdict: verdict.owner_verdict,
       }
     },
     fedReleases: async since => (await import('../fed-releases')).getFedReleases(since),

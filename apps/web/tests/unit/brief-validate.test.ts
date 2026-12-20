@@ -454,6 +454,7 @@ it('keeps operating news and third-party trades while catching instructions abou
   const d = await dossier()
   d.mentions.add('US.AMD')
   const advice = [
+    "It's time to sell NVDA.", 'Cut NVDA to 5%.', 'Scale back NVDA.', 'Lighten NVDA.', 'Offload NVDA.', 'Increase the position.',
     'NVDA should be trimmed', 'I recommend buying NVIDIA', 'AMD looks like a buy', 'A good time to add to NVDA',
     'We would trim Amazon', 'My pick is to buy NVDA', 'Reduce your tech exposure before earnings.',
     'Sell half the position now.', 'Consider adding to your holdings.', 'Exit your stake in the company.',

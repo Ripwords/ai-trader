@@ -1,6 +1,7 @@
 import { callGhostfolioTool, getGhostfolioStatus, type GhostfolioStatus } from '../llm/mcp'
 import { getApiClient } from '../llm/http'
 import type { Account, Portfolio } from '../llm/http'
+import { symbolKey } from './briefs/listing'
 import { toYahooSymbol } from './yahoo'
 
 /**
@@ -59,6 +60,8 @@ export interface HoldingSummary {
   cash_paper_by_currency: Record<string, number>
   cash_live_by_currency: Record<string, number>
   ghostfolio_status: GhostfolioStatus
+  positions_unavailable?: true
+  moomoo_status: MoomooStatus
   reconciliation: {
     status: 'matched' | 'mismatch' | 'not_compared'
     quantity_delta: number | null
@@ -365,15 +368,6 @@ async function fetchMoomooAccounts(): Promise<{ slices: MoomooAccountSlice[], st
 }
 
 /**
- * Strip the moomoo market prefix (`US.`, `HK.`, etc.) for matching against
- * Ghostfolio symbols, which are typically bare tickers (`NVDA`, not `US.NVDA`).
- */
-function stripMarketPrefix(code: string): string {
-  const dot = code.indexOf('.')
-  return dot >= 0 ? code.slice(dot + 1) : code
-}
-
-/**
  * Native per-currency cash the account actually holds. moomoo's scalar
  * `cash` + `currency` is the reporting-currency conversion of all cash, so
  * reading it here would invent a phantom balance in a currency the user
@@ -458,7 +452,7 @@ export async function getHoldingForSymbol(symbol: string): Promise<HoldingSummar
       currency: ghos.net_worth_currency,
     }))
 
-  const bare = stripMarketPrefix(symbol)
+  const listing = symbolKey(symbol)
   const brokerPositions: HoldingPosition[] = []
   const paperPositions: HoldingPosition[] = []
   const cash_paper_by_currency: Record<string, number> = {}
@@ -473,7 +467,7 @@ export async function getHoldingForSymbol(symbol: string): Promise<HoldingSummar
     if (s.isPaper) cash_paper_usd += s.portfolio.cash || 0
     else cash_live_usd += s.portfolio.cash || 0
     for (const p of s.portfolio.positions) {
-      if (p.code !== symbol && stripMarketPrefix(p.code) !== bare) continue
+      if (symbolKey(p.code) !== listing) continue
       ;(s.isPaper ? paperPositions : brokerPositions).push({
         source: s.isPaper ? 'moomoo_paper' : 'moomoo_live',
         symbol: p.code,
@@ -559,6 +553,8 @@ export async function getHoldingForSymbol(symbol: string): Promise<HoldingSummar
     cash_paper_by_currency,
     cash_live_by_currency,
     ghostfolio_status: ghos.status,
+    ...(ghos.positions_unavailable ? { positions_unavailable: true as const } : {}),
+    moomoo_status: moomoo.status,
     reconciliation,
     value_units_note: 'Ghostfolio values are in its base currency (MYR here). Moomoo live/paper market values are in the broker market currency, typically USD for US symbols and HKD for HK symbols. Do not add those values without FX conversion.',
     ghostfolio_accounts: ghos.accounts.map(a => a.name),

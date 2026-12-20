@@ -8,6 +8,7 @@ import { adviceCalls, adviceGrades, agentDecisions, agentMessages, agentRuns, ap
 import { queueBriefOrders, sweepResponses, type OrderFacts } from '../../server/lib/briefs/orders'
 import { createProposal, drizzleProposalStore } from '../../server/lib/order-proposals'
 import { checkBriefs } from '../../server/lib/briefs/checks'
+import { liveSources } from '../../server/lib/briefs/gather'
 import { claimFilingCheck } from '../../server/lib/briefs/events'
 import { BRIEFS_PER_PAGE } from '../../server/lib/briefs/present'
 import { EXPIRY_MINUTES } from '../../server/lib/briefs/slots'
@@ -548,10 +549,10 @@ describe.skipIf(!url)('brief store on Postgres', () => {
     return id
   }
 
-  async function debate(status: string, finishedAt: Date | null, rating?: string) {
+  async function debate(status: string, finishedAt: Date | null, rating?: string, symbol = call.symbol) {
     const [owner] = await db.select().from(users)
     const userId = owner?.id ?? (await db.insert(users).values({ name: 'owner' }).returning())[0]!.id
-    const common = { userId, symbol: call.symbol, tradeDate: slot.localDate }
+    const common = { userId, symbol, tradeDate: slot.localDate }
     const [run] = await db.insert(agentRuns).values({ ...common, config: {}, status, finishedAt }).returning()
     if (rating) {
       await db.insert(agentDecisions).values({ ...common, runId: run!.id, rating, rationale: 'test' })
@@ -594,6 +595,45 @@ describe.skipIf(!url)('brief store on Postgres', () => {
     expect(await openCalls()).toMatchObject([{ ...call, priceAtCall: 15 }])
     expect(await db.select().from(notifications)).toHaveLength(1)
     expect(await db.select().from(appSettings)).toHaveLength(1)
+  })
+
+  it.each([
+    ['MY.1066', '1066.KL'], ['HK.00700', '0700.HK'], ['SG.D05', 'D05.SI'],
+    ['JP.7203', '7203.T'], ['AU.BHP', 'BHP.AX'], ['CA.SHOP', 'SHOP.TO'],
+  ])('uses the latest decision and owner verdict across spellings of %s', async (symbol, resolved) => {
+    await stageMorning({
+      ...draft, content: { ...draft.content, calls: [{ ...draft.content.calls[0]!, symbol }] },
+      calls: [{ ...draft.calls[0]!, symbol }],
+    })
+    await debate('complete', new Date(+now - 1000), 'hold', symbol)
+    const runId = await debate('complete', now, 'buy', resolved)
+    expect(await liveSources().debate(symbol)).toMatchObject({ runId, rating: 'buy', ownerVerdict: 'add' })
+    await checkBriefs('UTC', clock, vi.fn())
+    expect(await db.select().from(briefs)).toMatchObject([{
+      status: 'complete', content: { research: { [symbol]: { runId, rating: 'buy', ownerVerdict: 'add' } } },
+    }])
+    expect(await openCalls()).toMatchObject([{ symbol }])
+  })
+
+  it('publishes a draft written so late that its own deadline is past the slot expiry', async () => {
+    await stageMorning()
+    await debate('complete', now, 'buy')
+    const publishBy = new Date(+now + (EXPIRY_MINUTES.morning + 20) * 60_000)
+    await db.update(briefs).set({ publishBy })
+    await checkBriefs('UTC', () => new Date(+publishBy + 60_000), vi.fn())
+    expect(await db.select().from(briefs)).toMatchObject([{ status: 'complete' }])
+  })
+
+  it.each([0, -1])('checks expiry before publishing a delayed morning draft (offset %i ms)', async offset => {
+    await stageMorning()
+    await debate('complete', now, 'buy')
+    const at = new Date(+now + EXPIRY_MINUTES.morning * 60_000 + offset)
+    await checkBriefs('UTC', () => at, vi.fn())
+    const expired = offset === 0
+    expect(await db.select().from(briefs)).toMatchObject([{ status: expired ? 'skipped' : 'complete', draft: null, finishedAt: at }])
+    expect(await openCalls()).toHaveLength(expired ? 0 : 1)
+    expect(await db.select().from(notifications)).toHaveLength(expired ? 0 : 1)
+    expect(await db.select().from(appSettings)).toHaveLength(expired ? 0 : 1)
   })
 
   it('uses only the newest complete decision and leaves no job for a rejected call', async () => {
