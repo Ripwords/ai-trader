@@ -38,6 +38,8 @@ const { data: card, error: cardError, refresh: refreshCard } = useLazyFetch<Scor
 
 const enabled = computed(() => setup.value?.settings.enabled ?? true)
 // With briefs off nothing claims a waiting one, so it would say "waiting" forever. One already written is still checked and published.
+const history = computed(() => (list.value?.briefs ?? []).map(b =>
+  !enabled.value && b.status === 'pending' ? { ...b, paused: true } : b))
 const active = computed(() => (list.value?.active ?? []).filter(b => enabled.value || b.status !== 'pending'))
 useVisiblePoll(refresh, () => tab.value === 'briefs' ? listPollMs(active.value.length > 0) : null)
 useVisiblePoll(refreshCard, () => tab.value === 'scorecard' ? SCORECARD_POLL_MS : null)
@@ -53,9 +55,9 @@ const showsList = computed(() => !!list.value && (list.value.total > 1 || (list.
 
 const news = ref('')
 watch(active, (now, before) => {
-  const { briefs = [], latestId } = list.value ?? {}
+  const latestId = list.value?.latestId
   const said = before.flatMap((was) => {
-    const is = [...now, ...briefs].find(b => b.id === was.id) ?? (was.id === latestId ? { ...was, status: 'complete' as const } : was)
+    const is = [...now, ...history.value].find(b => b.id === was.id) ?? (was.id === latestId ? { ...was, status: 'complete' as const } : was)
     return progressNews(was, is) ?? []
   })
   if (said.length > 0) news.value = said.join(' ')
@@ -139,7 +141,7 @@ async function runNow() {
               <section v-if="showsList" class="space-y-3 min-w-0" aria-labelledby="all-briefs">
                 <h2 id="all-briefs" class="font-mono text-sm uppercase tracking-[0.1em] text-[var(--paper-3)]">all briefs</h2>
                 <USelect v-if="kindItems.length > 2" v-model="kind" :items="kindItems" size="md" class="w-full" aria-label="show" />
-                <BriefList v-if="list.briefs.length > 0" :briefs="list.briefs" :current-id="list.latestId" />
+                <BriefList v-if="list.briefs.length > 0" :briefs="history" :current-id="list.latestId" />
                 <p v-else class="text-sm text-[var(--paper-2)]">None of this kind.</p>
                 <div v-if="list.total > BRIEFS_PER_PAGE" class="flex flex-wrap items-center gap-3">
                   <UPagination v-model:page="page" :total="list.total" :items-per-page="BRIEFS_PER_PAGE" :sibling-count="0" size="md" />

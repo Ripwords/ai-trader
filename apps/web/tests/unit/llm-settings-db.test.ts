@@ -23,8 +23,9 @@ describe.skipIf(!url)('llm settings persistence (TEST_DATABASE_URL)', () => {
   })
 
   beforeEach(async () => {
+    await db.delete(schema.appSettings).where(inArray(schema.appSettings.key, ['llm', 'llm_env_imported', 'agent_jobs']))
+    await db.delete(schema.agents)
     await db.delete(schema.llmProviders)
-    await db.delete(schema.appSettings).where(inArray(schema.appSettings.key, ['llm', 'llm_env_imported']))
   })
 
   const env = { LLM_MODEL: 'anthropic/claude-sonnet-4-6', ANTHROPIC_API_KEY: 'sk-ant-live-1234' }
@@ -95,7 +96,8 @@ describe.skipIf(!url)('llm settings API (TEST_DATABASE_URL)', () => {
   })
 
   beforeEach(async () => {
-    await db.delete(schema.appSettings).where(inArray(schema.appSettings.key, ['llm']))
+    await db.delete(schema.appSettings).where(inArray(schema.appSettings.key, ['llm', 'agent_jobs']))
+    await db.delete(schema.agents)
     await db.delete(schema.llmProviders)
   })
 
@@ -134,13 +136,15 @@ describe.skipIf(!url)('llm settings API (TEST_DATABASE_URL)', () => {
     expect(await providers.deleteProvider('00000000-0000-4000-8000-000000000000')).toBe('not-found')
   })
 
-  it('will not delete a provider the selection uses', async () => {
+  it('will not delete a provider a migrated agent uses', async () => {
     const created = await providers.createProvider(anthropic)
     const other = await providers.createProvider({ ...anthropic, label: 'Spare' })
     await settings.saveLlmSettings({
       chat: { providerId: created.id, modelId: 'claude-sonnet-4-6' },
       quick: { providerId: created.id, modelId: 'claude-haiku-4-5-20251001' },
     })
+    const { ensureAgentsMigrated } = await import('../../server/lib/agents')
+    expect(await ensureAgentsMigrated()).toBe('migrated')
     expect(await providers.deleteProvider(created.id)).toBe('in-use')
     expect(await providers.deleteProvider(other.id)).toBe('deleted')
   })
@@ -166,7 +170,7 @@ describe.skipIf(!url)('llm settings API (TEST_DATABASE_URL)', () => {
       chat: { providerId: created.id, modelId: 'claude-sonnet-4-6' },
       quick: { providerId: gateway.id, modelId: 'qwen/qwen3-32b' },
     })
-    expect(await handler(authed)).toEqual({
+    expect(await handler(authed)).toMatchObject({
       chat: { kind: 'anthropic', model_id: 'claude-sonnet-4-6', api_key: 'sk-ant-secret-9876', base_url: null },
       quick: { kind: 'openrouter', model_id: 'qwen/qwen3-32b', api_key: 'or-key-4321', base_url: 'https://gateway.example.com/v1' },
     })

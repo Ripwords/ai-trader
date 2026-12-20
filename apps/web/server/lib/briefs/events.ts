@@ -151,7 +151,10 @@ async function checkFilings(symbols: string[], emit: (event: Trigger) => Promise
 const volatility = defineCachedFunction(async (symbol: string, date: string) => {
   const bars = await getDailyBars(symbol, 62)
   return dailyVolatility(bars.filter(bar => bar.time < date).map(bar => bar.close))
-}, { name: 'brief-volatility', maxAge: 86_400, swr: false, getKey: (symbol, date) => `${symbol}:${date}` })
+}, {
+  name: 'brief-volatility', maxAge: 86_400, swr: false, getKey: (symbol, date) => `${symbol}:${date}`,
+  validate: entry => entry.value != null,
+})
 
 interface EventDeps {
   portfolio(): Promise<Portfolio>
@@ -179,7 +182,7 @@ const live: EventDeps = {
   insert: insertEvent,
 }
 
-export async function checkEvents(settings: BriefSettings, now: Date, deps: EventDeps = live) {
+export async function checkEvents(settings: BriefSettings, clock: () => Date, deps: EventDeps = live) {
   if (!settings.enabled || !settings.kinds.event) return
   async function emit(trigger: Trigger) {
     const { symbol, type } = trigger
@@ -193,6 +196,7 @@ export async function checkEvents(settings: BriefSettings, now: Date, deps: Even
   }
 
   const portfolio = await deps.portfolio()
+  let now = clock()
   const us: string[] = []
   const vol = new Map<string, number | null>()
   for (const p of portfolio.positions) {
@@ -204,6 +208,7 @@ export async function checkEvents(settings: BriefSettings, now: Date, deps: Even
     vol.set(p.symbol, await deps.volatility(p.symbol, date).catch(() => null))
   }
   if (portfolio.positions.length) {
+    now = clock()
     const { events, reasons } = priceEvents(portfolio, vol, now)
     for (const reason of reasons) console.warn('[briefs:events]', reason)
     for (const trigger of events) await emit(trigger)
@@ -219,5 +224,5 @@ export async function runEventChecks(settings: BriefSettings, now: Date) {
     ))
     if (recent) return
   }
-  await checkEvents(settings, now)
+  await checkEvents(settings, () => new Date())
 }

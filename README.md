@@ -130,7 +130,7 @@ On Claude Code and Codex, each message starts a fresh engine session and sends t
 
 Both debate jobs can run on Claude Code or Codex. A run keeps the agents it started with, so a resumed run uses the same ones even if you change the jobs in between. If an agent is deleted, its runs can't resume. If a plan hits its limit mid-run, the run stops with that message and can be resumed later. It never switches agents partway.
 
-The runner runs at most `RUNNER_MAX_BACKGROUND` debate turns at once (default 4), so a debate never crowds out chat. The runner's memory is capped at 3 GB in `docker-compose.yml`.
+The runner runs at most `RUNNER_MAX_BACKGROUND` debate turns at once (default and minimum 4). All four analysts need a slot at the same time. The runner warns and uses 4 for lower or invalid settings. Chat has separate capacity. The runner's memory is capped at 3 GB in `docker-compose.yml`.
 
 ### Cost
 

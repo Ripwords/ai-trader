@@ -61,6 +61,7 @@ interface RunIdentity {
   status: string
   finishedAt: string | null
   age_days: number | null
+  within_7_days: boolean
   /** The run page, which holds every report and the full rationale. */
   run_url: string
   error?: string
@@ -119,13 +120,14 @@ function spoken(text: string | null): string | null {
 }
 
 function identify(run: PersistedRun, nowMs: number): RunIdentity {
-  const finished = run.finishedAt?.getTime() ?? Number.NaN
+  const elapsed = nowMs - (run.finishedAt?.getTime() ?? Number.NaN)
   return {
     runId: run.runId,
     symbol: run.symbol,
     status: run.status,
     finishedAt: run.finishedAt ? run.finishedAt.toISOString() : null,
-    age_days: Number.isNaN(finished) ? null : Math.max(0, Math.floor((nowMs - finished) / DAY_MS)),
+    age_days: elapsed >= 0 ? elapsed / DAY_MS : null,
+    within_7_days: elapsed >= 0 && elapsed <= CONFIDENCE_HORIZON_DAYS * DAY_MS,
     run_url: `/research/${encodeURIComponent(run.symbol)}?run=${encodeURIComponent(run.runId)}`,
     ...(run.error ? { error: run.error } : {}),
   }

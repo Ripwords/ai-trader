@@ -1,5 +1,5 @@
 /** What the Briefs page reads, and its one write: asking for a morning brief now. */
-import { and, count, desc, eq, gt, inArray, isNull, lte, min, ne, or, sql } from 'drizzle-orm'
+import { and, count, desc, eq, gt, inArray, isNull, like, lte, min, ne, or, sql } from 'drizzle-orm'
 import { getDb } from '../../../db/client'
 import { adviceCalls, adviceGrades, agentRuns, briefResearch, briefs, orderProposals } from '../../../db/schema'
 import {
@@ -9,10 +9,12 @@ import { utcToZonedLocal } from '../../../types/zoned-time'
 import type { ProposalStatus } from '../order-proposals'
 import { BRIEFS_PER_PAGE, describeTrigger } from './present'
 import { getScorecard } from './scorecard'
+import { EXPIRY_MINUTES } from './slots'
 import { inProgress } from './store'
 
 /** How far an unfinished brief is. What is being checked stays private. */
 interface BriefProgressFields {
+  paused?: boolean
   checking?: { total: number, done: number } | null
   startedAt: string | null
   /** Not before this time. Null until the brief is written. */
@@ -217,7 +219,13 @@ export async function getBriefDetail(id: string, now = new Date()): Promise<Brie
  */
 export async function requestMorningBrief(timezone: string, now = new Date()): Promise<{ id: string, added: boolean }> {
   return getDb().transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtext('briefs:run-now'))`)
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext('briefs:run'))`)
+    // A lost first lease still has one attempt left. Make that retry visible to the requester.
+    const [retry] = await tx.update(briefs).set({ status: 'pending', leaseUntil: null }).where(and(
+      like(briefs.slotKey, 'morning:NOW:%'), eq(briefs.status, 'running'), lte(briefs.leaseUntil, now),
+      eq(briefs.attempts, 1), gt(briefs.dueAt, new Date(+now - EXPIRY_MINUTES.morning * 60_000)),
+    )).returning({ id: briefs.id })
+    if (retry) return { id: retry.id, added: false }
     const [open] = await tx.select({ id: briefs.id }).from(briefs)
       .where(and(eq(briefs.kind, 'morning'), inProgress(now))).limit(1)
     if (open) return { id: open.id, added: false }

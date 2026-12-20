@@ -2,6 +2,8 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import BriefList from '../../app/components/briefs/BriefList.vue'
+import BriefReader from '../../app/components/briefs/BriefReader.vue'
 import BriefLoader from '../../app/components/briefs/BriefLoader.vue'
 import BriefProgress from '../../app/components/briefs/BriefProgress.vue'
 import BriefsPage from '../../app/pages/briefs/index.vue'
@@ -42,7 +44,9 @@ function show(briefs: BriefListItem[], query: { tab?: string } = {}, active: Bri
     computed, nextTick, ref, watch, useFetch: fetched, useLazyFetch: fetched, definePageMeta: () => {}, useHead: () => {}, $fetch: post,
     useRoute: () => ({ query }), useRouter: () => ({}), useToast: () => ({ add: (t: { title: string }) => toasts.push(t) }),
   })) vi.stubGlobal(name, value)
-  const w = mount(BriefsPage, { attachTo: document.body, global: { stubs, components: { BriefProgress } } })
+  const w = mount(BriefsPage, { attachTo: document.body, global: {
+    stubs: { ...stubs, BriefList: false, NuxtLink: { template: '<a><slot /></a>' } }, components: { BriefProgress, BriefList },
+  } })
   const poll = async (next: Partial<typeof server.list>) => {
     server.list = { ...server.list, ...next }
     await polls[0]!.refresh()
@@ -111,7 +115,10 @@ describe('briefs page', () => {
 
   it('keeps following a written brief with briefs off, but not one nothing will pick up', () => {
     expect(show([item], {}, [checking], false).findComponent(BriefProgress).exists()).toBe(true)
-    expect(show([item], {}, [waiting], false).findComponent(BriefProgress).exists()).toBe(false)
+    const page = show([waiting, item], {}, [waiting], false)
+    expect(page.findComponent(BriefProgress).exists()).toBe(false)
+    expect(page.text()).not.toContain('Waiting to start')
+    expect(page.text()).toContain('Paused')
   })
 
   it('takes the owner to the morning brief in progress instead of disabling the button', async () => {
@@ -192,6 +199,17 @@ describe('progress panel', () => {
 })
 
 describe('the page of one brief', () => {
+  it('stops polling a paused brief even when opened directly without cached settings', () => {
+    const brief = ref({ ...waiting, paused: true, calls: [], timezone: 'UTC', content: null, sources: [] })
+    vi.stubGlobal('useFetch', () => ({ data: brief, error: ref(null), refresh: vi.fn() }))
+    vi.stubGlobal('useLazyFetch', () => ({ data: ref(null) }))
+    vi.stubGlobal('useNuxtData', () => ({ data: ref(null) }))
+    const w = mount(BriefLoader, { props: { id: waiting.id }, global: { components: { BriefReader }, stubs: { PageState: true } } })
+    expect(polls[0]!.every()).toBeNull()
+    expect(w.text()).toContain('Paused')
+    expect(w.text()).not.toContain('Waiting to start')
+  })
+
   it('turns from progress into the brief, and says it is ready once', async () => {
     const brief = ref<unknown>({ ...checking, calls: [], timezone: 'UTC' })
     const fetched = () => ({ data: brief, error: ref(null), refresh: vi.fn() })

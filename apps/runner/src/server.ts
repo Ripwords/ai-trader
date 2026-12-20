@@ -21,7 +21,12 @@ const PORT = Number(process.env.RUNNER_PORT || 8080)
 const HOST = process.env.RUNNER_BIND || '0.0.0.0'
 
 const ENGINE_RUN: Record<Engine, RunEngine> = { 'claude-code': runClaude, 'codex': runCodex }
-const registry = new TurnRegistry(Number(process.env.RUNNER_MAX_BACKGROUND || 4))
+// All four analysts can hold their turns while waiting for the same tool step.
+const MIN_DEBATE_SLOTS = 4
+const configuredSlots = Number(process.env.RUNNER_MAX_BACKGROUND || MIN_DEBATE_SLOTS)
+const slots = Number.isSafeInteger(configuredSlots) && configuredSlots >= MIN_DEBATE_SLOTS ? configuredSlots : MIN_DEBATE_SLOTS
+if (slots !== configuredSlots) console.warn(`[runner] RUNNER_MAX_BACKGROUND must be an integer of at least ${MIN_DEBATE_SLOTS}. Using ${slots}.`)
+const registry = new TurnRegistry(slots)
 const relay = new McpRelay(id => registry.get(id))
 
 class HttpError extends Error {

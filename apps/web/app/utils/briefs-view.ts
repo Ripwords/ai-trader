@@ -25,8 +25,11 @@ function checkingNote(checking: BriefListItem['checking']): string {
   return `The agents are checking ${plural(checking.total, 'recommendation', 'recommendations')}, ${checking.done} done.`
 }
 
+type BriefState = Pick<BriefListItem, 'status' | 'error' | 'checking' | 'paused'>
+
 /** What to say about a brief that has no content. Null for a finished one. */
-export function statusNote({ status, error, checking }: Pick<BriefListItem, 'status' | 'error' | 'checking'>): string | null {
+export function statusNote({ status, error, checking, paused }: BriefState): string | null {
+  if (paused) return 'Paused because briefs are turned off.'
   switch (status) {
     case 'complete': return null
     case 'pending': return error ? `The first try failed (${error}). It is tried once more within a minute.` : 'Waiting to start, usually within a minute.'
@@ -39,9 +42,10 @@ export function statusNote({ status, error, checking }: Pick<BriefListItem, 'sta
 
 export const BRIEF_STEPS = ['writing', 'agents checking', 'publishing'] as const
 
-type Progressing = Pick<BriefListItem, 'status' | 'error' | 'checking' | 'startedAt' | 'publishAt' | 'publishBy'>
+type Progressing = BriefState & Pick<BriefListItem, 'startedAt' | 'publishAt' | 'publishBy'>
 
-function progressNote({ status, error, checking }: Pick<BriefListItem, 'status' | 'error' | 'checking'>): { step: number, note: string } | null {
+function progressNote({ status, error, checking, paused }: BriefState): { step: number, note: string } | null {
+  if (paused) return null
   if (status === 'pending') return { step: 0, note: error ? statusNote({ status, error })! : 'Waiting to start. Writing it usually takes a few minutes.' }
   if (status === 'running') return { step: 0, note: 'Being written, usually a few minutes.' }
   if (status !== 'checking') return null
@@ -70,7 +74,7 @@ export function briefProgress(brief: Progressing, timeZone: string, now = new Da
   return { ...at, times: [started, publishLine(brief, at.step === 2, timeZone, now)].filter(Boolean).join(' · ') || null }
 }
 
-type Followed = Pick<BriefListItem, 'id' | 'kind' | 'market' | 'status' | 'error' | 'checking'>
+type Followed = BriefState & Pick<BriefListItem, 'id' | 'kind' | 'market'>
 
 /** What a screen reader should hear after a refresh. Null when nothing changed, so a poll is silent. */
 export function progressNews(before: Followed, after: Followed): string | null {
@@ -138,10 +142,10 @@ export const SCORECARD_POLL_MS = 300_000
 type PolledCall = Pick<BriefCallView, 'action' | 'proposal' | 'standingSince' | 'ownerResponse'>
 
 export function detailPollMs(
-  brief: { status: BriefStatus, finishedAt: string | null, calls: PolledCall[] } | null | undefined,
+  brief: { status: BriefStatus, paused?: boolean, finishedAt: string | null, calls: PolledCall[] } | null | undefined,
   errorStatus: number | undefined, queueOrders = true, now = Date.now(),
 ): number | null {
-  if (errorStatus === 404) return null
+  if (errorStatus === 404 || brief?.paused) return null
   if (!brief || brief.status === 'pending' || brief.status === 'running' || brief.status === 'checking') return 30_000
   if (brief.calls.some(c => c.proposal?.status === 'pending' || c.proposal?.status === 'submitting')) return 30_000
   if (!queueOrders || brief.status !== 'complete' || !brief.finishedAt) return null

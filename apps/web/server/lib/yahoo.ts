@@ -284,7 +284,7 @@ const fetchFinancialMetrics = defineCachedFunction(
     const q = await yahoo.quoteSummary(yfSym, {
       modules: ['summaryDetail', 'defaultKeyStatistics', 'financialData', 'price', 'assetProfile'],
     })
-    if (!sameSymbol(q.price?.symbol, yfSym)) return EMPTY_METRICS(symbol)
+    if (!sameSymbol(q.price?.symbol, yfSym)) throw new Error(`Missing or mismatched Yahoo symbol for ${yfSym}`)
     const sd = q.summaryDetail
     const ks = q.defaultKeyStatistics
     const fd = q.financialData
@@ -321,12 +321,13 @@ const fetchFinancialMetrics = defineCachedFunction(
   },
   {
     name: 'yahoo',
+    // v7: v6 cached empty metrics for missing and mismatched symbols.
     // v6: v5 entries did not verify the returned symbol.
     // v5: v4 entries have no forward P/E, 52-week range or kind.
     // v4: v3 entries have no industry.
     // v3: v2 entries hold a mixed-currency P/S for cross-listed companies.
     // v2: v1 entries hold a null beta where it is now computed.
-    group: 'metrics-v6',
+    group: 'metrics-v7',
     maxAge: 60 * 60 * 6,
     swr: true,
     getKey: (symbol: string) => symbol,

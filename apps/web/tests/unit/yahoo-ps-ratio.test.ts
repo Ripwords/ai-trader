@@ -1,3 +1,4 @@
+import { stubNitroCache } from '../fixtures/nitro-cache'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const quoteSummary = vi.fn()
@@ -61,9 +62,12 @@ describe('getFinancialMetrics for a brief', () => {
   })
 
   it.each(['MSFT', 'NVDA.L', undefined])('discards figures when Yahoo returns %s for NVDA', async (symbol) => {
-    quoteSummary.mockResolvedValue({ ...summary('SPY', 'USD', 'USD', 10), price: { symbol, quoteType: 'EQUITY' } })
+    stubNitroCache()
+    quoteSummary.mockResolvedValueOnce({ ...summary('SPY', 'USD', 'USD', 10), price: { symbol, quoteType: 'EQUITY' } })
     const { getFinancialMetrics } = await import('../../server/lib/yahoo')
     expect(await getFinancialMetrics('US.NVDA')).toMatchObject({ market_cap: null, quote_type: null })
+    quoteSummary.mockResolvedValue(summary('NVDA', 'USD', 'USD', 10))
+    expect((await getFinancialMetrics('US.NVDA')).ps_ratio).toBe(10)
   })
 
   it('recognises the Yahoo spelling of a share class', async () => {

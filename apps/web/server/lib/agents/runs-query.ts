@@ -2,6 +2,7 @@ import { and, desc, eq, gte, inArray, max, ne, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { getDb } from '../../../db/client'
 import { agentRuns, agentDecisions, agentMessages, valuationSnapshots } from '../../../db/schema'
+import { isOwnerVerdict, type OwnerVerdict } from '../../../types/agents'
 import { buildRunVerdict, type RunVerdictResult } from './verdict'
 
 export interface ActiveRun { runId: string; symbol: string; startedAt: string | null }
@@ -181,7 +182,7 @@ const ValuationEvent = z.object({ status: z.enum(['ok', 'multiples_only', 'unava
 // The api serialises Decimals as strings.
 const Ratio = z.union([z.number(), z.string()]).nullable().transform(v => (v === null ? null : Number(v)))
 const SnapshotMultiples = z.object({ pe: Ratio, pb: Ratio, ps: Ratio, p_fcf: Ratio }).partial()
-const DecisionEvent = z.object({ owner_verdict: z.enum(['add', 'hold', 'trim', 'do-not-add']) })
+const DecisionEvent = z.object({ owner_verdict: z.custom<OwnerVerdict>(isOwnerVerdict) })
 
 const stateText = (...path: string[]) =>
   sql<string | null>`${agentRuns.finalState} #>> ${`{${path.join(',')}}`}`

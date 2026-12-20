@@ -55,13 +55,21 @@ function verdictOf(over: Partial<PersistedRun> = {}) {
 }
 
 describe('buildRunVerdict', () => {
+  it.each([
+    [0, true], [7 * 86_400_000, true], [7 * 86_400_000 + 1, false], [-1, false],
+  ] as const)('checks the exact seven-day window at %i ms', (elapsed, eligible) => {
+    const verdict = verdictOf({ finishedAt: new Date(NOW - elapsed) })
+    expect(verdict.within_7_days).toBe(eligible)
+    if (elapsed > 7 * 86_400_000) expect(verdict.age_days).toBeGreaterThan(7)
+  })
+
   it('identifies the run, its age and where the full text lives', () => {
     expect(verdictOf()).toMatchObject({
       runId: 'run-1',
       symbol: 'US.AMZN',
       status: 'complete',
       finishedAt: '2026-11-19T11:00:00.000Z',
-      age_days: 3,
+      age_days: 73 / 24,
       run_url: '/research/US.AMZN?run=run-1',
       rating: 'hold',
     })
@@ -263,7 +271,7 @@ describe('buildRunVerdict', () => {
   describe('runs without a verdict', () => {
     it('reports a running run by status alone', () => {
       expect(buildRunVerdict(run({ status: 'running', finishedAt: null, decision: null }), NOW)).toEqual({
-        runId: 'run-1', symbol: 'US.AMZN', status: 'running', finishedAt: null, age_days: null,
+        runId: 'run-1', symbol: 'US.AMZN', status: 'running', finishedAt: null, age_days: null, within_7_days: false,
         run_url: '/research/US.AMZN?run=run-1', rating: null, no_verdict_reason: 'the run is still in progress',
       })
     })

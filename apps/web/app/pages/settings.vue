@@ -159,11 +159,13 @@ async function removeProvider(provider: LlmProviderView): Promise<void> {
           <AgentsSettings :providers="providers" />
         </div>
 
-        <BriefsSettings v-else-if="tab === 'briefs'" />
         <NotificationsSettings v-else-if="tab === 'notifications'" />
         <TradingSettings v-else-if="tab === 'trading'" />
         <MemorySettings v-else-if="tab === 'memory'" />
-        <PromptsSettings v-else />
+        <PromptsSettings v-else-if="tab === 'prompts'" />
+        <KeepAlive>
+          <BriefsSettings v-if="tab === 'briefs'" />
+        </KeepAlive>
       </div>
     </main>
   </div>

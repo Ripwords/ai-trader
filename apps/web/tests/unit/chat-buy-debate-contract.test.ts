@@ -123,7 +123,7 @@ describe('research tools: buy-gate support', () => {
   it('names the verdict fields the two research tools return', () => {
     const tools = makeTools({} as ApiClient)
     for (const name of ['agents_debate', 'research_get']) {
-      for (const field of ['rating_cap', 'bull_case', 'bear_case', 'run_url', 'no_verdict_reason']) {
+      for (const field of ['trim/sell/do-not-add', 'within_7_days', 'rating_cap', 'bull_case', 'bear_case', 'run_url', 'no_verdict_reason']) {
         expect(tools[name]!.description, name).toContain(field)
       }
     }

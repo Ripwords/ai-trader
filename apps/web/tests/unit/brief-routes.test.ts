@@ -45,6 +45,14 @@ describe('GET /api/briefs', () => {
 })
 
 describe('GET /api/briefs/:id', () => {
+  it('marks only unclaimed briefs as paused when disabled', async () => {
+    settings.getBriefSettings.mockResolvedValue({ ...DEFAULT_BRIEF_SETTINGS, enabled: false })
+    read.getBriefDetail.mockResolvedValueOnce({ id: ID, status: 'pending' })
+    await expect(one(event({ _id: ID }))).resolves.toMatchObject({ paused: true })
+    read.getBriefDetail.mockResolvedValueOnce({ id: ID, status: 'checking' })
+    await expect(one(event({ _id: ID }))).resolves.not.toMatchObject({ paused: true })
+  })
+
   it('returns the brief, 404 for a missing one and 400 for a bad id', async () => {
     read.getBriefDetail.mockResolvedValueOnce({ id: ID })
     await expect(one(event({ _id: ID }))).resolves.toEqual({ id: ID, timezone: 'Europe/London' })

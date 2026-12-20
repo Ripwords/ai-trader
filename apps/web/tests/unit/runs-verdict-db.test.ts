@@ -145,7 +145,7 @@ describe.skipIf(!url)('run verdict queries (TEST_DATABASE_URL)', () => {
       })
 
       expect(await q.getRunVerdict(userId, runId, NOW)).toMatchObject({
-        runId, symbol: 'US.AMZN', status: 'complete', age_days: 3,
+        runId, symbol: 'US.AMZN', status: 'complete', age_days: 73 / 24, within_7_days: true,
         rating: 'hold',
         rating_cap: { original_rating: 'buy', reason: 'price > 2x fair value (margin of safety -55.0%)' },
         confidence: 33,

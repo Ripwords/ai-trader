@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onActivated, reactive, ref, watch } from 'vue'
 import { apiErrorMessage } from '~/lib/api-error'
 import { DEFAULT_BRIEF_SETTINGS, MARKETS, type BriefSettings, type Market } from '../../../types/briefs'
 
@@ -21,7 +21,11 @@ function load(s: BriefSettings) {
   draft.marketChoice = s.markets ? 'chosen' : 'held'
   draft.chosen = [...(s.markets ?? [])]
 }
-watch(data, (d) => { if (d) load(d.settings) }, { immediate: true })
+let visited = false
+onActivated(() => {
+  if (visited) void refresh()
+  visited = true
+})
 
 const KINDS = [
   { key: 'morning', label: 'Morning', description: 'Every day at the time you set. Covers every holding, and may bring one new idea.' },
@@ -66,6 +70,10 @@ const dirty = computed(() => {
 const canSave = computed(() => dirty.value && (timeValid.value || !timeShown.value) && (marketsValid.value || !marketsShown.value))
 
 const saving = ref(false)
+// Returning from Notifications refreshes the timezone without replacing the unsaved draft.
+watch(data, (d, previous) => {
+  if (d && (!previous || saving.value)) load(d.settings)
+}, { immediate: true })
 const saveMessage = ref<{ ok: boolean; text: string } | null>(null)
 async function save() {
   if (!canSave.value) return

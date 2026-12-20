@@ -50,6 +50,18 @@ describe('/internal/yahoo/fundamentals', () => {
     expect(bundle.mock.calls.length - calls).toBe(2)
   })
 
+  it('retries empty metrics even with history', async () => {
+    const { getFundamentalsBundle } = await import('../../server/lib/yahoo')
+    const bundle = vi.mocked(getFundamentalsBundle)
+    bundle.mockResolvedValueOnce({
+      symbol: 'NVDA', metrics: { symbol: 'NVDA', pe_ratio: null }, history: [{ period: '2024' }],
+      balance_sheet: null, cashflow: null, income_statement: null,
+    } as Awaited<ReturnType<typeof getFundamentalsBundle>>)
+    const event = makeEvent({ authorization: 'Bearer test-bearer-0123456789abcdef0123456789' }, { symbol: 'NVDA' })
+    await handler(event)
+    expect(await handler(event)).toMatchObject({ metrics: { pe_ratio: 50 } })
+  })
+
   it('caches a bundle with history', async () => {
     const yahoo = await import('../../server/lib/yahoo')
     const bundle = vi.mocked(yahoo.getFundamentalsBundle)

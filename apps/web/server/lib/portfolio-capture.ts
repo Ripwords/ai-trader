@@ -1,10 +1,7 @@
 import { capturePortfolioSnapshot, type CaptureResult } from './portfolio-history'
 import {
-  captureInvestmentSnapshot, withDeadline, type InvestmentCaptureResult, type SnapshotSource,
+  captureInvestmentSnapshot, type InvestmentCaptureResult, type SnapshotSource,
 } from './investment-history'
-
-// Ghostfolio can be slow and the broker reconnect loop has no client timeout.
-const NET_WORTH_READ_TIMEOUT_MS = 60_000
 
 export interface CombinedCaptureResult extends CaptureResult {
   investments: InvestmentCaptureResult | null
@@ -30,6 +27,6 @@ async function capture(source: SnapshotSource): Promise<CombinedCaptureResult> {
     console.warn('[capture-snapshot] investments layer not recorded:', investmentsError)
   }
 
-  const netWorth = await withDeadline(capturePortfolioSnapshot(source), NET_WORTH_READ_TIMEOUT_MS, 'net worth read')
+  const netWorth = await capturePortfolioSnapshot(source)
   return { ...netWorth, investments, investmentsError }
 }

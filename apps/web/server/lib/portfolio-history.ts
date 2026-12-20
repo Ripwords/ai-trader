@@ -118,7 +118,8 @@ export async function capturePortfolioSnapshot(source: SnapshotSource): Promise<
 
   // Raw (uncached) fetch on purpose — recorded history must never be stale.
   const { getFullPortfolio } = await import('./holdings')
-  const detail = buildSnapshotDetail(await getFullPortfolio())
+  const { withDeadline } = await import('./investment-history')
+  const detail = buildSnapshotDetail(await withDeadline(getFullPortfolio(), 60_000, 'net worth read'))
 
   const inserted = await db
     .insert(portfolioSnapshots)

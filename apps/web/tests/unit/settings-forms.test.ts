@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, useTemplateRef } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import SettingsPage from '../../app/pages/settings.vue'
 import BriefsSettings from '../../app/components/settings/BriefsSettings.vue'
 import NotificationsSettings from '../../app/components/settings/NotificationsSettings.vue'
 import { DEFAULT_BRIEF_SETTINGS } from '../../types/briefs'
@@ -83,5 +84,36 @@ describe('turning briefs off with an invalid field', () => {
     await toggle(w, 'Morning brief')
     await save(w).trigger('click')
     expect(put.mock.lastCall![1].body).toMatchObject({ morningTime: DEFAULT_BRIEF_SETTINGS.morningTime, kinds: { morning: false } })
+  })
+})
+
+it('keeps the brief draft and shows the saved timezone after visiting Notifications', async () => {
+  const route = reactive({ query: { tab: 'briefs' } })
+  let timezone = 'UTC'
+  const fetched = () => {
+    const data = ref({ settings: DEFAULT_BRIEF_SETTINGS, timezone })
+    return { data, pending: ref(false), error: ref(null), refresh: async () => {
+      data.value = { settings: DEFAULT_BRIEF_SETTINGS, timezone }
+    } }
+  }
+  for (const [key, value] of Object.entries({
+    computed, reactive, useTemplateRef, onMounted, useToast: () => ({}), useRoute: () => route,
+    useRouter: () => ({}), useFetch: fetched,
+  })) vi.stubGlobal(key, value)
+  const w = mount(SettingsPage, { global: {
+    components: { BriefsSettings },
+    stubs: { ...stubs, UTabs: true, PageHeader: true, NotificationsSettings: true, TradingSettings: true, MemorySettings: true, PromptsSettings: true },
+  } })
+  await w.get('input[type="time"]').setValue('08:30')
+  await toggle(w, 'Queue orders for approval')
+  route.query.tab = 'notifications'
+  await nextTick()
+  timezone = 'Asia/Tokyo'
+  route.query.tab = 'briefs'
+  await flushPromises()
+  expect(w.text()).toContain(timezone)
+  await save(w).trigger('click')
+  expect(put).toHaveBeenCalledWith('/api/settings/briefs', {
+    method: 'PUT', body: { ...DEFAULT_BRIEF_SETTINGS, morningTime: '08:30', queueOrders: false },
   })
 })

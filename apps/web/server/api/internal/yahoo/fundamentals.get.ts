@@ -14,7 +14,7 @@ export default defineEventHandler(async (event) => {
   if (cached) return cached
 
   const result = await getFundamentalsBundle(symbol)
-  // getHistorical returns [] when Yahoo fails; caching that would hide the data for a day.
-  if (result.history.length > 0) cacheSet(cacheKey, result)
+  // Failed metrics still carry the requested symbol, with every other field null.
+  if (result.history.length > 0 && Object.entries(result.metrics).some(([key, value]) => key !== 'symbol' && value != null)) cacheSet(cacheKey, result)
   return result
 })

@@ -367,7 +367,7 @@ describe.skipIf(!url)('brief store on Postgres', () => {
     expect((await listBriefPage(1, null, now)).latestId).toBe(low)
   })
 
-  it('ignores a morning brief that expired or lost its lease when one is asked for', async () => {
+  it('ignores expired mornings and reuses a manual brief after it loses its first lease', async () => {
     const morning = { ...slot, kind: 'morning' as const, market: null, slotKey: 'morning:old' }
     const open = async (at: Date) => (await listBriefPage(1, null, at)).active.map(b => b.id)
     await planBriefs({ due: [morning], expired: [] }, now)
@@ -385,7 +385,20 @@ describe.skipIf(!url)('brief store on Postgres', () => {
     expect(await open(leased)).toEqual([asked.id])
     expect(await requestMorningBrief('UTC', leased)).toEqual({ id: asked.id, added: false })
     expect(await open(running.leaseUntil!)).toEqual([])
-    expect((await requestMorningBrief('UTC', running.leaseUntil!)).added).toBe(true)
+    const retry = running.leaseUntil!
+    expect(await requestMorningBrief('UTC', retry)).toEqual({ id: asked.id, added: false })
+    expect(await open(retry)).toEqual([asked.id])
+    const recovered = (await claimBrief(retry))!
+    expect(recovered.id).toBe(asked.id)
+    expect(await finishBrief(recovered, result, async () => {}, retry)).toBe(true)
+    expect(await claimBrief(retry)).toBeNull()
+  })
+
+  it('allows a new manual brief after the last attempt loses its lease', async () => {
+    await requestMorningBrief('UTC', now)
+    const first = (await claimBrief(now))!
+    const second = (await claimBrief(first.leaseUntil!))!
+    expect((await requestMorningBrief('UTC', second.leaseUntil!)).added).toBe(true)
   })
 
   it('reads only the calls a brief made or that stood when it finished', async () => {

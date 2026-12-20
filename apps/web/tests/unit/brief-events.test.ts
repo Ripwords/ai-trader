@@ -62,9 +62,9 @@ it('shares a single read and keys events by exchange date', async () => {
     filings: vi.fn(async () => {}), insert: vi.fn(async () => 'inserted' as const),
   }
   const settings = DEFAULT_BRIEF_SETTINGS
-  await checkEvents({ ...settings, enabled: false }, now, deps)
-  await checkEvents({ ...settings, kinds: { ...settings.kinds, event: false } }, now, deps)
-  await checkEvents(settings, now, deps)
+  await checkEvents({ ...settings, enabled: false }, () => now, deps)
+  await checkEvents({ ...settings, kinds: { ...settings.kinds, event: false } }, () => now, deps)
+  await checkEvents(settings, () => now, deps)
   expect(deps.portfolio).toHaveBeenCalledOnce()
   expect(deps.insert).toHaveBeenCalledWith(expect.objectContaining({
     dueAt: now, slotKey: 'event:US.X:move:2026-03-09', localDate: '2026-03-09',
@@ -76,7 +76,7 @@ it('allows overnight SEC alerts without evaluating a price or reading volatility
   const weekend = new Date('2026-03-14T10:00Z')
   const volatility = vi.fn()
   const insert = vi.fn(async () => 'inserted' as const)
-  await checkEvents(DEFAULT_BRIEF_SETTINGS, weekend, {
+  await checkEvents(DEFAULT_BRIEF_SETTINGS, () => weekend, {
     portfolio: async () => ({ ...portfolio, positions: [position, { ...position, symbol: 'HK.Y' }] }),
     volatility,
     filings: async (symbols, emit) => {
@@ -101,7 +101,7 @@ it('cannot attribute a portfolio loss to closed markets or unknown prices', () =
 
 it('dates portfolio drawdowns by the active session', async () => {
   const insert = vi.fn(async () => 'inserted' as const)
-  await checkEvents(DEFAULT_BRIEF_SETTINGS, now, {
+  await checkEvents(DEFAULT_BRIEF_SETTINGS, () => now, {
     portfolio: async () => ({ ...portfolio, positions: [{ ...position, weight_pct: 100 }], total_day_change_pct: -5 }),
     volatility: async () => null, filings: async () => {}, insert,
   })
@@ -122,10 +122,10 @@ it('does not claim the filing interval on an unavailable or partially read portf
     portfolio: vi.fn(async () => ({ ...portfolio, unread_accounts: ['missing'] })).mockRejectedValueOnce(new Error('offline')),
     volatility: async () => 2, filings: vi.fn(), insert: vi.fn(), claim,
   }
-  await expect(checkEvents(DEFAULT_BRIEF_SETTINGS, now, deps)).rejects.toThrow('offline')
-  await checkEvents(DEFAULT_BRIEF_SETTINGS, now, deps)
+  await expect(checkEvents(DEFAULT_BRIEF_SETTINGS, () => now, deps)).rejects.toThrow('offline')
+  await checkEvents(DEFAULT_BRIEF_SETTINGS, () => now, deps)
   expect(claim).not.toHaveBeenCalled()
   expect(deps.filings).not.toHaveBeenCalled()
-  await checkEvents(DEFAULT_BRIEF_SETTINGS, now, { ...deps, portfolio: async () => portfolio })
+  await checkEvents(DEFAULT_BRIEF_SETTINGS, () => now, { ...deps, portfolio: async () => portfolio })
   expect(claim).toHaveBeenCalledOnce()
 })

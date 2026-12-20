@@ -19,18 +19,12 @@ export default defineEventHandler((event) => {
   // authed shell to an anonymous visitor.
   if (path.startsWith('/_')) return
   const token = getCookie(event, 'session')
-  if (!token) {
-    if (path.startsWith('/api')) {
-      throw createError({ statusCode: 401, statusMessage: 'unauthenticated' })
-    }
-    return sendRedirect(event, '/login')
-  }
-  const sess = verifySession(token, useRuntimeConfig().sessionSecret)
+  const sess = token && verifySession(token, useRuntimeConfig().sessionSecret)
   if (!sess) {
     if (path.startsWith('/api')) {
-      throw createError({ statusCode: 401, statusMessage: 'invalid session' })
+      throw createError({ statusCode: 401, statusMessage: token ? 'invalid session' : 'unauthenticated' })
     }
-    return sendRedirect(event, '/login')
+    return sendRedirect(event, `/login?redirect=${encodeURIComponent(url)}`)
   }
   event.context.session = sess
 })

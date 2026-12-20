@@ -1,16 +1,30 @@
 <script setup lang="ts">
 definePageMeta({ layout: false })
 
+const route = useRoute()
 const password = ref('')
 const error = ref<string | null>(null)
 const loading = ref(false)
+
+function returnPath(value: unknown): string {
+  if (typeof value !== 'string' || !value.startsWith('/')) return '/'
+  try {
+    const decoded = decodeURIComponent(value)
+    if (decoded.startsWith('//') || /[\\\p{Cc}]/u.test(decoded)) return '/'
+    const path = new URL(decoded, window.location.origin).pathname
+    if (path.startsWith('//') || /^\/login\/*$/i.test(path)) return '/'
+    return value
+  } catch {
+    return '/'
+  }
+}
 
 async function submit() {
   error.value = null
   loading.value = true
   try {
     await $fetch('/api/login', { method: 'POST', body: { password: password.value } })
-    await navigateTo('/')
+    await navigateTo(returnPath(route.query.redirect))
   } catch (e: unknown) {
     error.value = (e as { statusMessage?: string })?.statusMessage ?? 'login failed'
   } finally {

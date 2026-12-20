@@ -47,8 +47,11 @@ export default defineEventHandler(async (event) => {
     await ensureAgentsMigrated()
     jobs = await getJobAssignments()
   }
-  const deep = await getAgent(pinned?.deep ?? jobs?.debate_deep ?? '')
-  const fast = await getAgent(pinned?.fast ?? jobs?.debate_fast ?? '')
+  const deepId = pinned?.deep ?? jobs?.debate_deep
+  const fastId = pinned?.fast ?? jobs?.debate_fast
+  if (!deepId || !fastId) throw notConfigured()
+  const deep = await getAgent(deepId)
+  const fast = await getAgent(fastId)
   if (!deep || !fast) {
     throw notConfigured(pinned
       ? 'An agent this debate started with was deleted, so it cannot resume. Start a new run.'
