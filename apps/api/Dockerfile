@@ -11,6 +11,11 @@ RUN --mount=type=cache,target=/root/.cache/uv \
         --prune backtrader -o requirements.txt > /dev/null && \
     uv venv && uv pip sync --require-hashes --link-mode=copy requirements.txt
 
+# Cache bytecode for startup dependencies without rebuilding them on app edits.
+RUN --network=none \
+    env -u PYTHONDONTWRITEBYTECODE LITELLM_LOCAL_MODEL_COST_MAP=True \
+    .venv/bin/python -c "import uvicorn, fastapi, asyncpg, langgraph.checkpoint.postgres.aio, tradingagents"
+
 FROM base
 COPY --from=dependencies /app/.venv ./.venv
 
