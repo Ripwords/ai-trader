@@ -4,6 +4,7 @@ import { Chat } from '@ai-sdk/vue'
 import { onMounted, ref, watch } from 'vue'
 import { isPartStreaming } from '@nuxt/ui/utils/ai'
 import ConfirmModal from '~/components/settings/ConfirmModal.vue'
+import { Comark, warmComark } from '~/lib/comark'
 import { askConfirm } from '~/lib/confirm'
 import { loadPythonHighlighter } from '~/lib/python-highlighter'
 import type { AlgoSizingMode } from '../../../server/llm/http'
@@ -135,8 +136,11 @@ function proposedConfigEntries(part: unknown): Array<[keyof ProposedConfig, unkn
     .map(k => [k, out[k]] as [keyof ProposedConfig, unknown])
 }
 
-// Warm the highlighter for the per-block previews before the first reply.
-onMounted(() => { void loadPythonHighlighter() })
+// Warm what the first reply renders with.
+onMounted(() => {
+  void loadPythonHighlighter()
+  void warmComark()
+})
 
 // --- Per code-block state -----------------------------------------------
 
