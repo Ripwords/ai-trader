@@ -10,7 +10,7 @@ MODELS: dict[tuple[str, str], dict[str, float]] = {
     ("google", "gemini-2.5-pro"): {"input_per_1m": 1.25, "output_per_1m": 5.00},
     ("google", "gemini-2.5-flash"): {"input_per_1m": 0.075, "output_per_1m": 0.30},
     # The peak cache-miss rates. DeepSeek charges half off peak and far less for
-    # cached input, but these feed a cost cap, which should overcount. The web
+    # cached input, but these feed the daily limit, which should overcount. The web
     # table (apps/web/server/lib/model-pricing.ts) has the same two rates, plus
     # the cached rate and the hours that its usage estimate needs. Read from
     # https://api-docs.deepseek.com/quick_start/pricing on 2026-12-25.

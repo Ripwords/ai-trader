@@ -65,4 +65,29 @@ describe.skipIf(!url)('usage summary (TEST_DATABASE_URL)', () => {
     const s = await repo.getLlmUsageSummary(userId, 'UTC')
     expect(s.totals.allTime.totalTokens).toBe(4_000_000_000)
   })
+
+  it('sums today\'s paid spend: web calls and debates, never plan calls', async () => {
+    const run = { userId, symbol: 'US.AMZN', tradeDate: '2026-10-31', config: {} }
+    await db.insert(schema.llmUsage).values([
+      call(),
+      call({ billing: 'plan', estimatedCostUsd: null, inputTokens: 1_000_000 }),
+      call({ ts: new Date(Date.now() - 49 * 3600_000), estimatedCostUsd: '3' }),
+    ])
+    await db.insert(schema.agentRuns).values([
+      { ...run, status: 'complete', costUsd: '0.4000' },
+      // Resumed: what the first attempt cost is already spent.
+      { ...run, symbol: 'US.NVDA', status: 'running', costUsd: '0.2000' },
+      { ...run, symbol: 'US.MSFT', status: 'running' },
+    ])
+    expect(await repo.getApiSpendToday('UTC')).toBeCloseTo(0.61, 6)
+  })
+
+  it('charges a paid call with no known price at the fallback rate', async () => {
+    await db.insert(schema.llmUsage).values(call({ estimatedCostUsd: null, inputTokens: 100_000, outputTokens: 10_000 }))
+    expect(await repo.getApiSpendToday('UTC')).toBeCloseTo(1.5 + 0.75, 6)
+  })
+
+  it('counts nothing as zero', async () => {
+    expect(await repo.getApiSpendToday('Asia/Kuala_Lumpur')).toBe(0)
+  })
 })

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import date
 from typing import Any
 
@@ -11,7 +13,6 @@ from httpx import ASGITransport, AsyncClient
 from langchain_core.messages import AIMessage
 
 from app.services.agents.run_context import RunContext
-from tests.agents.test_router_sync import _FakePool
 
 STORED_CONFIG = {
     "company_name": "NVIDIA Corporation",
@@ -24,13 +25,17 @@ STORED_CONFIG = {
 }
 
 
-class _RowPool(_FakePool):
-    def __init__(self, config: Any) -> None:
-        super().__init__()
-        self._config = config
-        self._conn.fetchrow = self._fetchrow  # type: ignore[attr-defined]
+class _RowPool:
+    """A pool whose only row is the stored run."""
 
-    async def _fetchrow(self, query: str, *args: Any) -> dict[str, Any]:
+    def __init__(self, config: Any) -> None:
+        self._config = config
+
+    @asynccontextmanager
+    async def acquire(self) -> AsyncIterator[_RowPool]:
+        yield self
+
+    async def fetchrow(self, query: str, *args: Any) -> dict[str, Any]:
         return {"symbol": "NVDA", "trade_date": date(2026, 1, 5), "config": self._config}
 
 

@@ -25,7 +25,7 @@ def request_stub(monkeypatch):
 async def fresh(request, run_id):
     return await agents.run_agents(
         RunRequest(symbol="AMD", company_name="AMD", run_id=run_id),
-        request, "Bearer test-bearer", None,
+        request, "Bearer test-bearer",
     )
 
 

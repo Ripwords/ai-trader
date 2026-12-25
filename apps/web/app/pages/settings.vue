@@ -1,8 +1,9 @@
 <script setup lang="ts">
-/* Hallmark · genre: modern-minimal · macrostructure: page header, tabs (models: providers list with modal editor, plan sign-ins, agents with modal editor, job assignments; briefs: schedule, markets, order queue; notifications; trading: debate proposals; memory: saved facts list with modal editor; prompts: grouped editable prompts) · design-system: design.md · designed-as-app */
+/* Hallmark · genre: modern-minimal · macrostructure: page header, tabs (models: providers list with modal editor, daily spending limit, plan sign-ins, agents with modal editor, job assignments; briefs: schedule, markets, order queue; notifications; trading: debate proposals; memory: saved facts list with modal editor; prompts: grouped editable prompts) · design-system: design.md · designed-as-app */
 import ConfirmModal from '~/components/settings/ConfirmModal.vue'
 import ProviderFormModal from '~/components/settings/ProviderFormModal.vue'
 import AgentsSettings from '~/components/settings/AgentsSettings.vue'
+import SpendingSettings from '~/components/settings/SpendingSettings.vue'
 import { settingsErrorMessage } from '../../composables/providerForm'
 import { SETTINGS_TABS, parseSettingsTab, type SettingsTab } from '../utils/settings-view'
 import {
@@ -155,6 +156,8 @@ async function removeProvider(provider: LlmProviderView): Promise<void> {
               </li>
             </ul>
           </section>
+
+          <SpendingSettings />
 
           <AgentsSettings :providers="providers" />
         </div>

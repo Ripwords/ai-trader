@@ -10,7 +10,6 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from app.services.agents.heartbeat import HEARTBEAT, with_heartbeats
-from tests.agents.test_router_sync import _FakePool
 
 
 async def _slow(items: list[str], delay: float):
@@ -95,7 +94,6 @@ async def test_run_stream_emits_heartbeat_lines_while_a_node_is_slow(
     monkeypatch.setattr(graph_mod, "build_graph", lambda opend_client, **kw: object())
 
     app = create_app()
-    app.state.pg_pool = _FakePool()
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         async with c.stream(
             "POST", "/agents/run", json={"symbol": "NVDA"},
@@ -127,7 +125,6 @@ async def test_graph_build_failure_still_ends_with_error_and_run_end(
     monkeypatch.setattr(graph_mod, "build_graph", broken_build)
 
     app = create_app()
-    app.state.pg_pool = _FakePool()
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         async with c.stream(
             "POST", "/agents/run", json={"symbol": "NVDA", "company_name": "NVIDIA"},

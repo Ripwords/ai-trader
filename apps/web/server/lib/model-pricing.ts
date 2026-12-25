@@ -42,6 +42,9 @@ export function isDeepseekPeak(at: Date): boolean {
   return day >= 1 && day <= 5 && ((hour >= 1 && hour < 4) || (hour >= 6 && hour < 10))
 }
 
+/** Charged against the daily limit for a model missing below. High on purpose: an unknown model must not slip past it. */
+export const FALLBACK_RATE: ModelRate = { input_per_1m: 15, output_per_1m: 75 }
+
 export const MODEL_PRICING = {
   'anthropic/claude-sonnet-4-6':         { input_per_1m: 3.00,  output_per_1m: 15.00 },
   'anthropic/claude-opus-4-7':           { input_per_1m: 15.00, output_per_1m: 75.00 },

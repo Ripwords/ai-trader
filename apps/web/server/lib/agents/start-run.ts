@@ -100,7 +100,6 @@ export async function startAgentRun(body: AgentsRunBody, reserve?: Reserve): Pro
     headers: {
       authorization: `Bearer ${internalBearer}`,
       'content-type': 'application/json',
-      'x-user-id': userId,
     },
     body: JSON.stringify({
       symbol,

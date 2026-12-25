@@ -2,7 +2,7 @@ import type { LanguageModelV2, LanguageModelV2CallOptions, LanguageModelV2Stream
 import { AgentUnavailableError } from './runner-client'
 
 export interface BackupState {
-  /** The backup answered: the primary was at its limit, signed out or unreachable. */
+  /** The backup answered: the primary was at a limit, signed out or unreachable. */
   used: boolean
   /** Why the primary could not answer, when it could not. */
   reason: AgentUnavailableError | null

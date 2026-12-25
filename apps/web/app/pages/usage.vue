@@ -3,6 +3,7 @@
 
 definePageMeta({ section: 'usage' })
 import { computed } from 'vue'
+import type { AiSpendToday } from '../../types/ai-spending'
 import { formatUsdCost as formatUsd, withUnpriced } from '../utils/usage-view'
 
 useHead({ title: 'usage' })
@@ -49,6 +50,7 @@ interface UsageResponse {
     bySource: BreakdownRow[]
   }
   recent: UsageRow[]
+  spendToday: AiSpendToday
   dataQuotas: {
     alphaVantage: {
       date: string
@@ -130,6 +132,10 @@ function sourceColor(source: string): string {
               <StatTile label="all time" :value="formatUsd(data.summary.totals.allTime.estimatedCostUsd)" :sub="callsAndTokens(data.summary.totals.allTime)" />
               <StatTile label="tokens" :value="formatTokens(data.summary.totals.month.totalTokens)" sub="last 30 days" />
             </div>
+            <p class="border-t hairline pt-4 text-sm" :class="data.spendToday.spentUsd >= data.spendToday.limitUsd ? 'text-[var(--tape-down)]' : 'text-[var(--paper-2)]'">
+              {{ formatUsd(data.spendToday.spentUsd) }} counted towards today's {{ formatUsd(data.spendToday.limitUsd) }} limit.
+              <NuxtLink to="/settings" class="underline underline-offset-2 hover:text-[var(--accent)]">Change the limit</NuxtLink>
+            </p>
           </section>
 
           <!-- Free data-provider budgets (requests, not dollars) -->

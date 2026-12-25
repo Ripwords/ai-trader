@@ -58,7 +58,6 @@ export default defineEventHandler(async (event) => {
     method: 'POST',
     headers: {
       authorization: `Bearer ${internalBearer}`,
-      'x-user-id': userId,
     },
   }).catch(() => null)
 

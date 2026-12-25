@@ -70,8 +70,7 @@ services:
       # TradingAgents pipeline — LangChain/LangGraph multi-agent debate.
       # WEB_INTERNAL_BASE_URL is the sibling Nuxt container's /internal/* mount
       # (Yahoo, news search, pricing, and the models chosen in Settings with
-      # their keys). Cost cap is a hard $/day ceiling.
-      AGENTS_DAILY_COST_USD_CAP: ${AGENTS_DAILY_COST_USD_CAP:-5.00}
+      # their keys). Web also enforces the daily spending limit.
       WEB_INTERNAL_BASE_URL: http://web:3000
       # The api segfaults now and then in native code inside a worker thread
       # (dmesg: "segfault at 8 ip 0000000000000008"). This makes Python print

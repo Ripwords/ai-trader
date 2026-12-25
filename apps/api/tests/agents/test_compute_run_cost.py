@@ -3,7 +3,7 @@
 The invariant under test: a run with non-zero token usage must NEVER be
 priced at $0.00. An unknown model, a provider with no pricing table, or a
 run that never fetched its models falls back to conservative (env-overridable)
-rates instead of silently free-riding under the daily cap.
+rates instead of silently free-riding under the daily limit.
 """
 
 from __future__ import annotations

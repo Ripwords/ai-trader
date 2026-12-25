@@ -11,7 +11,6 @@ from httpx import ASGITransport, AsyncClient
 
 from app.services.agents import graph as graph_mod
 from app.services.agents import stub as stub_mod
-from tests.agents.test_router_sync import _FakePool
 
 
 def test_not_installed_without_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -34,7 +33,6 @@ async def test_stubbed_run_streams_a_decision(monkeypatch: pytest.MonkeyPatch) -
     assert stub_mod.install_stub_if_enabled() is True
 
     app = create_app()
-    app.state.pg_pool = _FakePool()
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         async with c.stream(
             "POST", "/agents/run", json={"symbol": "NVDA", "company_name": "NVIDIA"},

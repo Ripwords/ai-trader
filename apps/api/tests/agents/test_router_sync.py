@@ -13,44 +13,6 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 
-class _FakeConn:
-    """Minimal asyncpg-connection stand-in for the cost-cap fetchval."""
-
-    def __init__(self, spent: float, calls: list | None = None) -> None:
-        self._spent = spent
-        self._calls = calls
-
-    async def fetchval(self, query: str, *args) -> float:
-        if self._calls is not None:
-            self._calls.append((query, args))
-        return self._spent
-
-
-class _FakeAcquireCtx:
-    def __init__(self, conn: _FakeConn) -> None:
-        self._conn = conn
-
-    async def __aenter__(self) -> _FakeConn:
-        return self._conn
-
-    async def __aexit__(self, *a) -> None:
-        return None
-
-
-class _FakePool:
-    """Fake asyncpg pool reporting a fixed daily spend.
-
-    Runs now hard-require a pool (fail-closed cost cap), so every test that
-    exercises the happy path attaches one of these to ``app.state.pg_pool``.
-    """
-
-    def __init__(self, spent: float = 0.0, calls: list | None = None) -> None:
-        self._conn = _FakeConn(spent, calls)
-
-    def acquire(self) -> _FakeAcquireCtx:
-        return _FakeAcquireCtx(self._conn)
-
-
 @pytest.mark.asyncio
 async def test_unauthorized() -> None:
     from app.main import create_app
@@ -103,7 +65,6 @@ async def test_streams_canned_events(monkeypatch: pytest.MonkeyPatch) -> None:
 
     headers = {"authorization": f"Bearer {os.environ['INTERNAL_BEARER']}"}
     app = create_app()
-    app.state.pg_pool = _FakePool()
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         async with c.stream(
@@ -141,7 +102,6 @@ async def test_emits_error_event_on_run_failure(monkeypatch: pytest.MonkeyPatch)
 
     headers = {"authorization": "Bearer test-bearer"}
     app = create_app()
-    app.state.pg_pool = _FakePool()
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         async with c.stream(
@@ -214,180 +174,6 @@ async def test_resume_returns_503_when_db_pool_missing(
             headers=headers,
         )
         assert r.status_code == 503
-
-
-@pytest.mark.asyncio
-async def test_run_aborts_when_daily_cap_exceeded(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """When ``assert_under_daily_cap`` raises, the run never reaches the graph.
-
-    The router pulls a connection from ``app.state.pg_pool`` and calls
-    ``assert_under_daily_cap`` *before* invoking ``run_graph``. We stub the
-    pool with a fake whose acquired connection's ``fetchval`` returns a value
-    above the cap, then assert the response stream is exactly run-start /
-    error / run-end (no node-start, no decision).
-    """
-    monkeypatch.setenv("INTERNAL_BEARER", "test-bearer")
-    monkeypatch.setenv("AGENTS_DAILY_COST_USD_CAP", "5.00")
-
-    from app.main import create_app
-    from app.services.agents import graph as graph_mod
-    from app.settings import get_settings
-
-    get_settings.cache_clear()
-
-    async def boom_run(*_a, **_kw):
-        raise AssertionError("run_graph must not be called when cap is exceeded")
-        yield  # pragma: no cover  # makes it an async generator
-
-    def fake_build_graph(opend_client, **kwargs):
-        raise AssertionError("build_graph must not be called when cap is exceeded")
-
-    monkeypatch.setattr(graph_mod, "run_graph", boom_run)
-    monkeypatch.setattr(graph_mod, "build_graph", fake_build_graph)
-
-    app = create_app()
-    app.state.pg_pool = _FakePool(spent=5.50)  # over the 5.00 cap
-
-    headers = {"authorization": "Bearer test-bearer"}
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://t") as c:
-        async with c.stream(
-            "POST",
-            "/agents/run",
-            json={"symbol": "NVDA"},
-            headers={**headers, "x-user-id": "00000000-0000-0000-0000-0000000000aa"},
-        ) as r:
-            assert r.status_code == 200
-            lines = [
-                json.loads(line) async for line in r.aiter_lines() if line.strip()
-            ]
-
-    types = [e["type"] for e in lines]
-    assert types[0] == "run-start"
-    assert types[-1] == "run-end"
-    assert any(
-        e["type"] == "error" and "daily cap exceeded" in e["message"] for e in lines
-    )
-    # No node-start / decision should have been emitted.
-    assert not any(e["type"] in ("node-start", "decision") for e in lines)
-
-
-@pytest.mark.asyncio
-async def test_run_proceeds_when_under_daily_cap(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Sanity-check: when ``fetchval`` is under cap, the graph runs normally."""
-    monkeypatch.setenv("INTERNAL_BEARER", "test-bearer")
-    monkeypatch.setenv("AGENTS_DAILY_COST_USD_CAP", "5.00")
-
-    from app.main import create_app
-    from app.services.agents import graph as graph_mod
-    from app.settings import get_settings
-
-    get_settings.cache_clear()
-
-    async def fake_run_graph(*_a, **_kw):
-        yield {
-            "metadata": {"langgraph_node": "trader", "node_finished": True},
-            "values": {
-                "decision": {
-                    "rating": "buy",
-                    "confidence": 70,
-                    "rationale": "ok",
-                }
-            },
-        }
-
-    def fake_build_graph(opend_client, **kwargs):
-        return object()
-
-    monkeypatch.setattr(graph_mod, "run_graph", fake_run_graph)
-    monkeypatch.setattr(graph_mod, "build_graph", fake_build_graph)
-
-    app = create_app()
-    app.state.pg_pool = _FakePool(spent=0.50)
-
-    headers = {"authorization": "Bearer test-bearer"}
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://t") as c:
-        async with c.stream(
-            "POST",
-            "/agents/run",
-            json={"symbol": "NVDA"},
-            headers={**headers, "x-user-id": "00000000-0000-0000-0000-0000000000bb"},
-        ) as r:
-            assert r.status_code == 200
-            lines = [
-                json.loads(line) async for line in r.aiter_lines() if line.strip()
-            ]
-
-    assert any(e["type"] == "decision" for e in lines)
-    assert lines[-1]["type"] == "run-end"
-
-
-@pytest.mark.asyncio
-async def test_run_refuses_with_503_when_pool_missing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """No asyncpg pool means the daily cost cap can't be checked. Fail
-    closed: refuse to start the run rather than running uncapped."""
-    monkeypatch.setenv("INTERNAL_BEARER", "test-bearer")
-
-    from app.main import create_app
-    from app.settings import get_settings
-
-    get_settings.cache_clear()
-
-    headers = {"authorization": "Bearer test-bearer"}
-    transport = ASGITransport(app=create_app())
-    async with AsyncClient(transport=transport, base_url="http://t") as c:
-        r = await c.post("/agents/run", json={"symbol": "NVDA"}, headers=headers)
-        assert r.status_code == 503
-
-
-@pytest.mark.asyncio
-async def test_missing_user_id_enforces_global_cap(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Without x-user-id the cap is enforced against the global bucket —
-    the run must still be blocked when the summed spend is over cap."""
-    monkeypatch.setenv("INTERNAL_BEARER", "test-bearer")
-    monkeypatch.setenv("AGENTS_DAILY_COST_USD_CAP", "5.00")
-
-    from app.main import create_app
-    from app.services.agents import graph as graph_mod
-    from app.settings import get_settings
-
-    get_settings.cache_clear()
-
-    def fake_build_graph(opend_client, **kwargs):
-        raise AssertionError("build_graph must not be called when cap is exceeded")
-
-    monkeypatch.setattr(graph_mod, "build_graph", fake_build_graph)
-
-    calls: list = []
-    app = create_app()
-    app.state.pg_pool = _FakePool(spent=9.99, calls=calls)
-
-    headers = {"authorization": "Bearer test-bearer"}  # NO x-user-id
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://t") as c:
-        async with c.stream(
-            "POST", "/agents/run", json={"symbol": "NVDA"}, headers=headers
-        ) as r:
-            assert r.status_code == 200
-            lines = [
-                json.loads(line) async for line in r.aiter_lines() if line.strip()
-            ]
-
-    assert any(
-        e["type"] == "error" and "daily cap exceeded" in e["message"] for e in lines
-    )
-    # The spend query ran without a user filter (global bucket).
-    assert calls and "user_id" not in calls[0][0]
-    assert calls[0][1] == ()
 
 
 @pytest.mark.asyncio
@@ -465,7 +251,6 @@ async def test_run_end_carries_accumulated_token_totals(
 
     headers = {"authorization": "Bearer test-bearer"}
     app = create_app()
-    app.state.pg_pool = _FakePool()
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         async with c.stream(

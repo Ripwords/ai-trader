@@ -220,7 +220,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Open the algo DB pool, the agents pool, and start the scheduler.
 
     The agents pool (``app.state.pg_pool``) is separate from ``algo_repo``'s
-    pool so the agents router's cost-cap and status queries can fail
+    pool so the agents router's queries can fail
     independently of algo persistence; both share ``settings.DATABASE_URL``.
 
     Additionally, when ``DATABASE_URL`` is set, we open a small psycopg pool

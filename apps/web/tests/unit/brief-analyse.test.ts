@@ -19,6 +19,7 @@ const runner = vi.hoisted(() => ({ startTurn: vi.fn(), resumeTurn: vi.fn(), canc
 vi.mock('../../server/llm/runner-client', async original => ({ ...await original<object>(), ...runner }))
 
 const { AgentUnavailableError } = await import('../../server/llm/runner-client')
+const { dailyLimitMessage } = await import('../../server/llm/spend-limit')
 const { analyse, renderDossier } = await import('../../server/lib/briefs/analyse')
 const EXCLUDED = ['value_stock', 'investment_research', 'investment_portfolio', 'investment_performance', 'portfolio_performance', 'holdings_context', 'planning_get']
 const { gather } = await import('../../server/lib/briefs/gather')
@@ -851,6 +852,11 @@ describe('produceBrief', () => {
     it('with what Codex says about its limit, and without its link', async () => {
       expect(await failing(new AgentUnavailableError('limit', 'Codex reached its plan limit. You\'ve hit your usage limit. Visit https://chatgpt.com/x or try again at 3:45 PM.'))).toBe('Codex reached its plan limit (try again at 3:45 PM), so nothing was analysed.')
       expect(await failing(new AgentUnavailableError('limit', 'Codex reached its plan limit. Rate limit.'))).toBe('Codex reached its plan limit, so nothing was analysed.')
+    })
+    it('with the daily spending limit, not a plan limit', async () => {
+      const why = await failing(new AgentUnavailableError('budget', dailyLimitMessage(5)))
+      expect(why).toBe(`${dailyLimitMessage(5)} Nothing was analysed.`)
+      expect(why).not.toMatch(/plan limit/)
     })
     it('when it is signed out or cannot be reached', async () => {
       expect(await failing(new AgentUnavailableError('signed-out', 'Codex is signed out. Sign in again under Settings → models.'))).toMatch(/Codex is signed out.*Settings/)
