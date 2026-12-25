@@ -60,6 +60,8 @@ export default defineNuxtConfig({
     experimental: { websocket: true, tasks: true },
     // The node server sends public files as they are on disk; build the .gz and .br copies once.
     compressPublicAssets: { gzip: true, brotli: true },
+    // Bundled because Node re-reads drizzle's 177 KB package.json for each of its files at boot.
+    externals: { inline: ['drizzle-orm'] },
     // Background jobs (server/tasks/**). Nitro's node server runs these on
     // croner inside the server process and never starts a task that is still
     // running; each job also records a heartbeat Settings shows.
