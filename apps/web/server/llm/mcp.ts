@@ -23,6 +23,20 @@ let _failedAt: number | null = null
 const CONNECT_TIMEOUT_MS = 3_000
 const FAILED_CONNECT_TTL_MS = 60_000
 
+async function loadSdk() {
+  const [{ Client }, { StreamableHTTPClientTransport }] = await Promise.all([
+    import('@modelcontextprotocol/sdk/client/index.js'),
+    import('@modelcontextprotocol/sdk/client/streamableHttp.js'),
+  ])
+  return { Client, StreamableHTTPClientTransport }
+}
+
+/** Loads the MCP client if Ghostfolio is set up, so a deadline on connecting need not cover it. Never rejects. */
+export async function warmGhostfolio(): Promise<void> {
+  if (!process.env.GHOSTFOLIO_MCP_URL || !process.env.GHOSTFOLIO_MCP_BEARER) return
+  await loadSdk().catch(() => {}) // getClient reports it
+}
+
 async function getClient(): Promise<Client | null> {
   if (_client) return _client
   if (_connecting) return _connecting
@@ -34,10 +48,7 @@ async function getClient(): Promise<Client | null> {
     let client: Client | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
-      const [{ Client }, { StreamableHTTPClientTransport }] = await Promise.all([
-        import('@modelcontextprotocol/sdk/client/index.js'),
-        import('@modelcontextprotocol/sdk/client/streamableHttp.js'),
-      ])
+      const { Client, StreamableHTTPClientTransport } = await loadSdk()
       client = new Client({ name: 'ai-trader', version: '0.1.0' }, { capabilities: {} })
       const transport = new StreamableHTTPClientTransport(new URL(url), {
         requestInit: { headers: { Authorization: `Bearer ${bearer}` } },
