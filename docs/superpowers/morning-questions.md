@@ -1,6 +1,6 @@
 # Optimisation pass, 2026-12-25
 
-Branch `perf/deep-optimisation`. Nothing was pushed or deployed.
+Branch `perf/deep-optimisation`, merged to `main` as `e606be0` and deployed to production on 2026-12-25.
 
 ## Decisions made without asking
 
@@ -12,12 +12,12 @@ Branch `perf/deep-optimisation`. Nothing was pushed or deployed.
 | Remove chainlit, textual, fire and backtrader from the API image | Nothing in the API uses them | Restore the old `apps/api/Dockerfile` |
 | Check Postgres and Redis every 30 s once they are up | Each check starts a process on a small server | Revert `83a8840` |
 | Check Postgres over TCP | The old check passed during first-time setup, before the real server was up | Revert `16007d5` |
-| Leave Docker's build cache alone although the laptop's Docker disk is full | Other projects share it | Not applicable |
+| Leave Docker's build cache alone until asked | Other projects share it. Cleared on 2026-12-25 with approval | Not applicable |
 
 ## Questions
 
-1. May the Docker build cache be pruned? The final API and web images were not rebuilt from the finished branch because the disk is full.
-2. Should this be merged and deployed? No timing has been taken on the production server.
+1. May the Docker build cache be pruned? **Yes.** Cleared, and all four images were rebuilt from the finished branch.
+2. Should this be merged and deployed? **Yes.** Done. The images it replaced are tagged `before-perf` on the server.
 
 ## Before deploying
 
