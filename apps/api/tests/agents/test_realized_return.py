@@ -213,3 +213,44 @@ def test_bar_date_returns_none_for_missing_or_malformed() -> None:
     assert _bar_date({}) is None
     assert _bar_date({"time_key": ""}) is None
     assert _bar_date({"time_key": "not-a-date"}) is None
+
+
+def _weekdays(start: date, closes: list[float]) -> list[dict]:
+    out: list[dict] = []
+    d = start
+    for c in closes:
+        while d.weekday() > 4:
+            d += timedelta(days=1)
+        out.append({"time_key": d.isoformat(), "close": c})
+        d += timedelta(days=1)
+    return out
+
+
+@pytest.mark.asyncio
+async def test_horizon_counts_trading_days() -> None:
+    """Friday 1 May + 7 trading days is Tuesday 12 May, not Friday 8 May."""
+    opend = AsyncMock()
+
+    async def kline(ticker: str, ktype: str, num: int) -> list[dict]:
+        if ticker == "NVDA":
+            return _weekdays(date(2026, 5, 1), [100, 1, 1, 1, 1, 1, 1, 110, 1])
+        return _weekdays(date(2026, 5, 1), [100, 1, 1, 1, 1, 1, 1, 102, 1])
+
+    opend.get_kline.side_effect = kline
+    res = await compute_realized_return(
+        opend=opend, symbol="NVDA", trade_date=date(2026, 5, 1), rating="buy", horizon_days=7)
+    assert res.realized_return == pytest.approx(10.0)
+    assert res.alpha == pytest.approx(8.0)
+
+
+@pytest.mark.asyncio
+async def test_a_horizon_that_has_not_passed_is_not_graded() -> None:
+    opend = AsyncMock()
+
+    async def kline(ticker: str, ktype: str, num: int) -> list[dict]:
+        return _weekdays(date(2026, 5, 1), [100, 101, 102])
+
+    opend.get_kline.side_effect = kline
+    with pytest.raises(ValueError, match="insufficient history"):
+        await compute_realized_return(
+            opend=opend, symbol="NVDA", trade_date=date(2026, 5, 1), rating="buy", horizon_days=7)

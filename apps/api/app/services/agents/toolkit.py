@@ -16,6 +16,7 @@ import inspect
 import json
 import math
 import os
+import re
 from dataclasses import dataclass
 from datetime import date
 from typing import Any, Protocol
@@ -162,6 +163,15 @@ def _md_table(headers: list[str], rows: list[list[str]]) -> str:
     ]
     lines += ["| " + " | ".join(row) + " |" for row in rows]
     return "\n".join(lines)
+
+
+# stockstats names a moving average ``close_200_sma``.
+_MOVING_AVERAGE = re.compile(r"(\d+)_(?:sma|ema|smma)\b")
+
+
+def _bar_day(bar: dict) -> str:
+    raw = bar.get("time")
+    return (raw.isoformat() if hasattr(raw, "isoformat") else str(raw or ""))[:10]
 
 
 def _bars_needed(start: date, today: date) -> int:
@@ -866,18 +876,36 @@ def build_toolkit(
         if not indicators:
             return "No indicators requested."
 
-        # Daily bars; ``look_back_days`` plus a small buffer so multi-period
-        # indicators like SMA-50 / MACD have warm-up data on the front end.
+        # A year of bars, so a 200-day average is an average of 200 days and
+        # the exponential indicators have settled; more when curr_date is past.
+        try:
+            as_of: date | None = date.fromisoformat(str(curr_date)[:10])
+        except ValueError:
+            as_of = None
+        extra = _bars_needed(as_of, date.today()) if as_of and as_of < date.today() else 0
         bars = await _market_bars(
-            opend_client, symbol, ktype="K_DAY", num=max(look_back_days + 60, 120)
+            opend_client, symbol, ktype="K_DAY",
+            num=min(500, max(look_back_days + 60, 260) + extra),
         )
+        if as_of:
+            bars = [b for b in bars if _bar_day(b) <= as_of.isoformat()]
         if not bars:
             return f"Market data unavailable for {_label(symbol)}."
+        last_day = _bar_day(bars[-1])
         df = pd.DataFrame(bars)
         sdf = stockstats.StockDataFrame.retype(df)
 
         sections: list[str] = []
         for ind in indicators:
+            window = _MOVING_AVERAGE.search(ind)
+            if window and int(window.group(1)) > len(bars):
+                # stockstats would average whatever bars there are and still
+                # call it a 200-day average.
+                sections.append(
+                    f"{ind.upper()}: insufficient history "
+                    f"({len(bars)} bars, needs {window.group(1)})"
+                )
+                continue
             try:
                 series = sdf[ind]
             except Exception as e:  # noqa: BLE001
@@ -906,7 +934,7 @@ def build_toolkit(
             else:
                 sections.append(f"{ind.upper()}: {series}")
         body = "\n".join(sections)
-        return f"Indicators for {_label(symbol)} as of {curr_date} (look_back={look_back_days}d):\n{body}"
+        return f"Indicators for {_label(symbol)} as of {curr_date} (last bar {last_day}, look_back={look_back_days}d):\n{body}"
 
     @tool
     async def get_earnings_release(ticker: str, curr_date: str | None = None) -> str:

@@ -20,6 +20,10 @@ from app.services.algo.sandbox import compile_strategy
 
 DEFAULT_INITIAL_CAPITAL = 100_000.0
 
+# Backtests always walk daily bars. Sharpe is stated per year, which is what
+# the go-live check's thresholds (web lib/algo-risk.ts) expect.
+_BARS_PER_YEAR = 252
+
 
 @dataclass
 class _RunCtx:
@@ -127,12 +131,10 @@ def run_backtest(
         # a fill_price proxy; the actual fill recomputes against next-bar open.
         close_now = bars[i].close
         equity_now = cash + position * close_now
-        default_qty = max(
-            1,
-            resolve_qty(
-                mode=sizing_mode, value=sizing_value,
-                equity=equity_now, fill_price=close_now,
-            ),
+        # 0 when the capital does not cover one share, as on a live tick.
+        default_qty = resolve_qty(
+            mode=sizing_mode, value=sizing_value,
+            equity=equity_now, fill_price=close_now,
         )
         position_value = position * close_now
         allocation_pct = (
@@ -183,6 +185,11 @@ def run_backtest(
                             fill_price=fill_price,
                         )
                     )
+                    # An amount-sized order buys what the cash covers after
+                    # slippage and commission; 100% of equity never fits
+                    # otherwise. A share count the strategy chose is not cut.
+                    if sizing_mode != "fixed_qty" and explicit_qty in (None, default_qty):
+                        qty = min(qty, math.floor(cash / (fill_price * (1 + fee))))
                     if qty > 0:
                         gross = fill_price * qty
                         commission = gross * fee
@@ -308,7 +315,7 @@ def _compute_metrics(
         mean = sum(rets) / len(rets)
         var = sum((r - mean) ** 2 for r in rets) / (len(rets) - 1)
         std = math.sqrt(var)
-        sharpe = (mean / std) if std else 0.0
+        sharpe = (mean / std) * math.sqrt(_BARS_PER_YEAR) if std else 0.0
     else:
         sharpe = 0.0
 

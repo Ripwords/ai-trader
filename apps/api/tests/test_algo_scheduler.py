@@ -518,6 +518,59 @@ async def test_market_closed_skips_fire(
     assert await repo.list_signals(strategy_id=sid) == []  # quiet skip, no spam
 
 
+async def test_a_daily_strategy_due_in_closed_hours_fires_at_the_open(
+    db_pool: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services.algo import scheduler as sched_mod
+
+    is_open = False
+    monkeypatch.delenv("ALGO_MARKET_HOURS_BYPASS", raising=False)
+    monkeypatch.setattr(sched_mod, "market_is_open", lambda symbol: is_open)
+    await _make_strategy("def on_bar(c): c.buy(c.qty)\n", cadence="1d")
+    placed: list[str] = []
+
+    async def fake_klines(sym: str, num: int, ktype: str = "1d") -> list[Any]:
+        return list(_TWO_BARS_UP)
+
+    async def fake_pos(sym: str) -> int:
+        return 0
+
+    async def fake_place(sym: str, side: str, qty: int) -> str:
+        placed.append(side)
+        return "X"
+
+    sch = Scheduler(get_klines=fake_klines, get_position=fake_pos, place_paper_order=fake_place)
+    await sch._tick()
+    assert placed == []
+    is_open = True
+    await sch._tick()
+    assert placed == ["BUY"]
+
+
+@pytest.mark.parametrize("working,expected", [(1, 0), (0, 1)])
+async def test_an_unfilled_buy_is_not_bought_again(db_pool: Any, working: int, expected: int) -> None:
+    await _make_strategy("def on_bar(c): c.buy(c.qty)\n")
+    placed: list[str] = []
+
+    async def fake_klines(sym: str, num: int, ktype: str = "1d") -> list[Any]:
+        return list(_TWO_BARS_UP)
+
+    async def fake_pos(sym: str) -> int:
+        return 0
+
+    async def fake_working(sym: str) -> int:
+        return working
+
+    async def fake_place(sym: str, side: str, qty: int) -> str:
+        placed.append(side)
+        return "X"
+
+    sch = Scheduler(get_klines=fake_klines, get_position=fake_pos,
+                    count_working_buys=fake_working, place_paper_order=fake_place)
+    await sch._tick()
+    assert len(placed) == expected
+
+
 async def test_market_hours_bypass_env_overrides(
     db_pool: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -694,7 +747,7 @@ async def test_place_bridge_hardwires_simulate_env(
             )
 
     monkeypatch.setattr(main_mod, "_build_adapter", lambda *a, **k: FakeAdapter())
-    _, _, _, place = main_mod._make_opend_bridges()
+    _, _, _, _, place = main_mod._make_opend_bridges()
     await place("US.NVDA", "BUY", 1)
     await place("HK.00700", "SELL", 3)
 

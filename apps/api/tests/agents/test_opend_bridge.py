@@ -86,7 +86,7 @@ async def test_algo_opend_bridges_pass_rsa_key_path_to_adapter(monkeypatch) -> N
 
     try:
         with patch("app.main._build_adapter", autospec=True, return_value=_FakeAdapter()) as build_adapter:
-            get_klines, _, _, _ = _make_opend_bridges()
+            get_klines, _, _, _, _ = _make_opend_bridges()
             assert await get_klines("US.AAPL", 30) == []
 
         build_adapter.assert_called_once_with("opend.test", 22222, "/tmp/futu_rsa.key", "SGD")
@@ -121,7 +121,7 @@ async def test_account_summary_raises_when_no_paper_account_is_readable(monkeypa
             return []
 
     with patch("app.main._build_adapter", autospec=True, return_value=_Broken()):
-        _, _, get_account_summary, _ = _make_opend_bridges()
+        _, _, get_account_summary, _, _ = _make_opend_bridges()
         with pytest.raises(RuntimeError, match="no readable moomoo paper account"):
             await get_account_summary("US.NVDA")
 
@@ -174,7 +174,7 @@ async def test_bridges_construct_the_real_adapter_with_the_report_currency(monke
 
     monkeypatch.setattr(deps_mod, "OpendAdapter", _FakeOpendAdapter)
     try:
-        get_klines, _, get_account_summary, _ = _make_opend_bridges()
+        get_klines, _, get_account_summary, _, _ = _make_opend_bridges()
         assert await get_klines("US.AAPL", 30) == []
         summary = await get_account_summary("HK.00700")
         assert summary == {"cash": 1000.0, "total_assets": 5000.0, "currency": "HKD"}

@@ -397,3 +397,31 @@ def test_bare_sell_flattens_position_regardless_of_sizing_mode() -> None:
     sells = [t for t in res.trades if t.side == "SELL"]
     assert len(sells) == 1
     assert sells[0].qty == 5  # flattened, not 0
+
+
+def test_full_equity_sizing_buys_what_the_cash_covers_after_costs() -> None:
+    code = "def on_bar(c):\n    if len(c.bars) == 1: c.buy()\n"
+    res = run_backtest(code, _bars(closes=[100.0] * 3), initial_capital=10_000,
+                       sizing_mode="pct_equity", sizing_value=100,
+                       commission_bps=10, slippage_bps=5)
+    assert [t.qty for t in res.trades] == [99]
+
+
+def test_sizing_below_one_share_buys_nothing() -> None:
+    code = "def on_bar(c):\n    if len(c.bars) == 1: c.buy()\n"
+    res = run_backtest(code, _bars(closes=[100.0] * 3), sizing_mode="fixed_cash", sizing_value=50)
+    assert res.trades == []
+
+
+def test_sharpe_is_annualised() -> None:
+    import statistics
+
+    code = "def on_bar(c):\n    if len(c.bars) == 1: c.buy(100)\n"
+    res = run_backtest(code, _bars(closes=[100.0, 101.0, 103.0, 102.0, 106.0]),
+                       initial_capital=10_100, commission_bps=0, slippage_bps=0)
+    eq = [p.v for p in res.equity_curve]
+    rets = [b / a - 1 for a, b in zip(eq, eq[1:])]
+    daily = statistics.mean(rets) / statistics.pstdev(rets)
+    sample = statistics.mean(rets) / statistics.stdev(rets)
+    assert res.metrics is not None
+    assert min(abs(res.metrics.sharpe - d * 252 ** 0.5) for d in (daily, sample)) < 1e-3

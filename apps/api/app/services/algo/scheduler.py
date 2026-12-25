@@ -253,6 +253,9 @@ class Scheduler:
     `get_account_summary` is optional: when not injected, ctx.cash and
     ctx.account_value fall back to (initial_capital, initial_capital)
     so existing tests and dev setups without an OpenD bridge still work.
+
+    `count_working_buys` is optional too: how many BUY orders for a symbol
+    are still open at the broker, so an unfilled one is not bought again.
     """
 
     def __init__(
@@ -262,6 +265,7 @@ class Scheduler:
         get_position: Callable[[str], Awaitable[int]],
         place_paper_order: Callable[[str, str, int], Awaitable[str | None]],
         get_account_summary: Callable[[str], Awaitable[AccountSummary]] | None = None,
+        count_working_buys: Callable[[str], Awaitable[int]] | None = None,
         tick_sec: int = TICK_SEC,
         strategy_timeout_sec: float | None = None,
     ) -> None:
@@ -272,6 +276,7 @@ class Scheduler:
         self._get_klines = get_klines
         self._get_position = get_position
         self._get_account_summary = get_account_summary
+        self._count_working_buys = count_working_buys
         self._place = place_paper_order
         self._tick_sec = tick_sec
         # Last-fire timestamp per strategy (monotonic seconds).
@@ -338,6 +343,11 @@ class Scheduler:
                 last = await self._last_fire_from_signals(s.id, now_mono)
             if last is not None and now_mono - last < cadence:
                 continue
+            if not _market_hours_bypassed() and not market_is_open(s.symbol):
+                # Quiet skip, with no signal row, and the timer untouched: a
+                # daily strategy that came due in closed hours fires at the
+                # next open instead of 24 hours later, closed again.
+                continue
             self._last_fire[s.id] = now_mono
             await self._fire(s, kill_active=kill)
 
@@ -389,13 +399,6 @@ class Scheduler:
 
     async def _fire(self, s: Strategy, *, kill_active: bool) -> None:
         """Run one strategy tick: fetch bars, run on_bar, route intent."""
-        if not _market_hours_bypassed() and not market_is_open(s.symbol):
-            # Quiet skip — no signal row; one would land every cadence tick
-            # all night long. Set ALGO_MARKET_HOURS_BYPASS=1 to fire anyway.
-            logger.debug("strategy %s: market closed for %s, skipping tick",
-                         s.id, s.symbol)
-            return
-
         try:
             bars = await self._get_klines(s.symbol, 200, CADENCE_KTYPE.get(s.cadence, "1d"))
         except Exception as exc:  # noqa: BLE001
@@ -538,6 +541,16 @@ class Scheduler:
 
         if side == "BUY":
             adds = self._adds_since_flat.get(s.id, 0)
+            if position <= 0 and self._count_working_buys is not None:
+                # Flat can mean the last BUY has not filled yet.
+                try:
+                    adds = max(adds, await self._count_working_buys(s.symbol))
+                except Exception as exc:  # noqa: BLE001
+                    await repo.append_signal(
+                        s.id, ts, "ERROR", 0, None, None,
+                        f"open orders could not be read: {exc}",
+                    )
+                    return
             if adds >= s.pyramiding_max:
                 await repo.append_signal(
                     s.id, ts, side, qty, last_close, None,

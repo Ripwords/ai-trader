@@ -2,7 +2,7 @@
 
 :func:`compute_realized_return` fetches daily bars for the symbol and SPY via
 the OpenD client and computes the alpha (symbol return minus benchmark
-return) over ``[trade_date, trade_date + horizon_days]``.
+return) over ``horizon_days`` trading days from the trade date.
 :func:`_classify_outcome` maps ``rating + alpha`` to
 ``correct | wrong | neutral``. The backtest harness is the only caller.
 """
@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from typing import Any, Literal, Protocol
 
 Outcome = Literal["correct", "wrong", "neutral"]
@@ -87,41 +87,32 @@ def _bar_date(bar: dict[str, Any]) -> date | None:
             return None
 
 
-def _closest_bar_at_or_after(bars: list[dict], target: date) -> dict | None:
-    """Return the first bar with ``time_key`` >= ``target`` (i.e. trade_date).
+# A first bar this long after the trade date is missing history, not a weekend
+# or a holiday (the longest regular closure is about ten days).
+_MAX_ENTRY_GAP_DAYS = 12
 
-    The realized-return contract is "buy at the first available close on or
-    after the decision day"; weekends and holidays mean the trade_date may
-    fall on a non-trading day, so we walk forward to the first qualifying
-    bar.
-    """
+
+def _window(bars: list[dict], trade_date: date, horizon: int) -> tuple[dict, dict] | None:
+    """The first bar on or after ``trade_date`` and the one ``horizon``
+    trading days later, or None when the bars don't hold both."""
+    dated = [(d, b) for b in bars if (d := _bar_date(b)) is not None]
+    entry = next((i for i, (d, _) in enumerate(dated) if d >= trade_date), None)
+    if entry is None or entry + horizon >= len(dated):
+        return None
+    if (dated[entry][0] - trade_date).days > _MAX_ENTRY_GAP_DAYS:
+        return None
+    return dated[entry][1], dated[entry + horizon][1]
+
+
+def _bar_at_or_before(bars: list[dict], target: date) -> dict | None:
+    """The last bar on or before ``target``: the benchmark may be closed on a
+    day the symbol's own market traded."""
+    found: dict | None = None
     for bar in bars:
         d = _bar_date(bar)
-        if d is not None and d >= target:
-            return bar
-    return None
-
-
-def _closest_bar_at_or_before(bars: list[dict], target: date) -> dict | None:
-    """Return the last bar with ``time_key`` <= ``target`` (i.e. exit day).
-
-    The exit is "sell at the close on the horizon day"; if the horizon day
-    is a non-trading day, we fall back to the most recent prior trading
-    close. Since :func:`compute_realized_return` may be called before the
-    horizon has even elapsed (in which case the latest bar is the best we
-    have), this handles both "horizon in the past" and "horizon already
-    happened" cases uniformly.
-    """
-    candidate: dict | None = None
-    for bar in bars:
-        d = _bar_date(bar)
-        if d is None:
-            continue
-        if d <= target:
-            candidate = bar
-        else:
-            break
-    return candidate
+        if d is not None and d <= target:
+            found = bar
+    return found
 
 
 async def _maybe_await_kline(
@@ -165,16 +156,12 @@ async def compute_realized_return(
     rating: str,
     horizon_days: int,
 ) -> RealizedReturn:
-    """Compute alpha vs SPY over the ``[trade_date, trade_date + horizon_days]`` window.
+    """Alpha vs SPY from the first close on or after ``trade_date`` to the
+    close ``horizon_days`` trading days later.
 
-    Bars are fetched via :func:`_maybe_await_kline`; we ask for enough
-    history to cover ``trade_date`` even when the decision is N days old:
-    ``num = max(horizon_days + 5, days_since_trade + horizon_days + 10)``.
-    Window slicing is by ``time_key``, so weekends/holidays are tolerated
-    on either end.
-
-    Raises :class:`ValueError` when bars don't cover the trade_date; the
-    backtest records the message as the pair's error.
+    SPY is measured between the same two dates. Raises :class:`ValueError`
+    when the bars don't cover the window, including a horizon that has not
+    passed yet; the backtest records the message as the pair's error.
     """
     today = date.today()
     days_since = max(0, (today - trade_date).days)
@@ -185,21 +172,19 @@ async def compute_realized_return(
     if not sym_bars or not spy_bars:
         raise ValueError(f"insufficient bars to compute return for {symbol}")
 
-    horizon_date = trade_date + timedelta(days=horizon_days)
-
-    sym_entry = _closest_bar_at_or_after(sym_bars, trade_date)
-    sym_exit = _closest_bar_at_or_before(sym_bars, horizon_date)
-    spy_entry = _closest_bar_at_or_after(spy_bars, trade_date)
-    spy_exit = _closest_bar_at_or_before(spy_bars, horizon_date)
-
-    if not (sym_entry and sym_exit and spy_entry and spy_exit):
+    window = _window(sym_bars, trade_date, horizon_days)
+    spy_entry = spy_exit = None
+    if window:
+        sym_entry, sym_exit = window
+        entry_date, exit_date = _bar_date(sym_entry), _bar_date(sym_exit)
+        assert entry_date is not None and exit_date is not None
+        spy_entry = _bar_at_or_before(spy_bars, entry_date)
+        spy_exit = _bar_at_or_before(spy_bars, exit_date)
+    if window is None or spy_entry is None or spy_exit is None:
         raise ValueError(
             f"insufficient history for trade_date {trade_date.isoformat()} "
-            f"+ horizon {horizon_days}d for {symbol}"
+            f"+ {horizon_days} trading days for {symbol}"
         )
-    # When entry == exit (e.g. only one bar in the window, or horizon hasn't
-    # elapsed), the return is 0 — that's still a meaningful "no movement"
-    # data point and we don't want to raise.
     sym_ret = (sym_exit["close"] / sym_entry["close"] - 1) * 100
     spy_ret = (spy_exit["close"] / spy_entry["close"] - 1) * 100
     alpha = sym_ret - spy_ret

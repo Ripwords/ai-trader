@@ -75,7 +75,7 @@ def _order_is_dead(order_status: str) -> bool:
 _FINISHED_ORDER_STATUSES = ("FILLED_ALL", "CANCELLED_PART", "FILL_CANCELLED")
 
 
-def _order_is_active(order_status: str) -> bool:
+def order_is_active(order_status: str) -> bool:
     """Still working at the broker: not dead and not finished."""
     return not _order_is_dead(order_status) and order_status.upper() not in _FINISHED_ORDER_STATUSES
 
@@ -251,7 +251,7 @@ def orders(
         found = opend.list_orders(acc_id=acc_id, trd_env=trd_env)
     except OpendError as exc:
         raise _opend_to_http(exc) from exc
-    return [o for o in found if _order_is_active(o.status)] if active_only else found
+    return [o for o in found if order_is_active(o.status)] if active_only else found
 
 
 @router.get("/fills", response_model=list[Fill])
