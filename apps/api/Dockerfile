@@ -5,8 +5,11 @@ WORKDIR /app
 FROM base AS dependencies
 RUN pip install --no-cache-dir uv==0.11.19
 COPY pyproject.toml uv.lock ./
+# The pinned TradingAgents graph doesn't use its standalone UIs or Backtrader.
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --link-mode=copy
+    uv export --frozen --no-dev --prune chainlit --prune textual --prune fire \
+        --prune backtrader -o requirements.txt > /dev/null && \
+    uv venv && uv pip sync --require-hashes --link-mode=copy requirements.txt
 
 FROM base
 COPY --from=dependencies /app/.venv ./.venv
