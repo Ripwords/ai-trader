@@ -10,7 +10,7 @@ import {
   titleFromText,
 } from '../db/repo'
 import { getApiClient } from '../llm/http'
-import { getGhostfolioStatus, getGhostfolioTools, type GhostfolioStatus } from '../llm/mcp'
+import { getGhostfolioStatus, getGhostfolioTools, warmGhostfolio, type GhostfolioStatus } from '../llm/mcp'
 import { buildSystemPrompt } from '../llm/chat-context'
 import { loadChatPromptInputs, type ChatPromptInputs } from '../lib/prompts/chat-runtime'
 import { getAgent, getJobAssignments } from '../lib/agents'
@@ -131,11 +131,11 @@ export default defineEventHandler(async (event) => {
           return abortSignal.aborted
         }
         if (stoppedEarly()) return
-        const discovery = within(
+        const discovery = warmGhostfolio().then(() => within(
           Promise.all([getGhostfolioTools(), getGhostfolioStatus()]),
           MCP_PREP_MS,
           [{}, 'failing'] as [Awaited<ReturnType<typeof getGhostfolioTools>>, GhostfolioStatus],
-        )
+        ))
         if (!resolved) {
           const [[ghostfolioTools, ghostfolio], agent] = await Promise.all([discovery, guideAgent(agentId)])
           const available = new Set(agent

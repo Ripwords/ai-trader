@@ -17,6 +17,8 @@ import { requestRunNotificationPermission } from '../lib/notify'
 import { useChatPresence } from '../composables/useChatPresence'
 import { afterRequest, endedWithoutFinish, followRunningReply, interruptionOf, reattach, recoverReply, replyEnding } from '../lib/chat-recovery'
 import { createChatFetch } from '../lib/chat-transport'
+import { Comark, warmComark } from '../lib/comark'
+import { latestLoad, leaveToolOutputsRaw } from '../lib/thread-load'
 import { buildMirrorStyle, cycleIndex, filterCommandPalette, splitSlashHighlight, type PaletteItem } from '../lib/slash'
 import { DEFAULT_SUGGESTIONS } from '../../server/lib/chat-suggestions'
 import { dayPart, type DayPart } from '../utils/greeting'
@@ -76,7 +78,10 @@ function bumpMaxSteps(delta: number) {
 // waits for mount: the server can't see the width, and hydration must match it.
 const isNarrow = useMediaQuery('(max-width: 639px)')
 const hydrated = ref(false)
-onMounted(() => { hydrated.value = true })
+onMounted(() => {
+  hydrated.value = true
+  void warmComark()
+})
 const promptPlaceholder = computed(() => (
   hydrated.value && isNarrow.value ? 'Ask anything…' : 'Show me NVDA daily, what\'s on my watchlist, any news on…'
 ))
@@ -454,22 +459,31 @@ function cancelEdit() {
   input.value = ''
 }
 
+const threadLoad = latestLoad()
+
 async function loadConversation(id: string | null) {
   editingId.value = null
   if (!id) {
+    threadLoad.cancel()
     chat.messages = []
     activeConversationMetadata.value = null
     chatAgentId.value = null
     scheduleContextEstimate(0)
     return
   }
-  try {
-    const r = await $fetch<{ metadata: ConversationMetadata; messages: UIMessage[]; thread?: { agentId?: string | null } }>(`/api/conversations/${id}`)
+  await threadLoad.run(async () => {
+    const [thread] = await Promise.all([
+      $fetch<{ metadata: ConversationMetadata; messages: UIMessage[]; thread?: { agentId?: string | null } }>(`/api/conversations/${id}`),
+      warmComark(), // so the thread appears complete, not text by text
+    ])
+    return thread
+  }, (r) => {
+    leaveToolOutputsRaw(r.messages || [])
     chat.messages = (r.messages || []) as UIMessage[]
     activeConversationMetadata.value = r.metadata
     chatAgentId.value = r.thread?.agentId ?? null
     scheduleContextEstimate(0)
-  } catch (e) {
+  }, (e) => {
     console.error('failed to load conversation', e)
     chat.messages = []
     activeConversationMetadata.value = null
@@ -477,7 +491,7 @@ async function loadConversation(id: string | null) {
     const { c: _, ...rest1 } = route.query
     router.replace({ query: rest1 })
     scheduleContextEstimate(0)
-  }
+  })
 }
 
 onMounted(async () => {
@@ -497,6 +511,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  threadLoad.cancel()
   if (contextTimer) clearTimeout(contextTimer)
   mirrorObserver?.disconnect()
   const ta = findTextarea()
@@ -518,6 +533,7 @@ watch(() => route.query.c, async (next) => {
 
 function startNewChat() {
   stopStreams()
+  threadLoad.cancel()
   editingId.value = null
   chatId.value = null
   chat.messages = []
@@ -539,6 +555,8 @@ function onSubmit() {
   // Sending while a reply is still streaming opens a second concurrent
   // stream (and, on a fresh chat, a second thread).
   if (chat.status === 'submitted' || chat.status === 'streaming') return
+  // The thread's history replaces the messages when it arrives, and would drop one sent before it.
+  if (threadLoad.loading.value) return
   void requestRunNotificationPermission()
   const messageId = editTarget(chat.messages, editingId.value)
   editingId.value = null
@@ -662,7 +680,9 @@ function scheduleContextEstimate(delay = 350) {
 watch(
   () => chat.messages,
   () => scheduleContextEstimate(chat.status === 'ready' ? 350 : 900),
-  { deep: true },
+  // Every update replaces the message, so one level is enough. A full walk per
+  // streamed word also visits every candle of every chart in the thread.
+  { deep: 1 },
 )
 
 watch(

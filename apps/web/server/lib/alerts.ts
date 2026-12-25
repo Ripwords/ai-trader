@@ -106,7 +106,7 @@ export async function triggerAlert(id: string, price: number, context?: PriceAle
       .returning()
     if (!updated[0]) return null
     const alert = shapeAlertRow(updated[0])
-    await enqueueNotification(priceAlertMessage(alert, appUrl, context, timeZone), tx)
+    await enqueueNotification(await priceAlertMessage(alert, appUrl, context, timeZone), tx)
     return alert
   })
 }

@@ -2,7 +2,7 @@
 /* Hallmark · genre: modern-minimal · macrostructure: page header + go-live controls, maturity gate, config form, backtest, signals feed, assistant docked at lg and off-canvas below · design-system: design.md · designed-as-app */
 
 definePageMeta({ section: 'algo' })
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { onKeyStroke, useMagicKeys, useMediaQuery, whenever } from '@vueuse/core'
 import type {
   AlgoBacktestResult,
@@ -14,6 +14,7 @@ import type {
 } from '../../../server/llm/http'
 import { assessAlgoMaturity, isQueuedSignal, type AlgoMaturityStatus } from '../../../server/lib/algo-risk'
 import { buildHunks, type DiffPayload } from '../../components/algo/diff-hunks'
+import { useVisiblePoll } from '~/composables/useVisiblePoll'
 import { SIZING_MODES, backtestOutlivesSave, foldChecks, sizingMeta } from '../../utils/algo-view'
 
 const route = useRoute()
@@ -30,15 +31,8 @@ const { data: signals, refresh: refreshSignals } = await useFetch<AlgoSignal[]>(
   { default: () => [] },
 )
 
-// Poll signals + state every 10s so a fresh tick shows up without reload.
-let pollHandle: ReturnType<typeof setInterval> | null = null
-onMounted(() => {
-  pollHandle = setInterval(() => {
-    refreshSignals()
-    refreshState()
-  }, 10_000)
-})
-onUnmounted(() => { if (pollHandle) clearInterval(pollHandle) })
+// A fresh tick shows up without reload.
+useVisiblePoll(() => Promise.all([refreshSignals(), refreshState()]), () => 10_000)
 
 if (!strategy.value) {
   throw createError({ statusCode: 404, statusMessage: 'strategy not found' })

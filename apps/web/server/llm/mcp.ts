@@ -1,6 +1,6 @@
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import { tool, type Tool } from 'ai'
+// Values from these packages are imported on first use: this module is in the server's entry chunk.
+import type { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import type { Tool, tool } from 'ai'
 import { z } from 'zod'
 import { GHOSTFOLIO_PURPOSES, GHOSTFOLIO_TOOL_ALLOWLIST } from './tool-names'
 
@@ -23,6 +23,20 @@ let _failedAt: number | null = null
 const CONNECT_TIMEOUT_MS = 3_000
 const FAILED_CONNECT_TTL_MS = 60_000
 
+async function loadSdk() {
+  const [{ Client }, { StreamableHTTPClientTransport }] = await Promise.all([
+    import('@modelcontextprotocol/sdk/client/index.js'),
+    import('@modelcontextprotocol/sdk/client/streamableHttp.js'),
+  ])
+  return { Client, StreamableHTTPClientTransport }
+}
+
+/** Loads the MCP client if Ghostfolio is set up, so a deadline on connecting need not cover it. Never rejects. */
+export async function warmGhostfolio(): Promise<void> {
+  if (!process.env.GHOSTFOLIO_MCP_URL || !process.env.GHOSTFOLIO_MCP_BEARER) return
+  await loadSdk().catch(() => {}) // getClient reports it
+}
+
 async function getClient(): Promise<Client | null> {
   if (_client) return _client
   if (_connecting) return _connecting
@@ -31,9 +45,11 @@ async function getClient(): Promise<Client | null> {
   const bearer = process.env.GHOSTFOLIO_MCP_BEARER
   if (!url || !bearer) return null
   _connecting = (async () => {
-    const client = new Client({ name: 'ai-trader', version: '0.1.0' }, { capabilities: {} })
+    let client: Client | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
+      const { Client, StreamableHTTPClientTransport } = await loadSdk()
+      client = new Client({ name: 'ai-trader', version: '0.1.0' }, { capabilities: {} })
       const transport = new StreamableHTTPClientTransport(new URL(url), {
         requestInit: { headers: { Authorization: `Bearer ${bearer}` } },
       })
@@ -49,7 +65,7 @@ async function getClient(): Promise<Client | null> {
     } catch (err) {
       console.warn('[mcp] ghostfolio connect failed:', err instanceof Error ? err.message : String(err))
       _failedAt = Date.now()
-      void client.close().catch(() => {})
+      void client?.close().catch(() => {})
       return null
     } finally {
       clearTimeout(timer)
@@ -97,6 +113,7 @@ function foldViewArgs(input: unknown): unknown {
 function ghostfolioTools(
   advertised: { name: string; description?: string; inputSchema?: ViewSchema }[],
   read: typeof callGhostfolioTool,
+  makeTool: typeof tool,
 ): Record<string, McpTool> {
   const views = new Map(advertised
     .filter(t => GHOSTFOLIO_TOOL_ALLOWLIST.has(t.name))
@@ -106,7 +123,7 @@ function ghostfolioTools(
   if (!views.size) return {}
   const names = [...views.keys()] as [string, ...string[]]
   return {
-    ghostfolio_read: tool({
+    ghostfolio_read: makeTool({
       description: [
         'Read the Ghostfolio net-worth tracker. Choose a view and pass its arguments in args.',
         ...Array.from(views.values(), v => v.description),
@@ -149,7 +166,8 @@ export async function getGhostfolioTools(): Promise<Record<string, McpTool>> {
       // A server upgrade that renames a tool would otherwise degrade chat silently.
       console.warn('[mcp] ghostfolio server no longer advertises allowlisted tools:', missing.join(', '))
     }
-    _toolsCache = ghostfolioTools(list.tools, callGhostfolioTool)
+    const { tool } = await import('ai')
+    _toolsCache = ghostfolioTools(list.tools, callGhostfolioTool, tool)
     return _toolsCache
   } catch (err) {
     console.warn('[mcp] ghostfolio listTools failed:', err instanceof Error ? err.message : String(err))

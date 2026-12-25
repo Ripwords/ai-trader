@@ -1,17 +1,13 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, watch } from 'vue'
-import {
-  CandlestickSeries,
-  LineSeries,
-  createChart,
-  createSeriesMarkers,
-  type IChartApi,
-  type ISeriesApi,
-  type ISeriesMarkersPluginApi,
-  type LogicalRange,
-  type SeriesMarker,
-  type Time,
-  type UTCTimestamp,
+import type {
+  IChartApi,
+  ISeriesApi,
+  ISeriesMarkersPluginApi,
+  LogicalRange,
+  SeriesMarker,
+  Time,
+  UTCTimestamp,
 } from 'lightweight-charts'
 
 interface EquityPoint { t: string, v: number }
@@ -35,6 +31,7 @@ const props = defineProps<{
 
 const priceEl = ref<HTMLDivElement | null>(null)
 const equityEl = ref<HTMLDivElement | null>(null)
+const failed = ref(false)
 let priceChart: IChartApi | undefined
 let equityChart: IChartApi | undefined
 let candle: ISeriesApi<'Candlestick'> | undefined
@@ -74,6 +71,7 @@ function makeBaseOptions() {
 }
 
 function render() {
+  buildLookups()
   if (candle) {
     candle.setData(props.priceBars.map(b => ({
       time: toUnix(b.time),
@@ -88,11 +86,7 @@ function render() {
           time: toUnix(t.ts) as Time, position: 'aboveBar',
           color: DOWN, shape: 'arrowDown', text: `SELL ${t.qty}`,
         })
-    if (!candleMarkers) {
-      candleMarkers = createSeriesMarkers(candle, markers)
-    } else {
-      candleMarkers.setMarkers(markers)
-    }
+    candleMarkers?.setMarkers(markers)
   }
   if (equityLine) {
     equityLine.setData(props.equity.map(p => ({ time: toUnix(p.t), value: p.v })))
@@ -131,18 +125,6 @@ let crosshairSyncing = false
 function syncCrosshair() {
   if (!priceChart || !equityChart || !candle || !equityLine) return
 
-  // Build quick-lookup maps from time → value for each chart's primary series.
-  // Rebuilt on every render() through the watch below.
-  function buildLookups() {
-    priceByTime.clear()
-    for (const b of props.priceBars) priceByTime.set(toUnix(b.time), b.close)
-    equityByTime.clear()
-    for (const p of props.equity) equityByTime.set(toUnix(p.t), p.v)
-  }
-  buildLookups()
-  // Re-build whenever data changes; cheap.
-  watch(() => [props.priceBars, props.equity], buildLookups, { deep: false })
-
   priceChart.subscribeCrosshairMove((param) => {
     if (crosshairSyncing) return
     crosshairSyncing = true
@@ -176,25 +158,40 @@ function syncCrosshair() {
   })
 }
 
+// Time → value for each chart's primary series, rebuilt by every render().
 const priceByTime = new Map<UTCTimestamp, number>()
 const equityByTime = new Map<UTCTimestamp, number>()
+function buildLookups() {
+  priceByTime.clear()
+  for (const b of props.priceBars) priceByTime.set(toUnix(b.time), b.close)
+  equityByTime.clear()
+  for (const p of props.equity) equityByTime.set(toUnix(p.t), p.v)
+}
 
-onMounted(() => {
+onMounted(async () => {
+  let lib: typeof import('lightweight-charts')
+  try {
+    lib = await import('lightweight-charts')
+  } catch {
+    failed.value = true
+    return
+  }
   if (priceEl.value) {
-    priceChart = createChart(priceEl.value, { ...makeBaseOptions(), height: 240 })
-    candle = priceChart.addSeries(CandlestickSeries, {
+    priceChart = lib.createChart(priceEl.value, { ...makeBaseOptions(), height: 240 })
+    candle = priceChart.addSeries(lib.CandlestickSeries, {
       upColor: UP, downColor: DOWN,
       borderUpColor: UP, borderDownColor: DOWN,
       wickUpColor: UP, wickDownColor: DOWN,
     })
+    candleMarkers = lib.createSeriesMarkers(candle)
   }
   if (equityEl.value) {
-    equityChart = createChart(equityEl.value, { ...makeBaseOptions(), height: 200 })
-    equityLine = equityChart.addSeries(LineSeries, {
+    equityChart = lib.createChart(equityEl.value, { ...makeBaseOptions(), height: 200 })
+    equityLine = equityChart.addSeries(lib.LineSeries, {
       color: ACCENT, lineWidth: 2,
       priceFormat: { type: 'price', precision: 2, minMove: 0.01 },
     })
-    benchLine = equityChart.addSeries(LineSeries, {
+    benchLine = equityChart.addSeries(lib.LineSeries, {
       color: BENCH, lineWidth: 1, lineStyle: 2,
       priceFormat: { type: 'price', precision: 2, minMove: 0.01 },
     })
@@ -274,7 +271,9 @@ function shortTs(t: string): string { return new Date(t).toISOString().slice(0, 
     <!-- Stacked charts -->
     <div class="space-y-2">
       <div class="font-mono text-[11px] uppercase tracking-wider text-[var(--paper-3)]">price · trade markers</div>
-      <div ref="priceEl" class="w-full" />
+      <div ref="priceEl" class="w-full h-[240px]">
+        <p v-if="failed" class="p-4 font-mono text-sm text-[var(--paper-3)]">chart could not load. reload the page.</p>
+      </div>
       <div class="font-mono text-[11px] uppercase tracking-wider text-[var(--paper-3)] flex gap-4 items-center">
         <span>equity</span>
         <span class="inline-flex items-center gap-1.5">
@@ -284,7 +283,7 @@ function shortTs(t: string): string { return new Date(t).toISOString().slice(0, 
           <span class="inline-block w-3 border-t border-dashed border-[#6b6558]" /> buy &amp; hold
         </span>
       </div>
-      <div ref="equityEl" class="w-full" />
+      <div ref="equityEl" class="w-full h-[200px]" />
     </div>
 
     <!-- Trades table -->

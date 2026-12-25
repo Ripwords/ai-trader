@@ -12,10 +12,14 @@ services:
     ports:
       - "${POSTGRES_PORT:-5432}:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
-      interval: 5s
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      # Probe fast while starting (dependents wait on it), rarely afterwards. Over TCP, because
+      # first-time setup runs a temporary server that answers only on the socket.
+      interval: 30s
       timeout: 5s
-      retries: 10
+      retries: 3
+      start_period: 60s
+      start_interval: 2s
     restart: unless-stopped
 
   # Cache only: Nitro's `cache` storage (every defineCachedFunction, plus
@@ -28,9 +32,11 @@ services:
     command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
+      interval: 30s
       timeout: 3s
-      retries: 10
+      retries: 3
+      start_period: 60s
+      start_interval: 2s
     restart: unless-stopped
 
   drizzle-migrate:

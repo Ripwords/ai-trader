@@ -117,8 +117,8 @@ describe('pickChartSeries', () => {
 })
 
 describe('rasterizeSvg', () => {
-  it('renders a PNG at twice the display width', () => {
-    const png = rasterizeSvg(renderPriceChartSvg(input())!, 1024)
+  it('renders a PNG at twice the display width', async () => {
+    const png = await rasterizeSvg(renderPriceChartSvg(input())!, 1024)
     expect(png.subarray(1, 4).toString('ascii')).toBe('PNG')
     expect(png.readUInt32BE(16)).toBe(1024)
     expect(png.readUInt32BE(20)).toBe(360)

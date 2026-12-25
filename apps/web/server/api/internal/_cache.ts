@@ -34,7 +34,7 @@ const store = new Map<string, CacheEntry<unknown>>()
 
 /**
  * Look up a cached entry. Returns ``undefined`` on miss or stale (TTL
- * expired). Stale entries are eagerly evicted to keep the map bounded.
+ * expired).
  */
 export function cacheGet<T>(key: string, ttlMs: number = DEFAULT_TTL_MS): T | undefined {
   const hit = store.get(key)
@@ -49,8 +49,14 @@ export function cacheGet<T>(key: string, ttlMs: number = DEFAULT_TTL_MS): T | un
   return hit.value as T
 }
 
-/** Store a value under ``key`` with the current wall-clock. */
+/**
+ * Store a value under ``key`` with the current wall-clock. Entries past the
+ * longest TTL go first: a symbol nobody asks about again is never read, so
+ * ``cacheGet`` alone would keep it until the server restarts.
+ */
 export function cacheSet<T>(key: string, value: T): void {
+  const oldest = Date.now() - DEFAULT_TTL_MS
+  for (const [k, entry] of store) if (entry.storedAt <= oldest) store.delete(k)
   store.set(key, { key, storedAt: Date.now(), value })
 }
 

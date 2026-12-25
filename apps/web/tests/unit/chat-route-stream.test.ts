@@ -55,6 +55,7 @@ vi.mock('../../server/db/repo', () => ({
 const deps = vi.hoisted(() => ({
   guideAccess: null as string | null,
   listWatchlist: async (): Promise<unknown[]> => [],
+  warmGhostfolio: async (): Promise<void> => {},
   getGhostfolioTools: async (): Promise<Record<string, unknown>> => ({}),
   getGhostfolioStatus: async (): Promise<string> => 'ok',
   buildSystemPrompt: (status: string, _recall: string, _parts?: { memories?: readonly string[] }) => `sys:${status}`,
@@ -70,6 +71,7 @@ vi.mock('../../server/lib/chat-memory', () => ({ listMemories: (owner: string) =
 vi.mock('../../server/lib/chat-memory-extract', () => ({ rememberFromTurn }))
 vi.mock('../../server/llm/http', () => ({ getApiClient: () => ({ listWatchlist: () => deps.listWatchlist() }) }))
 vi.mock('../../server/llm/mcp', () => ({
+  warmGhostfolio: () => deps.warmGhostfolio(),
   getGhostfolioTools: () => deps.getGhostfolioTools(),
   getGhostfolioStatus: () => deps.getGhostfolioStatus(),
 }))
@@ -367,8 +369,33 @@ describe('POST /api/chat pre-flight', () => {
   afterEach(() => {
     vi.useRealTimers()
     deps.listWatchlist = async () => []
+    deps.warmGhostfolio = async () => {}
     deps.getGhostfolioTools = async () => ({})
     deps.getGhostfolioStatus = async () => 'ok'
+  })
+
+  it('does not count loading the MCP client against the connection deadline', async () => {
+    vi.useFakeTimers()
+    const after = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms) })
+    let warm = false
+    deps.warmGhostfolio = () => after(2_000).then(() => { warm = true })
+    deps.getGhostfolioStatus = () => after(warm ? 2_000 : 4_000).then(() => 'ok')
+    const prompts: string[] = []
+    const realPrompt = deps.buildSystemPrompt
+    deps.buildSystemPrompt = (status, recall) => {
+      prompts.push(status)
+      return realPrompt(status, recall)
+    }
+
+    const res = await post(event({ messages: [userMessage('hi')], chatId: 'th-1' }))
+    const reader = res.body!.getReader()
+    await reader.read()
+    await vi.advanceTimersByTimeAsync(4_100)
+    expect(prompts).toEqual(['ok'])
+
+    deps.buildSystemPrompt = realPrompt
+    finish()
+    await reader.cancel()
   })
 
   it('sends the first bytes at once and starts without a hung MCP or watchlist', async () => {

@@ -82,6 +82,34 @@ def test_get_kline_returns_typed_bars():
     assert res.bars[0].close == 108.0
 
 
+def test_get_kline_only_builds_requested_bars_from_buffered_history(monkeypatch):
+    from app.services import opend
+
+    rows = [
+        {
+            "code": "US.NVDA", "volume": 100 + i, "close": 10 + i, "open": 9 + i,
+            "time_key": f"2026-05-0{i} 00:00:00", "low": 8, "high": 15, "turnover": 1200,
+        }
+        for i in range(1, 5)
+    ]
+    ctx = FakeQuoteCtx(kline_payload=rows)
+    adapter = OpendAdapter(host="ignored", port=0, _ctx_factory=lambda: ctx)
+    bar = opend.Bar
+    constructed = []
+
+    def record_bar(**kwargs):
+        result = bar(**kwargs)
+        constructed.append(result)
+        return result
+
+    monkeypatch.setattr(opend, "Bar", record_bar)
+    result = adapter.get_kline("US.NVDA", ktype="1d", num=2)
+    assert [(b.time.day, b.open, b.close, b.volume) for b in result.bars] == [
+        (3, 12, 13, 103), (4, 13, 14, 104),
+    ]
+    assert constructed == result.bars
+
+
 def test_get_kline_raises_on_sdk_error():
     _set_ctx(FakeQuoteCtx(fail=True))
     a = OpendAdapter(host="ignored", port=0, _ctx_factory=lambda: _ctx)

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from datetime import datetime
 from typing import Any
 
 import pandas as pd
@@ -120,13 +119,13 @@ def run_backtest(
     equity_curve: list[EquityPoint] = []
     trades: list[TradeRecord] = []
 
-    for i in range(len(df) - 1):
+    for i in range(len(bars) - 1):
         bars_so_far = df.iloc[: i + 1].reset_index(drop=True)
         # ctx.qty exposes a resolved default so strategies that pass it
         # explicitly — `c.buy(c.qty)` — still produce sane sizes under
         # pct_equity / fixed_cash modes. We use the current bar's close as
         # a fill_price proxy; the actual fill recomputes against next-bar open.
-        close_now = float(df.iloc[i]["close"])
+        close_now = bars[i].close
         equity_now = cash + position * close_now
         default_qty = max(
             1,
@@ -160,21 +159,20 @@ def run_backtest(
         # did not exist yet (that booked phantom P&L on every entry bar and
         # made equity_curve[0] differ from initial_capital).
         equity_curve.append(EquityPoint(
-            t=df.iloc[i]["time"].to_pydatetime(),
-            v=round(cash + position * close_now, 4),
+            t=bars[i].time,
+            v=round(equity_now, 4),
         ))
 
         if ctx.intent is not None:
             side, explicit_qty = ctx.intent
-            next_open = float(df.iloc[i + 1]["open"])
-            fill_ts: datetime = df.iloc[i + 1]["time"].to_pydatetime()
+            next_open = bars[i + 1].open
+            fill_ts = bars[i + 1].time
 
             if side == "BUY":
                 fill_price = next_open * (1 + slip)
                 if adds_since_flat >= pyramiding_max:
                     pass  # rejected — already at pyramiding cap
                 else:
-                    equity_now = cash + position * float(df.iloc[i]["close"])
                     qty = (
                         max(0, int(explicit_qty))
                         if explicit_qty is not None
@@ -218,13 +216,13 @@ def run_backtest(
                         price=fill_price, pnl=round(pnl, 4),
                     ))
 
-    last_close = float(df.iloc[-1]["close"])
+    last_close = bars[-1].close
     equity_curve.append(EquityPoint(
-        t=df.iloc[-1]["time"].to_pydatetime(),
+        t=bars[-1].time,
         v=round(cash + position * last_close, 4),
     ))
 
-    benchmark_curve = _build_benchmark_curve(df, initial_capital)
+    benchmark_curve = _build_benchmark_curve(bars, initial_capital)
     metrics = _compute_metrics(equity_curve, trades, benchmark_curve)
 
     return BacktestResult(
@@ -257,23 +255,20 @@ def run_backtest_isolated(
         return BacktestResult(run_id="", status="error", error=str(exc))
 
 
-def _build_benchmark_curve(df: pd.DataFrame, initial_capital: float) -> list[EquityPoint]:
+def _build_benchmark_curve(bars: list[Bar], initial_capital: float) -> list[EquityPoint]:
     """Buy as many shares as possible with initial_capital at bar 0's close,
     mark to market each subsequent close. No costs applied — this is the
     idealised hold reference."""
-    if df.empty:
+    if not bars:
         return []
-    close_0 = float(df.iloc[0]["close"])
+    close_0 = bars[0].close
     if close_0 <= 0:
         return []
     qty = math.floor(initial_capital / close_0)
     leftover = initial_capital - qty * close_0
     return [
-        EquityPoint(
-            t=df.iloc[i]["time"].to_pydatetime(),
-            v=round(leftover + qty * float(df.iloc[i]["close"]), 4),
-        )
-        for i in range(len(df))
+        EquityPoint(t=bar.time, v=round(leftover + qty * bar.close, 4))
+        for bar in bars
     ]
 
 

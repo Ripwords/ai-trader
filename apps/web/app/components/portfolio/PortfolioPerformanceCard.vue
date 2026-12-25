@@ -1,12 +1,6 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
-import {
-  LineSeries,
-  createChart,
-  type IChartApi,
-  type ISeriesApi,
-  type UTCTimestamp,
-} from 'lightweight-charts'
+import type { IChartApi, ISeriesApi, UTCTimestamp } from 'lightweight-charts'
 import type { EquityPoint, PerformanceStats } from '../../../server/lib/portfolio-history'
 import { fmtPct, pnlTone } from '../../utils/portfolio-view'
 
@@ -25,6 +19,7 @@ const ACCENT = '#d4a96a'
 const CASH = '#6b6558'
 
 const chartEl = ref<HTMLDivElement | null>(null)
+const failed = ref(false)
 let chart: IChartApi | undefined
 let netWorthLine: ISeriesApi<'Line'> | undefined
 let cashLine: ISeriesApi<'Line'> | undefined
@@ -71,13 +66,13 @@ function render() {
   chart?.timeScale().fitContent()
 }
 
-function mountChart(el: HTMLElement) {
-  chart = createChart(el, { ...makeBaseOptions(), height: 220 })
-  netWorthLine = chart.addSeries(LineSeries, {
+function mountChart(lib: typeof import('lightweight-charts'), el: HTMLElement) {
+  chart = lib.createChart(el, { ...makeBaseOptions(), height: 220 })
+  netWorthLine = chart.addSeries(lib.LineSeries, {
     color: ACCENT, lineWidth: 2,
     priceFormat: { type: 'price', precision: 2, minMove: 0.01 },
   })
-  cashLine = chart.addSeries(LineSeries, {
+  cashLine = chart.addSeries(lib.LineSeries, {
     color: CASH, lineWidth: 1, lineStyle: 2,
     priceFormat: { type: 'price', precision: 2, minMove: 0.01 },
   })
@@ -86,11 +81,18 @@ function mountChart(el: HTMLElement) {
 // The container sits behind v-else="hasHistory", so it can appear after
 // mount (first snapshot captured from the empty state). Build the chart
 // whenever the element shows up, not only on mount.
-watch(chartEl, (el) => {
-  if (el && !chart) {
-    mountChart(el)
-    render()
+watch(chartEl, async (el) => {
+  if (!el || chart) return
+  let lib: typeof import('lightweight-charts')
+  try {
+    lib = await import('lightweight-charts')
+  } catch {
+    failed.value = true
+    return
   }
+  if (chart || chartEl.value !== el) return // gone or replaced while loading
+  mountChart(lib, el)
+  render()
 }, { immediate: true })
 
 onUnmounted(() => {
@@ -150,7 +152,9 @@ const sinceLabel = computed(() => {
       </div>
 
       <div>
-        <div ref="chartEl" class="w-full" />
+        <div ref="chartEl" class="w-full h-[220px]">
+          <p v-if="failed" class="p-4 font-mono text-sm text-[var(--paper-3)]">chart could not load. reload the page.</p>
+        </div>
         <div class="mt-2 flex items-center gap-5 font-mono text-[11px] uppercase tracking-[0.16em] text-[var(--paper-3)]">
           <span class="flex items-center gap-1.5">
             <span class="inline-block w-3 h-[2px]" :style="{ background: ACCENT }" /> net worth

@@ -53,6 +53,28 @@ def test_short_history_returns_error() -> None:
     assert "2 bars" in (res.error or "")
 
 
+def test_bar_times_survive_a_change_in_utc_offset() -> None:
+    bars = _bars([100.0, 110.0, 120.0], opens=[100.0, 105.0, 115.0])
+    stamps = [
+        "2026-11-01T01:30:00-04:00",
+        "2026-11-01T01:30:00-05:00",
+        "2026-11-01T02:30:00-05:00",
+    ]
+    for bar, stamp in zip(bars, stamps, strict=True):
+        bar.time = datetime.fromisoformat(stamp)
+
+    res = run_backtest(
+        "def on_bar(c):\n    if len(c.bars) == 1: c.buy(1)",
+        bars, initial_capital=1000, commission_bps=0, slippage_bps=0,
+    )
+    assert res.status == "ok"
+    assert [p.t.isoformat() for p in res.equity_curve] == stamps
+    assert [p.t.isoformat() for p in res.benchmark_curve] == stamps
+    assert [trade.ts.isoformat() for trade in res.trades] == stamps[1:2]
+    assert [p.v for p in res.equity_curve] == [1000, 1005, 1015]
+    assert [p.v for p in res.benchmark_curve] == [1000, 1100, 1200]
+
+
 def test_invalid_code_surfaces_error() -> None:
     res = run_backtest("import os\ndef on_bar(c): pass", _bars([1.0, 2.0]))
     assert res.status == "error"

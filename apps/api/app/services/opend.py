@@ -350,19 +350,19 @@ class OpendAdapter:
                 pass
         if ret != 0:
             raise OpendError(f"get_kline failed: {data}")
-        all_bars = [
+        bars = [
             Bar(
-                time=datetime.fromisoformat(str(row["time_key"])),
-                open=float(row["open"]),
-                high=float(row["high"]),
-                low=float(row["low"]),
-                close=float(row["close"]),
-                volume=int(row["volume"]),
-                turnover=float(row["turnover"]),
+                time=datetime.fromisoformat(str(row.time_key)),
+                open=float(row.open),
+                high=float(row.high),
+                low=float(row.low),
+                close=float(row.close),
+                volume=int(row.volume),
+                turnover=float(row.turnover),
             )
-            for _, row in data.iterrows()
+            for row in data.iloc[-num:].itertuples(index=False)
         ]
-        return KLineResponse(code=code, ktype=ktype, bars=all_bars[-num:])
+        return KLineResponse(code=code, ktype=ktype, bars=bars)
 
     def get_global_state(self) -> dict[str, bool | str | int]:
         """Probe OpenD reachability + login state. Cheap call.

@@ -3,6 +3,7 @@ import { describe, it, expect } from 'vitest'
 import { defineComponent, h, ref, Suspense } from 'vue'
 import { mount, flushPromises } from '@vue/test-utils'
 import AgentsDebateCard from '../../app/components/chat/AgentsDebateCard.vue'
+import { warmComark } from '../../app/lib/comark'
 
 const stored = {
   runId: 'run-1', run_url: '/research/US.AMZN?run=run-1',
@@ -13,6 +14,7 @@ const stored = {
 
 async function mountCard(output: unknown, running = false) {
   const current = ref(output)
+  await warmComark()
   const wrapper = mount(defineComponent({
     render: () => h(Suspense, null, { default: () => h(AgentsDebateCard, { output: current.value, running }) }),
   }), { global: { stubs: { NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } } } })
