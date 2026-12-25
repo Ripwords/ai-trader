@@ -465,6 +465,8 @@ export async function gather(request: BriefRequest, deps: GatherDeps): Promise<D
   const upcoming: Dossier['upcoming'] = []
   const scope = inScope(brief, investments?.positions ?? [])
   const searched = scope.slice(0, MAX_HOLDINGS_SEARCHED)
+  // Nothing was looked up for a list nobody could read; silence would pass for a quiet day.
+  if (!investments && !brief.trigger?.symbol) gaps.push('News, filings, earnings and valuation were not checked for your holdings either, so something may have happened that this brief does not mention.')
   if (searched.length < scope.length) gaps.push(`News, filings, earnings and valuation were checked for ${searched.length} of ${scope.length} holdings, the ones that weigh most today.`)
   const movedMost = searched
     .filter(s => Math.abs(quotes.get(s)?.changePct ?? 0) >= FOCUS_MOVE_PCT)

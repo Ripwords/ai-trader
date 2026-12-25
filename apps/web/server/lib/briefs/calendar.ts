@@ -17,6 +17,11 @@ export const SESSIONS: Record<Market, Session> = {
   JP: { zone: 'Asia/Tokyo', open: '09:00', lunch: ['11:30', '12:30'], close: '15:30' },
 }
 
+/** The Yahoo index whose last update shows when each market really traded. */
+export const MARKET_INDEX: Record<Market, string> = {
+  US: '^GSPC', HK: '^HSI', SG: '^STI', MY: '^KLSE', CN: '000300.SS', JP: '^N225',
+}
+
 export function marketForSymbol(symbol: string): Market | null {
   const prefix = symbol.split('.')[0]
   switch (prefix) {

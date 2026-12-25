@@ -131,6 +131,17 @@ describe('gather', () => {
     expect(text).not.toMatch(/987654|boom/)
   })
 
+  it('says the holdings were not checked for news when moomoo cannot be read', async () => {
+    const down = { investments: async () => { throw new Error('OpenD is down') } }
+    const skipped = /News, filings, earnings and valuation were not checked/
+    const d = await run(down)
+    expect(d.gaps.filter(g => skipped.test(g))).toHaveLength(1)
+    for (const gap of d.gaps) expect(gap.length).toBeLessThanOrEqual(160)
+    const { gaps } = await run(down, { trigger: { symbol: 'US.NVDA', reason: 'NVDA filed an 8-K' } })
+    expect(gaps.join()).not.toMatch(skipped)
+    expect((await run()).gaps.join()).not.toMatch(skipped)
+  })
+
   it('never runs more than four per-holding reads at once', async () => {
     let live = 0
     let peak = 0

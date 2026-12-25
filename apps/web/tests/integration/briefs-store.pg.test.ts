@@ -34,6 +34,7 @@ vi.mock('../../server/llm/http', () => ({ getApiClient: () => ({}) }))
 let db: ReturnType<typeof drizzle>
 vi.mock('../../db/client', () => ({ getDb: () => db }))
 const now = new Date('2026-03-09T13:50Z')
+const monthStart = new Date('2026-03-01T00:00Z')
 const slot: BriefSlot = {
   kind: 'market_open', slotKey: 'market_open:US:2026-03-09', localDate: '2026-03-09', market: 'US', dueAt: now,
 }
@@ -270,31 +271,35 @@ describe.skipIf(!url)('brief store on Postgres', () => {
     }, now)
     await queueBriefOrders(now, async calls => calls.map(call => ({
       call, locked: false, pending: false, working: false, trdEnv: 'SIMULATE', accId: 'paper',
-      held: 0, lot: 100, price: 1.36, fx: 1, cash: 136, planned: 100, budget: { limit: 136, currency: 'MYR' },
+      held: 0, lot: 100, price: 1.36, fx: 1, cash: 136, planned: 100, budget: { limit: 136, currency: 'MYR', since: monthStart },
     })))
     expect(await db.select().from(orderProposals)).toMatchObject([{ symbol, qty: 100 }])
   })
 
-  it('deducts only committed purchases on this brief at the base currency rate', async () => {
+  it('deducts this month’s committed purchases from every brief at the base currency rate', async () => {
     const brief = await claimAt(now)
     await finishBrief(brief, backed(await debate('complete', now, 'buy')), async tx => {
       await recordCalls(tx, brief.id, [call], now)
     }, now)
     for (const [i, status] of ['pending', 'submitting', 'submitted', 'rejected', 'expired', 'failed'].entries()) {
       const symbol = 'MY.' + (1066 + i)
-      const [proposal] = await db.insert(orderProposals).values({
-        source: 'brief', symbol, side: 'BUY', qty: 100, price: '4', trdEnv: 'SIMULATE', status,
-      }).returning()
-      await db.insert(adviceCalls).values({ ...call, symbol, briefId: brief.id, proposalId: proposal!.id })
+      await db.insert(orderProposals).values({
+        source: 'brief', symbol, side: 'BUY', qty: 100, price: '4', trdEnv: 'SIMULATE', status, createdAt: monthStart,
+      })
     }
+    const spent = { side: 'BUY', qty: 100, price: '4', trdEnv: 'SIMULATE', status: 'submitted' }
+    await db.insert(orderProposals).values([
+      { ...spent, source: 'brief', symbol: 'MY.2000', createdAt: new Date(+monthStart - 1) },
+      { ...spent, source: 'ticket', symbol: 'MY.2001', createdAt: monthStart },
+    ])
     await queueBriefOrders(now, async calls => calls.map(call => ({
       call, locked: false, pending: false, working: false, trdEnv: 'SIMULATE', accId: 'paper',
-      held: 0, lot: 1, price: 10, fx: 1, cash: 2000, planned: 50, budget: { limit: 500, currency: 'USD' },
+      held: 0, lot: 1, price: 10, fx: 1, cash: 2000, planned: 50, budget: { limit: 500, currency: 'USD', since: monthStart },
     })))
     expect(await db.select().from(orderProposals).where(eq(orderProposals.symbol, call.symbol))).toMatchObject([{ qty: 20 }])
   })
 
-  it('caps overlapping sweeps for different accounts at the same brief contribution', async () => {
+  it('caps overlapping sweeps for different accounts at the same monthly contribution', async () => {
     const brief = await claimAt(now)
     const calls = [call, { ...call, symbol: 'US.Y' }]
     const research = Object.fromEntries(await Promise.all(calls.map(async c => {
@@ -307,7 +312,7 @@ describe.skipIf(!url)('brief store on Postgres', () => {
     }, now)
     await Promise.all(calls.map(c => queueBriefOrders(now, async rows => rows.filter(r => r.symbol === c.symbol).map(call => ({
       call, locked: false, pending: false, working: false, trdEnv: 'SIMULATE', accId: call.symbol,
-      held: 0, lot: 1, price: 10, fx: 1, cash: 2000, planned: 40, budget: { limit: 500, currency: 'USD' },
+      held: 0, lot: 1, price: 10, fx: 1, cash: 2000, planned: 40, budget: { limit: 500, currency: 'USD', since: monthStart },
     })))))
     expect((await db.select().from(orderProposals)).map(p => p.qty).sort()).toEqual([10, 40])
   })
@@ -400,7 +405,7 @@ describe.skipIf(!url)('brief store on Postgres', () => {
     }, now)
     await queueBriefOrders(now, async calls => calls.map(call => ({
       call, locked: false, pending: false, working: false, trdEnv: 'SIMULATE', accId: 'paper',
-      held: 0, lot: 1, price: 10, fx: 1, cash: 50, planned: 3, budget: { limit: 500, currency: 'USD' },
+      held: 0, lot: 1, price: 10, fx: 1, cash: 50, planned: 3, budget: { limit: 500, currency: 'USD', since: monthStart },
     })))
     expect(await fromTee()).toMatchObject({ source: 'brief', qty: 3 })
     expect(await db.select().from(orderProposals)).toHaveLength(1)
@@ -668,7 +673,7 @@ describe.skipIf(!url)('brief store on Postgres', () => {
       })
       return calls.map(call => ({
         call, locked: false, pending: false, working: false, trdEnv: 'SIMULATE', accId: 'paper',
-        held: 0, lot: 1, price: 10, fx: 1, cash: 100, planned: 10, budget: { limit: 500, currency: 'USD' },
+        held: 0, lot: 1, price: 10, fx: 1, cash: 100, planned: 10, budget: { limit: 500, currency: 'USD', since: monthStart },
         }))
     })
     expect(await openCalls()).toMatchObject([{ qty: 3 }])

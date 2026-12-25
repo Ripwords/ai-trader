@@ -199,3 +199,38 @@ it('records the entry price as it traded, before later splits and dividends', as
   expect(insert?.values).toMatchObject({ horizon: 20, entryPrice: 100 })
   expect((insert?.values as { symbolReturnPct: number }).symbolReturnPct).toBeCloseTo(10)
 })
+
+it('does not grade Treasury bill funds against shares, or count them as ungraded', async () => {
+  const fund = { ...call, symbol: 'US.SGOV', action: 'hold' as const }
+  expect(gradeCall(fund, closes(100, 101, 126), closes(200, 240, 126), now)).toEqual([])
+  fake = createFakeDb(table => table === 'advice_calls' ? [fund] : [])
+  const read = vi.fn(async () => closes(100, 101))
+  await gradeMaturedCalls(now, read)
+  expect(read).not.toHaveBeenCalled()
+  fake = createFakeDb(() => [{ call: fund, grade: null }])
+  expect(await getScorecard(now)).toMatchObject({ ungraded: 0 })
+})
+
+it('does not grade a call replaced before the first close the owner could act on', async () => {
+  const grade = (supersededAt: string) => gradeCall({ ...call, supersededAt: new Date(supersededAt) }, closes(100, 110), closes(200, 210), now)
+  expect(grade('2026-01-02T20:59:30Z')).toEqual([])
+  expect(grade('2026-01-02T21:00Z')).toHaveLength(1)
+  // Made after Friday's close and replaced on Monday morning.
+  const weekend = { ...call, createdAt: new Date('2026-01-02T22:00Z'), supersededAt: new Date('2026-01-05T14:00Z') }
+  expect(gradeCall(weekend, closes(100, 110, 21), closes(200, 210, 21), now)).toEqual([])
+  fake = createFakeDb(() => [
+    { call: weekend, grade: null },
+    { call: { ...weekend, supersededAt: new Date('2026-01-05T21:00Z') }, grade: null },
+  ])
+  expect(await getScorecard(now)).toMatchObject({ ungraded: 1 })
+})
+
+it('waits only for calls that will get a verdict', async () => {
+  const recent = { ...call, createdAt: new Date(+now - 10 * 86_400_000) }
+  fake = createFakeDb(() => [
+    { call: recent, grade: null },
+    { call: { ...recent, symbol: 'US.SGOV', createdAt: new Date(+now - 20 * 86_400_000) }, grade: null },
+    { call: { ...recent, action: 'no_view' }, grade: null },
+  ])
+  expect(await getScorecard(now)).toMatchObject({ waiting: 1, ungraded: 0, nextVerdictAt: new Date(+now + 173 * 86_400_000).toISOString() })
+})

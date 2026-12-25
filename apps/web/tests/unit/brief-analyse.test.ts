@@ -494,7 +494,7 @@ describe('analyse', () => {
     expect(writing.responseFormat?.type).toBe('json')
     expect(JSON.stringify(writing.prompt)).toContain('AMD looks mispriced.')
     expect(JSON.stringify(writing.prompt)).toContain('data-market_snapshot-US.AMD')
-    expect(recordUsageSafely).toHaveBeenCalledWith({ source: 'brief', modelSpec: 'test/m', billing: 'api', inputTokens: 200, outputTokens: 20 })
+    expect(recordUsageSafely).toHaveBeenCalledWith({ source: 'brief', modelSpec: 'test/m', billing: 'api', inputTokens: 200, outputTokens: 20, cachedInputTokens: 0, startedAt: expect.any(Date) })
     expect(recordUsageSafely).toHaveBeenCalledTimes(2)
     expect(release).toHaveBeenCalledTimes(1)
   })
@@ -605,6 +605,20 @@ describe('analyse', () => {
     for (const c of model.calls) expect(JSON.stringify(c.prompt)).toMatch(/one plain sentence in gaps/)
   })
 
+  it('does not pay for a repair over an unmatched figure alone, but names it in one that is needed', async () => {
+    const odd = { calls: [{ symbol: 'US.NVDA', action: 'hold' as const, confidence: 60, reason: 'Operating margin of 61.7% supports it.', sourceIds: ['data-position-US.NVDA'], invalidation: 'Guidance is cut.' }] }
+    const once = scripted([say('n'), write(content(odd))])
+    const out = await analyse(await dossier(), { resolve: agentWith(once).resolve, tools })
+    expect(once.calls).toHaveLength(2)
+    expect(out.headline).toBe(content().headline)
+    expect(out.calls[0]!.reason).toContain('61.7%')
+    expect(out.gaps.join()).toMatch(/NVDA was not found.*61\.7%/)
+
+    const twice = scripted([say('n'), write(content({ ...odd, summary: 'See https://evil.example' })), write(content())])
+    await analyse(await dossier(), { resolve: agentWith(twice).resolve, tools })
+    expect(JSON.stringify(twice.calls.at(-1)!.prompt)).toMatch(/does not give 61\.7%/)
+  })
+
   it('gives up after one repair', async () => {
     const bad = content({ summary: 'See https://evil.example' })
     const model = scripted([say('n'), write(bad), write(bad), write(content())])
@@ -625,6 +639,79 @@ describe('analyse', () => {
     const model = scripted([new Error('tool loop broke'), write(content())])
     const out = await analyse(d, { resolve: agentWith(model).resolve, tools })
     expect(out.gaps).toContainEqual(expect.stringMatching(/follow-up/i))
+  })
+
+  describe('the limit on the investigation', () => {
+    const told = /Do not call another tool\. Write your working notes now/
+
+    /** A model that keeps calling tools until one refuses, then writes notes. */
+    function eager(perRound: number, obeys = true) {
+      const model = scripted([])
+      model.doGenerate = async (options) => {
+        model.calls.push(options)
+        const usage = { inputTokens: 100, outputTokens: 10, totalTokens: 110 }
+        const round = model.calls.length
+        if (!options.tools?.length) return { content: [{ type: 'text', text: JSON.stringify(content()) }], finishReason: 'stop', usage, warnings: [] }
+        if (obeys && told.test(JSON.stringify(options.prompt.at(-1)))) return { content: [{ type: 'text', text: 'The notes.' }], finishReason: 'stop', usage, warnings: [] }
+        return {
+          content: Array.from({ length: perRound }, (_, i) => ({ type: 'tool-call' as const, toolCallId: `${round}-${i}`, toolName: 'search_web', input: JSON.stringify({ query: `q${round}-${i}` }) })),
+          finishReason: 'tool-calls', usage, warnings: [],
+        }
+      }
+      return model
+    }
+
+    it.each([[1, 6], [2, 12], [5, 16]])('leaves room for notes with %i lookups a round', async (perRound, lookups) => {
+      const model = eager(perRound)
+      const out = await analyse(await dossier(), { resolve: agentWith(model).resolve, tools })
+      expect(yahooNews).toHaveBeenCalledTimes(lookups)
+      expect(JSON.stringify(model.calls.at(-1)!.prompt)).toContain('The notes.')
+      expect(out.gaps.join()).not.toMatch(/investigation/i)
+      expect(model.calls.length).toBeLessThanOrEqual(9)
+    })
+
+    it('is stated in the task', async () => {
+      const model = scripted([say('n'), write(content())])
+      await analyse(await dossier(), { resolve: agentWith(model).resolve, tools })
+      expect(JSON.stringify(model.calls[0]!.prompt)).toMatch(/at most 6 rounds of lookups and 16 lookups/)
+    })
+
+    it('says so when no notes came back, and keeps the evidence and the cost', async () => {
+      const model = eager(1, false)
+      const d = await dossier()
+      const out = await analyse(d, { resolve: agentWith(model).resolve, tools })
+      expect(model.calls).toHaveLength(11)
+      expect(out.gaps).toContainEqual(expect.stringMatching(/investigation left no notes/i))
+      expect(recordUsageSafely).toHaveBeenNthCalledWith(1, expect.objectContaining({ inputTokens: 1000, outputTokens: 100 }))
+    })
+
+    it('holds for an engine that keeps its tools for the whole turn, and counts every segment', async () => {
+      async function* events(list: RunnerEvent[]) { yield* list }
+      const used = { type: 'usage' as const, inputTokens: 100, outputTokens: 10 }
+      let n = 0
+      const more = (): RunnerEvent[] => [{ type: 'tool-call', callId: `x${++n}`, name: 'search_web', input: { query: `q${n}` } }, used, { type: 'paused', turnId: 't1' }]
+      runner.startTurn.mockImplementation(async (body: { tools: unknown[] }) => events(body.tools.length
+        ? more()
+        : [used, { type: 'finish', outcome: { kind: 'finished' }, output: content() }]))
+      runner.resumeTurn.mockImplementation(async (_: string, results: unknown) => events(told.test(JSON.stringify(results))
+        ? [{ type: 'text-delta', delta: 'The notes.' }, used, { type: 'finish', outcome: { kind: 'finished' } }]
+        : more()))
+      const model = new RunnerLanguageModel({ engine: 'codex', modelId: 'm', effort: null, instructions: '', webSearch: false, turnClass: 'debate' })
+      await analyse(await dossier(), { resolve: agentWith(model).resolve, tools })
+      expect(yahooNews).toHaveBeenCalledTimes(6)
+      expect(JSON.stringify(runner.startTurn.mock.calls.at(-1)![0])).toContain('The notes.')
+      expect(recordUsageSafely).toHaveBeenNthCalledWith(1, expect.objectContaining({ inputTokens: 800, outputTokens: 80 }))
+    })
+  })
+
+  it('keeps the notes and the cost of the steps that finished before the investigation broke', async () => {
+    const step: Step = [{ type: 'text', text: 'AMD won an order.' }, { type: 'tool-call', toolCallId: 'c', toolName: 'market_snapshot', input: '{"code":"US.AMD"}' }]
+    const model = scripted([step, new Error('tool loop broke'), write(content())])
+    const out = await analyse(await dossier(), { resolve: agentWith(model).resolve, tools })
+    expect(JSON.stringify(model.calls.at(-1)!.prompt)).toContain('AMD won an order.')
+    expect(out.gaps).toContainEqual(expect.stringMatching(/did not finish/i))
+    expect(recordUsageSafely).toHaveBeenCalledTimes(2)
+    expect(recordUsageSafely).toHaveBeenNthCalledWith(1, expect.objectContaining({ inputTokens: 100, outputTokens: 10 }))
   })
 
   it('skips digging for an agent without tool access', async () => {

@@ -1,9 +1,9 @@
 /** What the Briefs page reads, and its one write: asking for a morning brief now. */
-import { and, count, desc, eq, gt, inArray, isNull, like, lte, min, ne, or, sql } from 'drizzle-orm'
+import { and, count, desc, eq, gt, inArray, isNull, like, lte, or, sql } from 'drizzle-orm'
 import { getDb } from '../../../db/client'
 import { adviceCalls, adviceGrades, agentRuns, briefResearch, briefs, orderProposals } from '../../../db/schema'
 import {
-  CALL_HORIZONS, type BriefContent, type BriefKind, type BriefSource, type BriefStatus, type CallHorizon, type CallOutcome, type Market, type OwnerResponse,
+  type BriefContent, type BriefKind, type BriefSource, type BriefStatus, type CallHorizon, type CallOutcome, type Market, type OwnerResponse,
 } from '../../../types/briefs'
 import { utcToZonedLocal } from '../../../types/zoned-time'
 import type { ProposalStatus } from '../order-proposals'
@@ -241,16 +241,7 @@ export async function requestMorningBrief(timezone: string, now = new Date()): P
   })
 }
 
-const DAY = 86_400_000
-/** The scorecard counts a call as ungraded once it is this old without a verdict. */
-const UNGRADED_AFTER_DAYS = 190
-/** 126 sessions in calendar days, at about 252 sessions a year. */
-const VERDICT_DAYS = 183
-
 export interface ScorecardView extends Omit<Awaited<ReturnType<typeof getScorecard>>, 'sizedCalls'> {
-  /** Calls still inside their 126 sessions. */
-  waiting: number
-  nextVerdictAt: string | null
   /** What following the sized calls was worth against doing nothing, one line per currency. */
   worth: { currency: string, value: number, calls: number }[]
 }
@@ -266,17 +257,6 @@ export function worthByCurrency(sized: Awaited<ReturnType<typeof getScorecard>>[
 }
 
 export async function getScorecardView(now = new Date()): Promise<ScorecardView> {
-  const verdict = CALL_HORIZONS[CALL_HORIZONS.length - 1]!
-  const [{ sizedCalls, ...card }, [open]] = await Promise.all([
-    getScorecard(now),
-    getDb().select({ n: count(), oldest: min(adviceCalls.createdAt) }).from(adviceCalls)
-      .leftJoin(adviceGrades, and(eq(adviceCalls.id, adviceGrades.callId), eq(adviceGrades.horizon, verdict)))
-      .where(and(ne(adviceCalls.action, 'no_view'), isNull(adviceGrades.callId), gt(adviceCalls.createdAt, new Date(+now - UNGRADED_AFTER_DAYS * DAY)))),
-  ])
-  return {
-    ...card,
-    waiting: open?.n ?? 0,
-    nextVerdictAt: open?.oldest ? new Date(+open.oldest + VERDICT_DAYS * DAY).toISOString() : null,
-    worth: worthByCurrency(sizedCalls),
-  }
+  const { sizedCalls, ...card } = await getScorecard(now)
+  return { ...card, worth: worthByCurrency(sizedCalls) }
 }

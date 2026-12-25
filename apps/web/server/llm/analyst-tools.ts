@@ -24,7 +24,8 @@ export const ANALYST_TOOLS: ReadonlySet<string> = new Set([
   'research_get', 'convert_fx',
 ])
 
-const MAX_LOOKUPS = 16
+export const MAX_LOOKUPS = 16
+const NO_LOOKUPS_LEFT = { error: 'No lookups left. Do not call another tool. Write your working notes now from the evidence you have.' }
 const LOOKUP_MS = 40_000
 const MAX_HITS = 8
 const MAX_MACRO_HITS = 4
@@ -162,6 +163,11 @@ export interface AnalystToolOptions {
   readFiling?: (item: EvidenceItem) => Promise<string>
   news?: (args: GetContextualNewsArgs) => Promise<ContextualNews>
   signal?: AbortSignal
+  /**
+   * True once every tool must refuse. A Claude Code or Codex turn keeps the
+   * tools it started with, so they cannot be taken away while it runs.
+   */
+  closed?: () => boolean
 }
 
 async function liveReadFiling(item: EvidenceItem): Promise<string> {
@@ -175,7 +181,7 @@ async function liveNews(args: GetContextualNewsArgs): Promise<ContextualNews> {
 }
 
 /** The allowed chat tools, each registering what it finds in the dossier's evidence, plus one that opens a gathered filing. */
-export function analystTools(chatTools: ToolSet, d: Dossier, { readFiling = liveReadFiling, news = liveNews, signal }: AnalystToolOptions = {}): ToolSet {
+export function analystTools(chatTools: ToolSet, d: Dossier, { readFiling = liveReadFiling, news = liveNews, signal, closed = () => false }: AnalystToolOptions = {}): ToolSet {
   const owned = ownerAmounts(d)
   const holdings = new Set([
     ...(d.investments?.positions ?? []), ...(d.netWorth?.positions ?? []),
@@ -191,7 +197,7 @@ export function analystTools(chatTools: ToolSet, d: Dossier, { readFiling = live
    */
   const lookUp = async <T>(name: string, label: string, read: () => Promise<T>, keep: (output: T) => Promise<unknown>): Promise<unknown> => {
     used += 1
-    if (used > MAX_LOOKUPS) return { error: 'No lookups left. Work with the evidence you have.' }
+    if (used > MAX_LOOKUPS) return NO_LOOKUPS_LEFT
     const answer = await untilAborted(within<{ value: T } | null>(
       Promise.resolve().then(read).then(value => ({ value })), LOOKUP_MS, null,
     ), signal)
@@ -298,5 +304,9 @@ export function analystTools(chatTools: ToolSet, d: Dossier, { readFiling = live
       })
     },
   })
+  for (const t of Object.values(out)) {
+    const run = t.execute
+    if (run) t.execute = (input, options) => closed() ? NO_LOOKUPS_LEFT : run(input, options)
+  }
   return out
 }

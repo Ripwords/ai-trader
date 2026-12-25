@@ -1,13 +1,14 @@
 import { z, type ZodString, type ZodType } from 'zod'
 import { briefContentSchema, briefOptionSchema, WEEKEND_LIMITS, type BriefAnswer, type BriefContent, type BriefOption } from '../../../types/briefs'
 import { localCountry } from '../headlines'
+import { toYahooSymbol } from '../yahoo'
 import { isWeekendBrief } from './calendar'
-import type { EvidenceItem } from './evidence'
+import { wasClipped, type EvidenceItem } from './evidence'
 import type { Dossier } from './gather'
 import { candidateFor } from './ideas'
 import { parseListing, symbolKey } from './listing'
 import { clipGap, namesCompany, plainIntroduction, shorten, tradeAdvice } from './plain'
-import { wrongPrice } from './prices'
+import { unsupportedFigures, wrongPrice } from './prices'
 import { mentionsSymbol } from './subjects'
 
 export interface ValidatedBrief {
@@ -15,6 +16,8 @@ export interface ValidatedBrief {
   content: BriefAnswer | null
   /** What is wrong, worded for the analyst to fix. Empty means publishable. */
   errors: string[]
+  /** Figures in a call that the evidence was not seen to give. Raised with a repair, never the reason for one. */
+  unmatched: string[]
 }
 
 type Call = BriefContent['calls'][number]
@@ -125,6 +128,8 @@ function supportedLevel(sources: readonly EvidenceItem[], symbols: readonly stri
 
 /** An item of the answer with what is wrong with it. */
 interface Checked<T> { value: T; problems: string[] }
+/** `unsupported` figures are named to the reader. The match is too rough to pay for a repair or lose the call. */
+interface CheckedCall extends Checked<Call> { unsupported: string[] }
 
 function checkDevelopment(dev: Development, d: Dossier, weekend: boolean, lastTry: boolean): Checked<Development> {
   const where = `development "${dev.title}"`
@@ -172,7 +177,29 @@ function checkDevelopment(dev: Development, d: Dossier, weekend: boolean, lastTr
   }
 }
 
-function checkCall(raw: Call, d: Dossier): Checked<Call> {
+/** Figures in the reason that nothing the analyst had about this symbol gives. */
+function unsupportedIn({ reason, symbol, action, sourceIds }: Call, d: Dossier): string[] {
+  if (action === 'no_view') return []
+  // A reason may compare the company with another one it names.
+  const named = [...d.quotes.keys()].filter(s => s !== symbol && mentionsSymbol(reason, s, d.names))
+  const items = d.book.items().filter(i => sourceIds.includes(i.id) || (i.kind === 'data' && i.symbols.length === 0)
+    || concerns(i, symbol, d) || named.some(s => aboutCompany(i, s, d)))
+  if (items.some(wasClipped)) return []
+  const quote = d.quotes.get(symbol)
+  return unsupportedFigures(reason, [
+    ...items.map(i => `${i.title}. ${i.excerpt}`),
+    ...d.memories,
+    ...d.gaps,
+    ...d.openCalls.filter(c => c.symbol === symbol).map(c => `${c.reason} ${c.confidence}%`),
+    ...d.previous.slice(0, 1).flatMap(b => b.content ? [b.content.headline, b.content.summary, ...b.content.developments.map(x => x.title)] : []),
+    ...d.movers.filter(m => m.symbol === symbol).map(m => `${m.changePct} ${m.contributionPct ?? ''}`),
+    ...(quote?.changePct ? [String(quote.changePct)] : []),
+    ...(d.scorecard ? [d.scorecard] : []),
+    ...(d.brief.trigger ? [d.brief.trigger.reason] : []),
+  ])
+}
+
+function checkCall(raw: Call, d: Dossier): CheckedCall {
   const known = knownSymbol(d, raw.symbol)
   const call = { ...raw, symbol: known ?? raw.symbol, sourceIds: [...new Set(raw.sourceIds)] }
   const problems = call.sourceIds.filter(id => !d.book.get(id)).map(id => `call on ${raw.symbol}: ${id} is not a source id in the evidence.`)
@@ -181,7 +208,7 @@ function checkCall(raw: Call, d: Dossier): Checked<Call> {
   }
   if (!known) {
     problems.push(`call: ${raw.symbol} is not a symbol in the evidence. Look it up first, or name the company in the text instead.`)
-    return { value: call, problems }
+    return { value: call, problems, unsupported: [] }
   }
   const misfit = positionError(call, d) ?? (problems.length ? null : supportError(call, d))
   if (misfit) problems.push(misfit)
@@ -189,7 +216,7 @@ function checkCall(raw: Call, d: Dossier): Checked<Call> {
   const claim = texts.map(t => wrongPrice(t, known, d)).find(Boolean)
   if (claim) problems.push(`call on ${known}: ${claim}`)
   if (texts.some(t => LINK.test(t))) problems.push(`call on ${known} ${LINK_ERROR}`)
-  return { value: call, problems }
+  return { value: call, problems, unsupported: unsupportedIn(call, d) }
 }
 
 function checkOption(raw: BriefOption, d: Dossier): Checked<BriefOption> {
@@ -338,9 +365,11 @@ export function validateBrief(input: unknown, d: Dossier): ValidatedBrief {
   // There is only one repair. Report unsafe calls even if another field ran long.
   const answer = parsed.success ? parsed.data : salvage(input)
   const issues = parsed.success ? [] : parsed.error.issues.map(i => `${i.path.join('.') || 'answer'}: ${i.message}`)
-  if (!answer) return { content: null, errors: issues }
+  if (!answer) return { content: null, errors: issues, unmatched: [] }
   const { developments, calls, options, missing, gathered } = check(d, answer, false)
   const errors = [...issues, ...new Set([...developments, ...calls, ...options].flatMap(x => x.problems))]
+  const unmatched = calls.filter(c => c.unsupported.length > 0).map(({ value, unsupported }) =>
+    `call on ${value.symbol}: the evidence about it does not give ${unsupported.join(', ')}. Copy the figure from the evidence, cite the source that states it, or leave it out.`)
   for (const part of ['headline', 'summary'] as const) {
     const problem = proseProblem(answer[part] ?? '', d)
     if (problem) errors.push(`The ${part} ${problem}`)
@@ -348,9 +377,10 @@ export function validateBrief(input: unknown, d: Dossier): ValidatedBrief {
   if ([...answer.watch, ...answer.gaps].some(t => LINK.test(t))) errors.push(`A watch item or gap ${LINK_ERROR}`)
   if ([...answer.watch, ...answer.gaps].some(t => tradeAdvice(t, namesCompany(d)))) errors.push(`A watch item or gap ${ADVICE_ERROR}`)
   if (missing.length > 0) errors.push(`The morning brief needs a call or no_view on every holding. Missing: ${missing.join(', ')}.`)
-  if (!parsed.success) return { content: null, errors }
+  if (!parsed.success) return { content: null, errors, unmatched }
   return {
     errors,
+    unmatched,
     content: {
       ...parsed.data, developments: developments.map(x => x.value), calls: calls.map(x => x.value),
       options: options.map(x => x.value), gaps: [...new Set([...gathered, ...answer.gaps])],
@@ -406,6 +436,8 @@ export function salvageBrief(input: unknown, d: Dossier): BriefAnswer | null {
     gaps: [...new Set([
       ...gathered,
       ...gaps,
+      ...calls.filter(c => c.problems.length === 0 && c.unsupported.length > 0).map(({ value, unsupported }) => clipGap(
+        `${unsupported.length === 1 ? 'A figure' : 'Figures'} in the reason for ${toYahooSymbol(value.symbol)} ${unsupported.length === 1 ? 'was' : 'were'} not found in this brief's evidence: ${unsupported.join(', ')}.`)),
       ...(rejected.length ? [clipGap(`Checks failed. Items left out: ${rejected.join(', ')}.`)] : []),
     ])],
   }
