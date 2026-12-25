@@ -2,12 +2,14 @@ FROM python:3.12-slim AS base
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 WORKDIR /app
 
-RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*
-
+FROM base AS dependencies
 RUN pip install --no-cache-dir uv==0.11.19
-
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev --link-mode=copy
+
+FROM base
+COPY --from=dependencies /app/.venv ./.venv
 
 # RSA key shared with OpenD's encrypted trade channel. Local-only image; key
 # never leaves dev. The host OpenD must read the same file (-rsa_pri_key_path).
