@@ -2,7 +2,7 @@
 /* Hallmark · genre: modern-minimal · macrostructure: conversation + composer · design-system: design.md · designed-as-app */
 import { DefaultChatTransport, generateId, type UIMessage } from 'ai'
 import { Chat } from '@ai-sdk/vue'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   getToolName,
   isReasoningUIPart,
@@ -17,6 +17,7 @@ import { requestRunNotificationPermission } from '../lib/notify'
 import { useChatPresence } from '../composables/useChatPresence'
 import { afterRequest, endedWithoutFinish, followRunningReply, interruptionOf, reattach, recoverReply, replyEnding } from '../lib/chat-recovery'
 import { createChatFetch } from '../lib/chat-transport'
+import { Comark, warmComark } from '../lib/comark'
 import { buildMirrorStyle, cycleIndex, filterCommandPalette, splitSlashHighlight, type PaletteItem } from '../lib/slash'
 import { DEFAULT_SUGGESTIONS } from '../../server/lib/chat-suggestions'
 import { dayPart, type DayPart } from '../utils/greeting'
@@ -76,7 +77,10 @@ function bumpMaxSteps(delta: number) {
 // waits for mount: the server can't see the width, and hydration must match it.
 const isNarrow = useMediaQuery('(max-width: 639px)')
 const hydrated = ref(false)
-onMounted(() => { hydrated.value = true })
+onMounted(() => {
+  hydrated.value = true
+  void warmComark()
+})
 const promptPlaceholder = computed(() => (
   hydrated.value && isNarrow.value ? 'Ask anything…' : 'Show me NVDA daily, what\'s on my watchlist, any news on…'
 ))
@@ -464,7 +468,13 @@ async function loadConversation(id: string | null) {
     return
   }
   try {
+    const renderer = warmComark()
     const r = await $fetch<{ metadata: ConversationMetadata; messages: UIMessage[]; thread?: { agentId?: string | null } }>(`/api/conversations/${id}`)
+    await renderer // so the thread appears complete, not text by text
+    // Tool results are only ever replaced, so Vue need not track inside them (a chart holds hundreds of candles).
+    for (const part of (r.messages || []).flatMap(m => m.parts)) {
+      if (isToolUIPart(part) && part.output && typeof part.output === 'object') markRaw(part.output)
+    }
     chat.messages = (r.messages || []) as UIMessage[]
     activeConversationMetadata.value = r.metadata
     chatAgentId.value = r.thread?.agentId ?? null
@@ -662,7 +672,9 @@ function scheduleContextEstimate(delay = 350) {
 watch(
   () => chat.messages,
   () => scheduleContextEstimate(chat.status === 'ready' ? 350 : 900),
-  { deep: true },
+  // Every update replaces the message, so one level is enough. A full walk per
+  // streamed word also visits every candle of every chart in the thread.
+  { deep: 1 },
 )
 
 watch(

@@ -1,16 +1,12 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, watch } from 'vue'
-import {
-  CandlestickSeries,
-  HistogramSeries,
-  createChart,
-  createSeriesMarkers,
-  type IChartApi,
-  type ISeriesApi,
-  type ISeriesMarkersPluginApi,
-  type SeriesMarker,
-  type Time,
-  type UTCTimestamp,
+import type {
+  IChartApi,
+  ISeriesApi,
+  ISeriesMarkersPluginApi,
+  SeriesMarker,
+  Time,
+  UTCTimestamp,
 } from 'lightweight-charts'
 import type { ChartMarker, PriceBar } from '../../../types/research'
 
@@ -38,6 +34,7 @@ let vol: ISeriesApi<'Histogram'> | undefined
 let markersPlugin: ISeriesMarkersPluginApi<Time> | undefined
 
 const el = ref<HTMLDivElement | null>(null)
+const failed = ref(false)
 
 function toUnix(t: string): UTCTimestamp {
   return Math.floor(new Date(t).getTime() / 1000) as UTCTimestamp
@@ -113,17 +110,20 @@ function render() {
       size: 1,
     })
   }
-  if (markersPlugin) {
-    markersPlugin.setMarkers(marks)
-  } else if (candle) {
-    markersPlugin = createSeriesMarkers(candle, marks)
-  }
+  markersPlugin?.setMarkers(marks)
 }
 
-onMounted(() => {
-  if (!el.value) return
+onMounted(async () => {
+  let lib: typeof import('lightweight-charts')
+  try {
+    lib = await import('lightweight-charts')
+  } catch {
+    failed.value = true
+    return
+  }
+  if (!el.value) return // unmounted while loading
   readPalette()
-  chart = createChart(el.value, {
+  chart = lib.createChart(el.value, {
     layout: {
       background: { color: 'transparent' },
       textColor: palette.text,
@@ -143,15 +143,16 @@ onMounted(() => {
     height: 360,
     autoSize: true,
   })
-  candle = chart.addSeries(CandlestickSeries, {
+  candle = chart.addSeries(lib.CandlestickSeries, {
     upColor: palette.up,
     downColor: palette.down,
     borderVisible: false,
     wickUpColor: palette.up,
     wickDownColor: palette.down,
   })
-  vol = chart.addSeries(HistogramSeries, { priceFormat: { type: 'volume' }, priceScaleId: '' })
+  vol = chart.addSeries(lib.HistogramSeries, { priceFormat: { type: 'volume' }, priceScaleId: '' })
   vol.priceScale().applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } })
+  markersPlugin = lib.createSeriesMarkers(candle)
   render()
 })
 
@@ -177,7 +178,9 @@ watch(() => [props.bars, props.markers], render, { deep: true })
       </div>
     </header>
     <div v-if="bars.length === 0" class="empty">chart unavailable. moomoo returned no price history.</div>
-    <div v-else ref="el" class="surface" />
+    <div v-else ref="el" class="surface">
+      <p v-if="failed" class="p-4 font-mono text-sm text-[var(--paper-3)]">chart could not load. reload the page.</p>
+    </div>
   </section>
 </template>
 

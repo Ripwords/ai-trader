@@ -2,7 +2,7 @@
 /* Hallmark · genre: modern-minimal · macrostructure: page header with kill switch + new, inline create form, strategy list · design-system: design.md · designed-as-app */
 
 definePageMeta({ section: 'algo' })
-import { ref } from 'vue'
+import { defineAsyncComponent, h, ref } from 'vue'
 import type { AlgoState, AlgoStrategy, AlgoCadence } from '../../../server/llm/http'
 import ConfirmModal from '~/components/settings/ConfirmModal.vue'
 import { askConfirm } from '~/lib/confirm'
@@ -33,6 +33,11 @@ async function toggleKill() {
 }
 
 const overlay = useOverlay()
+
+const NewStrategyEditor = defineAsyncComponent({
+  loader: () => import('~/components/algo/CodeEditor.vue'),
+  errorComponent: () => h('p', { role: 'alert', class: 'font-mono text-sm text-[var(--tape-down)]' }, 'The code editor could not load. Reload the page.'),
+})
 
 const showNew = ref(false)
 const draft = ref<{
@@ -172,7 +177,10 @@ function fmt(t: string): string {
 
           <label class="block">
             <span class="font-mono text-xs uppercase tracking-wider text-[var(--paper-3)]">strategy code</span>
-            <CodeEditor v-model="draft.code" :rows="14" aria-label="strategy code" class="mt-1" />
+            <!-- 306px is what 14 rows come to, so nothing moves when the editor arrives. -->
+            <span class="mt-1 block min-h-[306px]">
+              <NewStrategyEditor v-model="draft.code" :rows="14" aria-label="strategy code" />
+            </span>
           </label>
 
           <div v-if="error" class="font-mono text-sm text-[var(--tape-down)] whitespace-pre-wrap">

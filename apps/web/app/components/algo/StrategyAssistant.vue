@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { DefaultChatTransport, getToolName, isReasoningUIPart, isTextUIPart, isToolUIPart, type UIMessage } from 'ai'
 import { Chat } from '@ai-sdk/vue'
-import { onMounted, ref, shallowRef, watch } from 'vue'
-import type { Highlighter } from 'shiki'
+import { onMounted, ref, watch } from 'vue'
 import { isPartStreaming } from '@nuxt/ui/utils/ai'
 import ConfirmModal from '~/components/settings/ConfirmModal.vue'
+import { Comark, warmComark } from '~/lib/comark'
 import { askConfirm } from '~/lib/confirm'
+import { loadPythonHighlighter } from '~/lib/python-highlighter'
 import type { AlgoSizingMode } from '../../../server/llm/http'
 import { SIZING_MODES } from '../../utils/algo-view'
 
@@ -135,20 +136,11 @@ function proposedConfigEntries(part: unknown): Array<[keyof ProposedConfig, unkn
     .map(k => [k, out[k]] as [keyof ProposedConfig, unknown])
 }
 
-// --- Shiki highlighter (used for the per-block clean preview) ----------
-
-const highlighter = shallowRef<Highlighter | null>(null)
-
-async function ensureHighlighter() {
-  if (highlighter.value) return highlighter.value
-  const { createHighlighter } = await import('shiki')
-  highlighter.value = await createHighlighter({
-    themes: ['github-dark-default'],
-    langs: ['python'],
-  })
-  return highlighter.value
-}
-onMounted(ensureHighlighter)
+// Warm what the first reply renders with.
+onMounted(() => {
+  void loadPythonHighlighter()
+  void warmComark()
+})
 
 // --- Per code-block state -----------------------------------------------
 
@@ -289,7 +281,7 @@ function rawText(m: UIMessage): string {
 
 async function rerenderMessage(m: UIMessage) {
   const segments = splitText(rawText(m))
-  const h = await ensureHighlighter()
+  const highlight = await loadPythonHighlighter()
   // Auto-fire review for the FIRST eligible code block in this message.
   // We pick at most one because the activeReviewKey prop won't update until
   // the parent re-renders, so firing for multiple blocks in the same tick
@@ -301,10 +293,7 @@ async function rerenderMessage(m: UIMessage) {
     const key = blockKey(m.id, seg.codeIndex)
     const state = getOrInitBlock(key)
     if (state.previewSource !== seg.text) {
-      state.previewHtml = h.codeToHtml(seg.text || ' ', {
-        lang: 'python',
-        theme: 'github-dark-default',
-      })
+      state.previewHtml = highlight(seg.text || ' ')
       state.previewSource = seg.text
       dirty = true
     }

@@ -1,13 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import {
-  CandlestickSeries,
-  HistogramSeries,
-  createChart,
-  type IChartApi,
-  type ISeriesApi,
-  type UTCTimestamp,
-} from 'lightweight-charts'
+import type { IChartApi, ISeriesApi, UTCTimestamp } from 'lightweight-charts'
 
 interface Bar {
   time: string
@@ -21,6 +14,7 @@ interface Bar {
 const props = defineProps<{ code: string; ktype: string; bars: Bar[] }>()
 
 const el = ref<HTMLDivElement | null>(null)
+const failed = ref(false)
 let chart: IChartApi | undefined
 let candle: ISeriesApi<'Candlestick'> | undefined
 let vol: ISeriesApi<'Histogram'> | undefined
@@ -47,9 +41,16 @@ function render() {
   chart.timeScale().fitContent()
 }
 
-onMounted(() => {
-  if (!el.value) return
-  chart = createChart(el.value, {
+onMounted(async () => {
+  let lib: typeof import('lightweight-charts')
+  try {
+    lib = await import('lightweight-charts')
+  } catch {
+    failed.value = true
+    return
+  }
+  if (!el.value) return // unmounted while loading
+  chart = lib.createChart(el.value, {
     layout: {
       background: { color: 'transparent' },
       textColor: '#b6b1a4',
@@ -69,14 +70,14 @@ onMounted(() => {
     height: 420,
     autoSize: true,
   })
-  candle = chart.addSeries(CandlestickSeries, {
+  candle = chart.addSeries(lib.CandlestickSeries, {
     upColor: UP,
     downColor: DOWN,
     borderVisible: false,
     wickUpColor: UP,
     wickDownColor: DOWN,
   })
-  vol = chart.addSeries(HistogramSeries, { priceFormat: { type: 'volume' }, priceScaleId: '' })
+  vol = chart.addSeries(lib.HistogramSeries, { priceFormat: { type: 'volume' }, priceScaleId: '' })
   vol.priceScale().applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } })
   render()
 })
@@ -132,6 +133,8 @@ const ktypeLabel: Record<string, string> = {
         <div class="font-mono text-sm text-[var(--paper-2)]" data-mono>{{ props.bars.length }}</div>
       </div>
     </header>
-    <div ref="el" class="w-full h-[420px] bg-[var(--ink-0)]" />
+    <div ref="el" class="w-full h-[420px] bg-[var(--ink-0)]">
+      <p v-if="failed" class="p-4 font-mono text-sm text-[var(--paper-3)]">chart could not load. reload the page.</p>
+    </div>
   </div>
 </template>

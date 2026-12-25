@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Comark } from '@comark/vue'
+import { Comark } from '~/lib/comark'
 import { debateCardView } from '~/utils/debate-card'
 import { OWNER_VERDICT_LABEL, confidenceLabel } from '../../../types/agents'
 
