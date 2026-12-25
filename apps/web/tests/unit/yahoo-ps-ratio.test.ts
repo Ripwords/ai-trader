@@ -3,11 +3,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const quoteSummary = vi.fn()
 const quote = vi.fn()
+const fundamentalsTimeSeries = vi.fn()
 
 vi.mock('yahoo-finance2', () => ({
   default: class {
     quoteSummary = (...args: unknown[]) => quoteSummary(...args)
     quote = (...args: unknown[]) => quote(...args)
+    fundamentalsTimeSeries = (...args: unknown[]) => fundamentalsTimeSeries(...args)
   },
 }))
 vi.mock('../../server/lib/sec-edgar', () => ({ getSecQuarterlyOperatingIncome: vi.fn() }))
@@ -26,6 +28,8 @@ beforeEach(() => {
   vi.resetModules()
   quoteSummary.mockReset()
   quote.mockReset().mockResolvedValue({ regularMarketPrice: 0.1275 })
+  // 2.32T HKD over 174B USD of equity: a P/B of 1.7 in one currency.
+  fundamentalsTimeSeries.mockReset().mockResolvedValue([{ date: new Date('2026-03-31'), stockholdersEquity: 174e9 }])
   vi.stubGlobal('defineCachedFunction', (fn: unknown) => fn)
 })
 

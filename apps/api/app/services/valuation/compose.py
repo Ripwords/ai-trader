@@ -139,6 +139,9 @@ def value(
 ) -> ValuationResult:
     result = _value(vi, overrides, avg_price_by_period)
     result.currency = vi.currency
+    result.price_date = vi.price_date
+    if not result.veto.triggered:
+        result.veto = _no_dcf_ps_veto(result) or result.veto
     if vi.price_note:
         result.warnings.append(vi.price_note)
     return result
@@ -294,16 +297,34 @@ def _compute_veto(vi: ValuationInput, result: ValuationResult) -> tuple[Veto, st
     stretched = [pair for pair in pairs if pair[1] / pair[2] >= _VETO_OWN_MULTIPLE_STRETCH]
     described = ", ".join(
         f"{label} {n:.1f} is {n / p:.1f}x its own history ({p:.1f})"
-        for label, n, p in (stretched or pairs))
-    if stretched:
+        for label, n, p in pairs)
+    # Every multiple that can be compared must be stretched. A one-off charge
+    # inflates P/E alone, and a lasting rise in margins inflates P/S alone.
+    if len(stretched) == len(pairs):
         return Veto(triggered=True, rating_cap="hold", corroboration="corroborated",
                     reason=f"{signal}, and {described}"), None
     return (
         Veto(triggered=False, reason=None, rating_cap=None, corroboration="not_corroborated"),
         f"DCF overvaluation signal not applied as a rating cap: {signal}, but "
-        f"{described}, under the {_VETO_OWN_MULTIPLE_STRETCH}x that would corroborate "
-        f"it; a DCF on a dampened, capped FCF trend does not cap the rating alone",
+        f"{described}; all of them must reach {_VETO_OWN_MULTIPLE_STRETCH}x to corroborate "
+        f"it, because a DCF on a dampened, capped FCF trend does not cap the rating alone",
     )
+
+
+def _no_dcf_ps_veto(result: ValuationResult) -> Veto | None:
+    """The P/S cap for a company the DCF can't value at all.
+
+    A DCF that was discarded as out of regime (``dcf_invalid_reason``) says
+    nothing about the price, and its warning promises no cap.
+    """
+    if (result.data_quality != "multiples_only" or result.dcf_invalid_reason
+            or result.multiples is None or result.multiples.ps is None
+            or result.multiples.ps <= _MULTIPLES_ONLY_MAX_PS):
+        return None
+    return Veto(
+        triggered=True, rating_cap="hold",
+        reason=f"no DCF fair value (free cash flow is not positive, or inputs are missing) "
+               f"and P/S {result.multiples.ps:.1f} > {_MULTIPLES_ONLY_MAX_PS}x")
 
 
 def _cap_rating(rating: str, cap: str) -> str:
@@ -313,14 +334,7 @@ def _cap_rating(rating: str, cap: str) -> str:
 
 
 def apply_veto(rating: str, result: ValuationResult) -> tuple[str, Veto]:
-    # multiples-only PS>30 veto (computed here since it needs no DCF)
     veto = result.veto
-    if (not veto.triggered and result.data_quality == "multiples_only"
-            and result.multiples and result.multiples.ps is not None
-            and result.multiples.ps > _MULTIPLES_ONLY_MAX_PS):
-        veto = Veto(triggered=True, rating_cap="hold",
-                    reason=f"no positive FCF and P/S {result.multiples.ps:.1f} "
-                           f"> {_MULTIPLES_ONLY_MAX_PS}x")
     if not veto.triggered or veto.rating_cap is None:
         return rating, veto
     return _cap_rating(rating, veto.rating_cap), veto

@@ -128,6 +128,7 @@ async function buildSeries(symbol: string): Promise<CashflowSeries | null> {
 export const getCashflowSeries = defineCachedFunction(buildSeries, {
   name: 'cashflow-series',
   maxAge: 6 * 60 * 60,
+  swr: false,
   getKey: (symbol: string) => symbol.trim().toUpperCase(),
   validate: entry => entry.value != null,
 }) as typeof buildSeries

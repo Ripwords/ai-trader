@@ -20,7 +20,8 @@ export default defineEventHandler(async (event) => {
   const [metrics, history, bars, ttm_cashflow] = await Promise.all([
     getFinancialMetrics(symbol),
     getHistorical(symbol, 6),
-    getDailyBars(symbol, 252),
+    // Six years of prices: Yahoo files about four fiscal years, and each needs its own twelve months.
+    getDailyBars(symbol, 1520),
     getTtmCashflow(symbol),
   ])
 

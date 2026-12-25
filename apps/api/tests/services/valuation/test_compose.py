@@ -190,19 +190,3 @@ def test_veto_branch_b_high_implied_growth():
     assert veto.triggered is True
     assert veto.rating_cap == "hold"
     assert "growth" in (veto.reason or "").lower()
-
-
-# FIX 5: apply_veto multiples-only PS>30 path
-def test_apply_veto_multiples_only_high_ps_caps_to_hold():
-    result = ValuationResult(
-        symbol="X", current_price=D("100"), fair_value=None,
-        margin_of_safety_pct=None, scenarios=[], assumptions_used=None,
-        multiples=Multiples(ps=D("35")), historical_multiples=None,
-        reverse_dcf_implied_growth=None, data_quality="multiples_only",
-        veto=Veto(triggered=False, reason=None, rating_cap=None),
-        warnings=[],
-    )
-    effective, veto = apply_veto("buy", result)
-    assert effective == "hold"
-    assert veto.triggered is True
-    assert veto.reason is not None and ("P/S" in veto.reason or "35" in veto.reason)

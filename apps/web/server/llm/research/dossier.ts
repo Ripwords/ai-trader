@@ -70,7 +70,8 @@ export async function buildResearchDossier(
       quarterly: await getQuarterlyHistory(symbol),
       earnings: await getEarningsInfo(symbol),
     })),
-    section('technicals', async () => computeTechnicals(await getDailyBars(symbol))),
+    // One year is 252 sessions back, so it needs more bars than that.
+    section('technicals', async () => computeTechnicals(await getDailyBars(symbol, 260))),
     section('insider', async () => {
       const trades = await getInsiderTrades(symbol)
       if (trades === null) throw new Error('Yahoo did not return insider transactions')

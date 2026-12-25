@@ -17,6 +17,8 @@ def format_valuation_for_agents(result: ValuationResult) -> str:
     if result.fair_value is not None:
         lines.append(f"- Fair value/share: {result.fair_value:.2f} "
                      f"(current price {result.current_price:.2f})")
+    if result.price_date:
+        lines.append(f"- Price used: {result.current_price:.2f}, close of {result.price_date}")
     if result.margin_of_safety_pct is not None:
         lines.append(f"- Margin of safety: {result.margin_of_safety_pct:.1%}")
     if result.reverse_dcf_implied_growth is not None:

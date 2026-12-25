@@ -35,6 +35,13 @@ describe('computeTechnicals', () => {
     expect(t.sma200).not.toBeNull()
   })
 
+  it('smooths RSI over the whole series (Wilder)', () => {
+    // Fourteen +1 moves, then one -14: avgGain 13/14, avgLoss 14/14.
+    const closes = [...Array.from({ length: 15 }, (_, i) => 100 + i), 100]
+    const bars = closes.map((close, i) => ({ ...ascending(1)[0]!, time: `2026-01-${String(i + 1).padStart(2, '0')}`, close }))
+    expect(computeTechnicals(bars).rsi14).toBeCloseTo(100 - 100 / (1 + (13 / 14)), 1)
+  })
+
   it('reports RSI 100 for a strictly rising series (all gains)', () => {
     const t = computeTechnicals(ascending(60))
     expect(t.rsi14).toBeCloseTo(100, 5)

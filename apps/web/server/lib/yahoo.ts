@@ -71,12 +71,14 @@ export interface FinancialMetrics {
 
 export interface HistoricalPeriod {
   period: string
+  /** Last day of the fiscal year (YYYY-MM-DD), so prices can be matched to it. */
+  period_end: string | null
   revenue: number | null
   net_income: number | null
   eps: number | null
   fcf: number | null
   total_debt: number | null
-  /** Cash and equivalents, so net debt can subtract it. */
+  /** Cash, equivalents and short-term investments, so net debt can subtract them. */
   cash: number | null
   total_assets: number | null
   shareholders_equity: number | null
@@ -268,14 +270,57 @@ async function computedBeta(symbol: string): Promise<number | null> {
 
 /**
  * Yahoo's P/S divides the market cap in the trading currency by revenue in the
- * reporting currency (HSBC: HKD over USD, 7.8x too high). P/E and P/B are
- * consistent because EPS and book value per share are quoted in the trading
- * currency. Null when the rate is unknown, rather than a mixed-currency ratio.
+ * reporting currency (HSBC: HKD over USD, 7.8x too high). P/E is consistent
+ * because EPS is quoted in the trading currency. Null when the rate is unknown, rather than a mixed-currency ratio.
  */
 async function priceToSales(ps: number | null, currency: string | null, financialCurrency: string | null): Promise<number | null> {
   if (ps === null || !currency || !financialCurrency || currency === financialCurrency) return ps
   const rate = await getFxRate(currency, financialCurrency)
   return rate === null ? null : ps * rate
+}
+
+/** Yahoo's P/B and the one worked out here differ by up to about 14% on sound tickers (dates, minorities). */
+const PB_TOLERANCE = 1.5
+
+/**
+ * Yahoo's P/B divides the quoted price by a book value per share that can be in
+ * another currency (TSM 66.9 against 8.5), per ordinary share rather than per
+ * ADR (HSBC 6.2 against 1.4) or of another share class (BRK.B 0.001 against
+ * 1.6). It is checked against market cap over total equity and replaced when
+ * the two disagree. A cross-currency ratio that can't be checked is dropped.
+ */
+async function priceToBook(
+  yfSym: string,
+  pb: number | null,
+  marketCap: number | null,
+  fd: { totalDebt?: unknown, debtToEquity?: unknown } | undefined,
+  currency: string | null,
+  financialCurrency: string | null,
+): Promise<number | null> {
+  if (pb === null) return null
+  const mixed = currency !== null && financialCurrency !== null && currency !== financialCurrency
+  const unchecked = mixed ? null : pb
+  if (marketCap === null) return unchecked
+  const debt = num(fd?.totalDebt)
+  const debtToEquity = num(fd?.debtToEquity)
+  // debtToEquity is a percentage. Banks have none, so their equity comes from the filed balance sheet.
+  const equity = debt !== null && debt > 0 && debtToEquity !== null && debtToEquity > 0
+    ? debt / (debtToEquity / 100)
+    : f((await statementSeries(yfSym, 'balance-sheet', 'quarterly'))
+        .filter(r => f(r, 'stockholdersEquity') !== null)
+        .sort((a, b) => b.date.getTime() - a.date.getTime())[0], 'stockholdersEquity')
+  if (equity === null || equity <= 0) return unchecked
+  const rate = mixed ? await getFxRate(currency, financialCurrency) : 1
+  if (rate === null) return null
+  const derived = marketCap * rate / equity
+  const gap = pb / derived
+  return gap > PB_TOLERANCE || gap < 1 / PB_TOLERANCE ? derived : pb
+}
+
+/** `sharesOutstanding` counts only the listed class (Alphabet 5.6B of 12.3B), so the market cap's own count comes first. */
+function totalShares(marketCap: number | null, price: number | null, ks: { impliedSharesOutstanding?: unknown, sharesOutstanding?: unknown } | undefined): number | null {
+  if (marketCap !== null && price !== null && price > 0) return marketCap / price
+  return num(ks?.impliedSharesOutstanding) ?? num(ks?.sharesOutstanding)
 }
 
 const fetchFinancialMetrics = defineCachedFunction(
@@ -291,11 +336,12 @@ const fetchFinancialMetrics = defineCachedFunction(
     const p = q.price
     const currency = typeof p?.currency === 'string' ? p.currency : null
     const financialCurrency = typeof fd?.financialCurrency === 'string' ? fd.financialCurrency : null
+    const marketCap = num(sd?.marketCap) ?? num(p?.marketCap)
     return {
       symbol,
-      market_cap: num(sd?.marketCap) ?? num(p?.marketCap),
+      market_cap: marketCap,
       pe_ratio: num(sd?.trailingPE),
-      pb_ratio: num(ks?.priceToBook),
+      pb_ratio: await priceToBook(yfSym, num(ks?.priceToBook), marketCap, fd, currency, financialCurrency),
       ps_ratio: await priceToSales(num(sd?.priceToSalesTrailing12Months), currency, financialCurrency),
       eps: num(ks?.trailingEps),
       dividend_yield: num(sd?.dividendYield),
@@ -309,7 +355,7 @@ const fetchFinancialMetrics = defineCachedFunction(
       current_ratio: num(fd?.currentRatio),
       free_cash_flow: num(fd?.freeCashflow),
       beta: num(sd?.beta) ?? num(ks?.beta) ?? await computedBeta(symbol),
-      shares_outstanding: num(ks?.sharesOutstanding),
+      shares_outstanding: totalShares(marketCap, num(p?.regularMarketPrice), ks),
       currency,
       financial_currency: financialCurrency,
       industry: typeof q.assetProfile?.industry === 'string' ? q.assetProfile.industry : null,
@@ -321,15 +367,16 @@ const fetchFinancialMetrics = defineCachedFunction(
   },
   {
     name: 'yahoo',
+    // v8: v7 entries count one share class and hold mixed-currency P/B ratios.
     // v7: v6 cached empty metrics for missing and mismatched symbols.
     // v6: v5 entries did not verify the returned symbol.
     // v5: v4 entries have no forward P/E, 52-week range or kind.
     // v4: v3 entries have no industry.
     // v3: v2 entries hold a mixed-currency P/S for cross-listed companies.
     // v2: v1 entries hold a null beta where it is now computed.
-    group: 'metrics-v7',
+    group: 'metrics-v8',
     maxAge: 60 * 60 * 6,
-    swr: true,
+    swr: false,
     getKey: (symbol: string) => symbol,
   },
 )
@@ -374,6 +421,11 @@ function rowFor(rows: SeriesRow[], end: Date | null): SeriesRow | undefined {
   return rows.find(r => Math.abs(r.date.getTime() - end.getTime()) <= SAME_PERIOD_MS)
 }
 
+/** Large companies hold most of their liquidity as short-term investments (Alphabet: 127B against 31B of cash). */
+function liquidCash(row: SeriesRow | undefined): number | null {
+  return f(row, 'cashCashEquivalentsAndShortTermInvestments') ?? f(row, 'cashAndCashEquivalents')
+}
+
 const fetchHistorical = defineCachedFunction(
   async (symbol: string, limit: number): Promise<HistoricalPeriod[]> => {
     const yfSym = toYahooSymbol(symbol)
@@ -415,12 +467,13 @@ const fetchHistorical = defineCachedFunction(
         : null)
       out.push({
         period,
+        period_end: end && !Number.isNaN(end.getTime()) ? end.toISOString().slice(0, 10) : null,
         revenue: f(inc, 'totalRevenue'),
         net_income: f(inc, 'netIncome'),
         eps: null,
         fcf,
         total_debt: totalDebt,
-        cash: f(tsBal, 'cashAndCashEquivalents') ?? f(bal, 'cash') ?? f(bal, 'cashAndCashEquivalents'),
+        cash: liquidCash(tsBal) ?? f(bal, 'cash') ?? f(bal, 'cashAndCashEquivalents'),
         total_assets: f(tsBal, 'totalAssets') ?? f(bal, 'totalAssets'),
         shareholders_equity: f(tsBal, 'stockholdersEquity') ?? f(bal, 'totalStockholderEquity'),
       })
@@ -430,9 +483,10 @@ const fetchHistorical = defineCachedFunction(
   {
     name: 'yahoo',
     // v2: entries cached before the time-series fill hold null balance sheets.
-    group: 'historical-v2',
+    // v3: v2 entries have no period_end and leave out short-term investments.
+    group: 'historical-v3',
     maxAge: 60 * 60 * 24,
-    swr: true,
+    swr: false,
     getKey: (symbol: string, limit: number) => `${symbol}:${limit}`,
   },
 )
@@ -492,7 +546,7 @@ const fetchInsiderTrades = defineCachedFunction(
     name: 'yahoo',
     group: 'insider',
     maxAge: 60 * 60 * 6,
-    swr: true,
+    swr: false,
     getKey: (symbol: string, limit: number) => `${symbol}:${limit}`,
   },
 )
@@ -540,7 +594,7 @@ const fetchDailyBars = defineCachedFunction(
     name: 'yahoo',
     group: 'daily-bars',
     maxAge: 60 * 60 * 6,
-    swr: true,
+    swr: false,
     getKey: (symbol: string, limit: number) => `${symbol}:${limit}`,
   },
 )
@@ -581,6 +635,7 @@ const fetchBars = defineCachedFunction(
     name: 'yahoo',
     group: 'bars',
     maxAge: 60 * 15,
+    swr: false,
     getKey: (symbol: string, interval: YahooInterval, limit: number) => `${symbol}:${interval}:${limit}`,
   },
 )
@@ -731,7 +786,7 @@ const fetchEarningsRaw = defineCachedFunction(
     name: 'yahoo',
     group: 'earnings',
     maxAge: 60 * 60 * 6,
-    swr: true,
+    swr: false,
     getKey: (symbol: string) => symbol,
   },
 )
@@ -819,7 +874,7 @@ const fetchQuarterlyHistorical = defineCachedFunction(
     // v2: entries cached before the operating-income fill hold nulls.
     group: 'historical-q-v3',
     maxAge: 60 * 60 * 12,
-    swr: true,
+    swr: false,
     getKey: (symbol: string, limit: number) => `${symbol}:${limit}`,
   },
 )
@@ -854,15 +909,16 @@ const fetchQuarterlyBalanceSheet = defineCachedFunction(
         end_date: r.date.toISOString().slice(0, 10),
         total_assets: f(r, 'totalAssets'),
         total_debt: f(r, 'totalDebt'),
-        cash: f(r, 'cashAndCashEquivalents'),
+        cash: liquidCash(r),
         shareholders_equity: f(r, 'stockholdersEquity'),
       }))
   },
   {
     name: 'yahoo',
-    group: 'balance-q',
+    // v2: v1 entries leave out short-term investments.
+    group: 'balance-q-v2',
     maxAge: 60 * 60 * 12,
-    swr: true,
+    swr: false,
     // statementSeries returns [] when Yahoo fails; don't keep that for 12h.
     validate: entry => Array.isArray(entry.value) && entry.value.length > 0,
     getKey: (symbol: string, limit: number) => `${symbol}:${limit}`,
@@ -1058,7 +1114,7 @@ const fetchFxRate = defineCachedFunction(
     name: 'yahoo',
     group: 'fx',
     maxAge: 60 * 60,
-    swr: true,
+    swr: false,
     getKey: (from: string, to: string) => `${from}_${to}`,
   },
 )

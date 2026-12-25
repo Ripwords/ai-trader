@@ -3,11 +3,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const getFinancialMetrics = vi.fn().mockResolvedValue({ symbol: 'AAPL', pe_ratio: 30, market_cap: 3e12 })
 const getFxRate = vi.fn().mockResolvedValue(null)
+const getDailyBars = vi.fn().mockResolvedValue([{ time: '2024-01-02', open: 180, high: 182, low: 179, close: 181, volume: 1000000 }])
 vi.mock('../../server/lib/yahoo', () => ({
   getFinancialMetrics,
   getFxRate,
   getHistorical: vi.fn().mockResolvedValue([{ period: '2024', fcf: 100 }]),
-  getDailyBars: vi.fn().mockResolvedValue([{ time: '2024-01-02', open: 180, high: 182, low: 179, close: 181, volume: 1000000 }]),
+  getDailyBars,
 }))
 
 const getTtmCashflow = vi.fn()
@@ -54,6 +55,11 @@ describe('/internal/yahoo/valuation-inputs', () => {
     expect(Array.isArray(result.dailyBars)).toBe(true)
     expect(result.history[0]?.period).toBe('2024')
     expect(result.dailyBars[0]?.close).toBe(181)
+  })
+
+  it('asks for enough prices to cover the six fiscal years of history', async () => {
+    await handler(makeEvent({ authorization: 'Bearer test-bearer-0123456789abcdef0123456789' }, { symbol: 'AAPL' }))
+    expect(getDailyBars.mock.calls.at(-1)?.[1]).toBeGreaterThanOrEqual(6 * 252)
   })
 
   it('converts the price series into the statements currency when they differ', async () => {

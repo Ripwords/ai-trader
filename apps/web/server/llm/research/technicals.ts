@@ -121,19 +121,25 @@ function trailingReturn(closes: number[], lookback: number): number | null {
   return ((now - then) / then) * 100
 }
 
-// Wilder's RSI over the last `period` deltas.
+// Wilder's RSI: seeded with the average of the first `period` moves, then
+// smoothed over every later one, so it matches what charting apps show.
 function rsi(closes: number[], period = 14): number | null {
   if (closes.length < period + 1) return null
-  const recent = closes.slice(-(period + 1))
-  let gains = 0
-  let losses = 0
-  for (let i = 1; i < recent.length; i++) {
-    const delta = recent[i]! - recent[i - 1]!
-    if (delta >= 0) gains += delta
-    else losses -= delta
+  let avgGain = 0
+  let avgLoss = 0
+  for (let i = 1; i < closes.length; i++) {
+    const delta = closes[i]! - closes[i - 1]!
+    const gain = Math.max(delta, 0)
+    const loss = Math.max(-delta, 0)
+    if (i <= period) {
+      avgGain += gain / period
+      avgLoss += loss / period
+    }
+    else {
+      avgGain = (avgGain * (period - 1) + gain) / period
+      avgLoss = (avgLoss * (period - 1) + loss) / period
+    }
   }
-  const avgGain = gains / period
-  const avgLoss = losses / period
   if (avgLoss === 0) return avgGain === 0 ? 50 : 100
   const rs = avgGain / avgLoss
   return 100 - 100 / (1 + rs)

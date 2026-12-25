@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
 from app.services.agents.toolkit import _internal_get
@@ -15,24 +16,42 @@ def _dec(v) -> Decimal | None:
         return None
 
 
-def avg_close_by_year(daily_bars: list[dict]) -> dict[str, Decimal]:
-    sums: dict[str, Decimal] = {}
-    counts: dict[str, int] = {}
-    for b in daily_bars:
-        t = b.get("time") or b.get("date")
-        close = _dec(b.get("close"))
-        if not t or close is None:
+# About 80% of a trading year; fewer closes would average part of the year.
+_MIN_CLOSES_PER_YEAR = 200
+
+
+def _bar_day(bar: dict) -> str:
+    return str(bar.get("time") or bar.get("date") or "")[:10]
+
+
+def avg_close_by_period(
+    daily_bars: list[dict], history: list[HistoryPeriod],
+) -> dict[str, Decimal]:
+    """Average close over the twelve months each fiscal year covers.
+
+    Keyed by ``HistoryPeriod.period``. A year without a known end date, or
+    with too few closes to average, is left out rather than priced on part of
+    it or on a neighbouring year.
+    """
+    closes = [(_bar_day(b), _dec(b.get("close"))) for b in daily_bars]
+    out: dict[str, Decimal] = {}
+    for h in history:
+        try:
+            end = date.fromisoformat((h.period_end or "")[:10])
+        except ValueError:
             continue
-        year = str(t)[:4]
-        sums[year] = sums.get(year, Decimal("0")) + close
-        counts[year] = counts.get(year, 0) + 1
-    return {y: (sums[y] / counts[y]) for y in sums}
+        first, last = (end - timedelta(days=364)).isoformat(), end.isoformat()
+        year = [c for day, c in closes if c is not None and first <= day <= last]
+        if len(year) >= _MIN_CLOSES_PER_YEAR:
+            out[h.period] = sum(year, Decimal("0")) / len(year)
+    return out
 
 
 def _history(rows: list[dict]) -> list[HistoryPeriod]:
     return [
         HistoryPeriod(
             period=str(r.get("period") or ""),
+            period_end=str(r["period_end"])[:10] if r.get("period_end") else None,
             revenue=_dec(r.get("revenue")),
             net_income=_dec(r.get("net_income")),
             fcf=_dec(r.get("fcf")),
@@ -63,7 +82,7 @@ def to_valuation_input(symbol: str, payload: dict) -> ValuationInput:
     bars = payload.get("dailyBars") or []
     newest_close = _dec(bars[-1].get("close")) if bars else None
     current_price = newest_close if newest_close is not None else Decimal("0")
-
+    price_date = _bar_day(bars[-1]) or None if newest_close is not None else None
 
     # Net debt is debt less cash; a cash-rich balance sheet is net cash and
     # adds to equity value. Missing figures count as zero, never as debt.
@@ -74,7 +93,7 @@ def to_valuation_input(symbol: str, payload: dict) -> ValuationInput:
 
     shares = metrics.shares_outstanding
 
-    avg_price_by_period = avg_close_by_year(bars) if bars else None
+    avg_price_by_period = avg_close_by_period(bars, history)
 
     # The web side converts the quote into the statements' currency when the
     # two differ (and says so); every per-share figure here is in that unit.
@@ -113,6 +132,7 @@ def to_valuation_input(symbol: str, payload: dict) -> ValuationInput:
     return ValuationInput(
         symbol=symbol,
         current_price=current_price,
+        price_date=price_date,
         fcf_base=fcf_base,
         net_debt=net_debt,
         shares_outstanding=shares,

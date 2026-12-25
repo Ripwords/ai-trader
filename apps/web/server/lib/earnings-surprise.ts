@@ -171,6 +171,7 @@ const cachedSurprise = defineCachedFunction(fetchEarningsSurprise, {
   name: 'yahoo',
   group: 'earnings-surprise',
   maxAge: 6 * 60 * 60,
+  swr: false,
   getKey: (symbol: string) => symbol,
 }) as typeof fetchEarningsSurprise
 
