@@ -113,11 +113,22 @@ export async function claimFilingCheck(now: Date) {
   return rows.length > 0
 }
 
-async function checkFilings(symbols: string[], emit: (event: Trigger) => Promise<void>) {
-  await getDb().delete(appSettings).where(and(
-    like(appSettings.key, 'brief:filings:%'),
-    symbols.length ? notInArray(appSettings.key, symbols.map(s => `brief:filings:${s}`)) : undefined,
-  ))
+const BASELINE = 'brief:filings:'
+
+/** US holdings at the last complete read: `checkFilings` keeps a baseline for exactly those that file with the SEC. */
+async function knownFilers() {
+  const rows = await getDb().select({ key: appSettings.key }).from(appSettings).where(like(appSettings.key, `${BASELINE}%`))
+  return rows.map(r => r.key.slice(BASELINE.length))
+}
+
+async function checkFilings(symbols: string[], emit: (event: Trigger) => Promise<void>, complete: boolean) {
+  // Only a complete read shows that a holding is gone.
+  if (complete) {
+    await getDb().delete(appSettings).where(and(
+      like(appSettings.key, `${BASELINE}%`),
+      symbols.length ? notInArray(appSettings.key, symbols.map(s => BASELINE + s)) : undefined,
+    ))
+  }
   for (const symbol of symbols) {
     try {
       const match = await resolveCik(symbol)
@@ -125,7 +136,7 @@ async function checkFilings(symbols: string[], emit: (event: Trigger) => Promise
         console.warn('[briefs:events] no SEC issuer for', symbol)
         continue
       }
-      const key = `brief:filings:${symbol}`
+      const key = BASELINE + symbol
       const [row] = await getDb().select().from(appSettings).where(eq(appSettings.key, key))
       const previous = Array.isArray(row?.value) ? row.value.filter((v): v is string => typeof v === 'string') : null
       // Keep submissions sequential and leave headroom for other EDGAR reads.
@@ -160,7 +171,9 @@ interface EventDeps {
   portfolio(): Promise<Portfolio>
   claim?(now: Date): Promise<boolean>
   volatility(symbol: string, date: string): Promise<number | null>
-  filings(symbols: string[], emit: (event: Trigger) => Promise<void>): Promise<void>
+  /** US symbols known to be held, for when the broker cannot be read in full. */
+  known?(): Promise<string[]>
+  filings(symbols: string[], emit: (event: Trigger) => Promise<void>, complete: boolean): Promise<void>
   insert(slot: EventSlot): ReturnType<typeof insertEvent>
 }
 
@@ -178,6 +191,7 @@ const live: EventDeps = {
   },
   volatility,
   claim: claimFilingCheck,
+  known: knownFilers,
   filings: checkFilings,
   insert: insertEvent,
 }
@@ -195,8 +209,21 @@ export async function checkEvents(settings: BriefSettings, clock: () => Date, de
     if (result === 'dropped') console.warn('[briefs:events] daily cap reached, dropped', slotKey)
   }
 
-  const portfolio = await deps.portfolio()
   let now = clock()
+  async function checkKnownFilings(read: string[]) {
+    const symbols = [...new Set([...read, ...await deps.known?.() ?? []])]
+    if (symbols.length && (!deps.claim || await deps.claim(now))) await deps.filings(symbols, emit, false)
+  }
+
+  let portfolio: Portfolio
+  try {
+    portfolio = await deps.portfolio()
+  } catch (err) {
+    now = clock()
+    await checkKnownFilings([]).catch((err: unknown) => console.warn('[briefs:events] filing check failed', err))
+    throw err
+  }
+  now = clock()
   const us: string[] = []
   const vol = new Map<string, number | null>()
   for (const p of portfolio.positions) {
@@ -213,7 +240,8 @@ export async function checkEvents(settings: BriefSettings, clock: () => Date, de
     for (const reason of reasons) console.warn('[briefs:events]', reason)
     for (const trigger of events) await emit(trigger)
   }
-  if (!portfolio.unread_accounts.length && (!deps.claim || await deps.claim(now))) await deps.filings(us, emit)
+  if (portfolio.unread_accounts.length) await checkKnownFilings(us)
+  else if (!deps.claim || await deps.claim(now)) await deps.filings(us, emit, true)
 }
 
 export async function runEventChecks(settings: BriefSettings, now: Date) {

@@ -112,7 +112,7 @@ const sinceLabel = computed(() => {
 <template>
   <section class="surface-1 p-4 sm:p-6">
     <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 mb-5">
-      <h2 class="label-eyebrow">performance</h2>
+      <h2 class="label-eyebrow">net worth history</h2>
       <div class="flex items-baseline gap-4 whitespace-nowrap">
         <span v-if="stats && stats.count > 0" class="font-mono text-xs text-[var(--paper-3)]">
           {{ stats.count }} snapshot{{ stats.count === 1 ? '' : 's' }}
@@ -128,28 +128,32 @@ const sinceLabel = computed(() => {
     </div>
 
     <div v-if="errorMessage" class="font-mono text-sm text-[var(--tape-down)] whitespace-pre-wrap">
-      failed to load performance: {{ errorMessage }}
+      failed to load net worth history: {{ errorMessage }}
     </div>
 
     <div v-else-if="pending && !hasHistory" class="font-mono text-xs uppercase tracking-[0.18em] text-[var(--paper-3)]">
-      loading performance…
+      loading net worth history…
     </div>
 
     <div v-else-if="!hasHistory" class="py-10 text-center space-y-2">
       <div class="font-mono text-sm text-[var(--paper-2)]">no snapshots yet</div>
       <div class="font-mono text-xs text-[var(--paper-3)]">
-        the equity curve gains a point each day this page is opened — or save the first one now.
+        the net worth line gains a point each day this page is opened — or save the first one now.
       </div>
     </div>
 
     <div v-else class="space-y-5">
       <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-x-4 gap-y-5">
-        <StatTile label="total return" :value="fmtPct(stats?.totalReturnPct)" :sub="sinceLabel" :tone="pnlTone(stats?.totalReturnPct)" />
-        <StatTile label="max drawdown" :value="fmtPct(stats?.maxDrawdownPct)" sub="peak to trough" :tone="pnlTone(stats?.maxDrawdownPct)" />
-        <StatTile label="1 day" :value="fmtPct(stats?.periodReturns.d1)" :tone="pnlTone(stats?.periodReturns.d1)" />
-        <StatTile label="7 days" :value="fmtPct(stats?.periodReturns.d7)" :tone="pnlTone(stats?.periodReturns.d7)" />
-        <StatTile label="30 days" :value="fmtPct(stats?.periodReturns.d30)" :tone="pnlTone(stats?.periodReturns.d30)" />
+        <StatTile label="change" :value="fmtPct(stats?.netWorthChangePct)" :sub="sinceLabel" :tone="pnlTone(stats?.netWorthChangePct)" />
+        <StatTile label="largest fall" :value="fmtPct(stats?.largestNetWorthFallPct)" sub="from an earlier high" :tone="pnlTone(stats?.largestNetWorthFallPct)" />
+        <StatTile label="1 day" :value="fmtPct(stats?.netWorthChangeByPeriodPct.d1)" :tone="pnlTone(stats?.netWorthChangeByPeriodPct.d1)" />
+        <StatTile label="7 days" :value="fmtPct(stats?.netWorthChangeByPeriodPct.d7)" :tone="pnlTone(stats?.netWorthChangeByPeriodPct.d7)" />
+        <StatTile label="30 days" :value="fmtPct(stats?.netWorthChangeByPeriodPct.d30)" :tone="pnlTone(stats?.netWorthChangeByPeriodPct.d30)" />
       </div>
+
+      <p class="text-sm text-[var(--paper-2)]">
+        Deposits and withdrawals are included, so these figures do not show how your investments did.
+      </p>
 
       <div>
         <div ref="chartEl" class="w-full h-[220px]">

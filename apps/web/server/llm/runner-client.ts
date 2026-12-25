@@ -23,6 +23,7 @@ export type RunnerEvent =
   | { type: 'tool-call'; callId: string; name: string; input: unknown }
   | { type: 'web-search'; query: string }
   | { type: 'paused'; turnId: string }
+  /** What this segment used. The segments of a turn add up to its total. */
   | { type: 'usage'; inputTokens: number; outputTokens: number }
   | { type: 'finish'; outcome: RunnerOutcome; output?: unknown }
 export type TurnClass = 'chat' | 'small' | 'debate'
@@ -98,8 +99,16 @@ export async function resumeTurn(turnId: string, results: Array<{ callId: string
   return ndjson(res)
 }
 
-export async function cancelTurn(turnId: string): Promise<void> {
-  await call(`/turns/${turnId}`, { method: 'DELETE', timeoutMs: 5_000 }).catch(() => {})
+/** Ends a turn. Returns the usage no segment has reported, or null. Never throws. */
+export async function cancelTurn(turnId: string): Promise<{ inputTokens: number; outputTokens: number } | null> {
+  try {
+    const res = await call(`/turns/${turnId}`, { method: 'DELETE', timeoutMs: 5_000 })
+    const { usage } = await res.json() as { usage?: { inputTokens: number; outputTokens: number } | null }
+    return usage ?? null
+  }
+  catch {
+    return null
+  }
 }
 
 export async function engineStatuses(): Promise<Record<PlanEngine, EngineStatus>> {

@@ -18,7 +18,7 @@ const errorsFor = async (over: Partial<BriefContent>, sources?: Partial<GatherSo
 describe('validateBrief', () => {
   it('accepts a sound brief unchanged', async () => {
     const input = content({ developments: [development()], calls: [call()] })
-    expect(validateBrief(input, await dossier())).toEqual({ content: input, errors: [] })
+    expect(validateBrief(input, await dossier())).toEqual({ content: input, errors: [], unmatched: [] })
   })
 
   it('rejects a source or symbol that was not gathered', async () => {
@@ -158,7 +158,7 @@ describe('validateBrief', () => {
   it('rejects a price that contradicts the quote, and leaves other amounts alone', async () => {
     const wrong = ['NVDA last traded at 999 USD.', 'Nvidia shares closed at $150.', 'Nvidia\'s share price is $150.']
     for (const reason of wrong) expect(await errorsFor({ calls: [call({ reason })] }), reason).toEqual([expect.stringMatching(/price/)])
-    const fine = ['NVDA trades at $101.20.', 'Gold was the hedge and traded at US$2,800 as Nvidia rose 2%.', 'Reassess if NVDA trades at $80.', 'Capex is now $50 billion.', 'It is now $5.5bn a quarter.', 'The offer is $150 a share.', 'It trades at 30 times earnings.',
+    const fine = ['NVDA trades at $101.20.', 'Gold was the hedge and traded at US$2,800 as Nvidia rose 2%.', 'Reassess if NVDA trades at $80.', 'Capex is now $50 billion.', 'It is now $5.5bn a quarter.', 'The offer is $150 a share.', 'It trades at 23 times forward earnings.',
       'USD/MYR traded at RM4.50.', 'Gold rallied and traded at US$2,800.', 'Gold traded at US$2,800 while Nvidia rose 2%.', 'The stock closed at HK$420 in Hong Kong.', 'AMD stock trades at $210.', 'AMD\'s share price is $210.']
     for (const reason of fine) expect(await errorsFor({ calls: [call({ reason })] }), reason).toEqual([])
   })
@@ -190,7 +190,7 @@ describe('validateBrief', () => {
       developments: [development({ title: 'a '.repeat(12).trim(), meaning: 'm '.repeat(30).trim(), counterpoint: 'Stop. Wait.' })],
       calls: [call({ reason: 'Q3 10-Q. FY2027 sales rose 5% ' + 'x '.repeat(19) + 'end.', invalidation: 'i '.repeat(15).trim() })],
     })
-    expect(validateBrief(input, await dossier())).toEqual({ content: input, errors: [] })
+    expect(validateBrief(input, await dossier())).toEqual({ unmatched: [], content: input, errors: [] })
   })
 
   it('asks for repair above a quarter extra in words or over the character or list limits', async () => {
@@ -204,7 +204,7 @@ describe('validateBrief', () => {
 
   it('reports a missing or invalid field in words the model can act on', async () => {
     const bad = validateBrief({ ...content(), calls: [{ ...call(), action: 'short' }] }, await dossier())
-    expect(bad).toEqual({ content: null, errors: [expect.stringMatching(/^calls\.0\.action/)] })
+    expect(bad).toEqual({ content: null, unmatched: [], errors: [expect.stringMatching(/^calls\.0\.action/)] })
     expect(validateBrief(null, await dossier()).content).toBeNull()
   })
 
@@ -577,5 +577,30 @@ describe('development areas', () => {
     const check = (id: string) => validateBrief(content({ calls: [call({ action: 'add', sourceIds: [id] })] }), d).errors
     expect(check(other!.id).join()).toMatch(/nothing about/)
     expect(check(named!.id)).toEqual([])
+  })
+})
+
+describe('figures in the reason for a call', () => {
+  const reason = 'Operating margin of 61.7% supports it.'
+  it('names a figure the evidence lacks without failing the brief, and tells the reader', async () => {
+    const d = await dossier()
+    const input = content({ calls: [call({ reason })] })
+    expect(validateBrief(input, d)).toMatchObject({ errors: [], unmatched: [expect.stringMatching(/US\.NVDA.*61\.7%/)] })
+    const out = salvageBrief(input, d)!
+    expect(out.calls).toEqual(input.calls)
+    expect(out.headline).toBe(input.headline)
+    expect(out.gaps).toContain('A figure in the reason for NVDA was not found in this brief\'s evidence: 61.7%.')
+  })
+  it('accepts figures from the valuation, the position, the plan and a cited source', async () => {
+    const d = await dossier()
+    const [story] = await d.book.add([{ kind: 'news', title: 'Chip demand rises 61.7%', url: 'https://a.com/1', excerpt: '', symbols: [] }])
+    const errors = (over: Partial<Call>) => validateBrief(content({ calls: [call(over)] }), d).unmatched
+    for (const fine of ['At 23 times forward earnings with a 28% margin it is fair.', 'Keep the 50% position after a 25% gain.']) expect(errors({ reason: fine }), fine).toEqual([])
+    expect(errors({ reason, sourceIds: ['data-position-US.NVDA', story!.id] })).toEqual([])
+  })
+  it('does not judge when the analyst read more of a lookup than the evidence keeps', async () => {
+    const d = await dossier()
+    d.book.addData({ id: 'data-earnings_release-US.NVDA', title: 'T', url: '/research/US.NVDA', excerpt: 'x'.repeat(5_000), withoutAmounts: null, symbols: ['US.NVDA'], lookedUp: true })
+    expect(validateBrief(content({ calls: [call({ reason })] }), d).unmatched).toEqual([])
   })
 })

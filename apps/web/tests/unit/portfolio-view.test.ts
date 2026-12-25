@@ -59,9 +59,9 @@ function performance(d1: number | null): PortfolioPerformance {
       firstAt: '2026-09-26T00:00:00Z',
       lastAt: '2026-10-06T00:00:00Z',
       currency: 'MYR',
-      totalReturnPct: 3.45,
-      maxDrawdownPct: 0,
-      periodReturns: { d1, d7: null, d30: null },
+      netWorthChangePct: 3.45,
+      largestNetWorthFallPct: 0,
+      netWorthChangeByPeriodPct: { d1, d7: null, d30: null },
     },
   }
 }
@@ -162,12 +162,12 @@ describe('partitionAccounts', () => {
 })
 
 describe('keyFigures', () => {
-  it('answers net worth, the 1-day move, P&L on cost and cash first', () => {
+  it('answers net worth, the 1-day move, total P&L and cash first', () => {
     const figs = keyFigures(portfolio({ positions: [position('A'), position('B', { quantity: 0, market_value: 0 })] }), performance(1.2))
-    expect(figs.map(f => f.label)).toEqual(['net worth', '1-day change', 'p&l on cost', 'cash'])
+    expect(figs.map(f => f.label)).toEqual(['net worth', '1-day change', 'total p&l', 'cash'])
     expect(figs[0]).toMatchObject({ value: 'MYR 152,247.53', sub: '1 open position' })
     expect(figs[1]).toMatchObject({ value: '+1.20%', tone: 'up' })
-    expect(figs[2]).toMatchObject({ value: '+45.06%', tone: 'up', sub: 'unrealised, against what you paid' })
+    expect(figs[2]).toMatchObject({ value: '+45.06%', tone: 'up', sub: 'open and sold holdings, dividends, after fees' })
     expect(figs[3]).toMatchObject({ value: 'MYR 12,666.09', sub: '8.3% of net worth' })
   })
 

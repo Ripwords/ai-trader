@@ -1,5 +1,6 @@
 import type { BriefContent, BriefDraft, CallAction, DraftCall, Market } from '../../../types/briefs'
 import { analyse, type AnalyseDeps } from './analyse'
+import { MARKET_INDEX } from './calendar'
 import { toBriefSource, type EvidenceStore } from './evidence'
 import { figuresOf, gather, liveSources, type BriefHistory, type BriefRequest, type Dossier, type GatherDeps } from './gather'
 import { DATA_ONLY_GAP, firstSentence } from './present'
@@ -109,8 +110,6 @@ export interface RunPorts extends Omit<ProduceDeps, 'now' | 'signal'> {
   benchmarkFor(symbol: string): string | null
 }
 
-const INDEX: Record<Market, string> = { US: '^GSPC', HK: '^HSI', SG: '^STI', MY: '^KLSE', CN: '000300.SS', JP: '^N225' }
-
 function triggerOf(raw: ClaimedBrief['trigger']): BriefRequest['trigger'] {
   if (!raw) return null
   return {
@@ -153,7 +152,7 @@ export async function runBrief(brief: ClaimedBrief, deps: RunBriefDeps, given?: 
   const ports = given ?? await livePorts()
   const knownGaps: string[] = []
   if (brief.market && brief.kind !== 'event') {
-    const index = await within(ports.quote(INDEX[brief.market]), QUOTE_MS, null)
+    const index = await within(ports.quote(MARKET_INDEX[brief.market]), QUOTE_MS, null)
     signal.throwIfAborted()
     const traded = ports.tradingDay(brief.market, brief.localDate, index?.at ?? null)
     if (traded === 'no') {

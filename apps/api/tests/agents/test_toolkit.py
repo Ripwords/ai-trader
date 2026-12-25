@@ -388,3 +388,52 @@ async def test_get_indicators_reports_unparseable_name_instead_of_raising():
     })
     assert "NOT_A_REAL_INDICATOR_NAME: unsupported" in result
     assert "RSI:" in result
+
+
+class _DailyBars:
+    """``total`` weekday bars ending 2026-05-08, closes rising by one a day."""
+
+    def __init__(self, total: int):
+        from datetime import date, timedelta
+
+        days, d = [], date(2026, 5, 8)
+        while len(days) < total:
+            if d.weekday() < 5:
+                days.append(d)
+            d -= timedelta(days=1)
+        self.bars = [
+            {"time": d.isoformat(), "open": i, "high": i + 1, "low": i - 1, "close": i, "volume": 1}
+            for i, d in enumerate(reversed(days), start=10)
+        ]
+        self.asked: list[int] = []
+
+    async def get_kline(self, symbol, ktype, num):
+        self.asked.append(num)
+        return self.bars[-num:]
+
+
+async def _indicators(client, indicator: str, curr_date: str) -> str:
+    return await build_toolkit(opend_client=client).get_indicators.ainvoke({
+        "symbol": "AAPL", "indicator": indicator, "curr_date": curr_date, "look_back_days": 30})
+
+
+@pytest.mark.asyncio
+async def test_200_day_average_gets_200_days():
+    client = _DailyBars(400)
+    out = await _indicators(client, "close_200_sma", "2026-05-10")
+    assert min(client.asked) >= 260
+    # Closes run to 409; the last 200 average 309.5.
+    assert "309.5" in out
+
+
+@pytest.mark.asyncio
+async def test_200_day_average_is_refused_on_a_short_history():
+    out = await _indicators(_DailyBars(90), "close_200_sma,rsi", "2026-05-10")
+    assert "CLOSE_200_SMA: insufficient history (90 bars, needs 200)" in out
+    assert "RSI:" in out
+
+
+@pytest.mark.asyncio
+async def test_indicators_ignore_bars_after_the_analysis_date():
+    out = await _indicators(_DailyBars(400), "close_10_ema", "2026-04-10")
+    assert "last bar 2026-04-10" in out

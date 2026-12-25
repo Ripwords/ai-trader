@@ -120,7 +120,7 @@ describe('computeInvestmentPerformance', () => {
     expect(series).toEqual([])
     expect(stats.count).toBe(0)
     expect(stats.valueChangePct).toBeNull()
-    expect(stats.maxDrawdownPct).toBeNull()
+    expect(stats.largestValueFallPct).toBeNull()
   })
 
   it('orders points chronologically and reports value change', () => {
@@ -142,7 +142,7 @@ describe('computeInvestmentPerformance', () => {
       point({ t: at(0), marketValue: 110 }),
     ])
     // 90 vs the 120 peak
-    expect(stats.maxDrawdownPct).toBeCloseTo(-25, 6)
+    expect(stats.largestValueFallPct).toBeCloseTo(-25, 6)
   })
 
   it('reports 1/7/30-day returns against the nearest older snapshot', () => {
@@ -152,9 +152,9 @@ describe('computeInvestmentPerformance', () => {
       point({ t: at(1), marketValue: 400 }),
       point({ t: at(0), marketValue: 440 }),
     ])
-    expect(stats.periodReturns.d1).toBeCloseTo(10, 6)
-    expect(stats.periodReturns.d7).toBeCloseTo(120, 6)
-    expect(stats.periodReturns.d30).toBeCloseTo(340, 6)
+    expect(stats.valueChangeByPeriodPct.d1).toBeCloseTo(10, 6)
+    expect(stats.valueChangeByPeriodPct.d7).toBeCloseTo(120, 6)
+    expect(stats.valueChangeByPeriodPct.d30).toBeCloseTo(340, 6)
   })
 
   it('separates price moves from deposits using cost basis', () => {

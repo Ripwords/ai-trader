@@ -331,6 +331,9 @@ export class EvidenceBook {
   }
 }
 
+/** A lookup shows the analyst more of a long answer than is kept here, so what is missing here may have been there. */
+export const wasClipped = (item: EvidenceItem): boolean => item.lookedUp && item.kind !== 'news' && item.excerpt.length >= EXCERPT_CHARS[item.kind]
+
 /** The part of an evidence item a stored brief keeps. */
 export function toBriefSource(item: EvidenceItem): StoredSource {
   const { id, title, url, publisher, publishedAt, kind, firstSeenAt, aliases } = item

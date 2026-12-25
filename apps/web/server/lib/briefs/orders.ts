@@ -5,6 +5,7 @@ import { utcToZonedLocal, zonedLocalToUtc } from '../../../types/zoned-time'
 import { getApiClient } from '../../llm/http'
 import type { FullPortfolio } from '../holdings'
 import type { BrokerSnapshot } from '../investment-portfolio'
+import { getNotificationSettings } from '../notification-settings'
 import { loadOpenOrders, paperAccountFor, type OpenOrders } from '../open-orders'
 import { createProposal, drizzleProposalStore, lockProposalSymbol, outstandingProposals, type ProposalInput } from '../order-proposals'
 import { buildPlanningSummary, normalizeAssetClass, type PlanningSummary } from '../planning'
@@ -12,18 +13,27 @@ import { buildRebalancePlan, type Instrument } from '../planning-assistant'
 import { getPlanningSettings } from '../planning-settings'
 import { getFullPortfolioCached } from '../portfolio-cache'
 import { getTradingSettings } from '../trading-settings'
-import { getFxRate, toYahooSymbol } from '../yahoo'
-import { isInSession, isWeekday, marketForSymbol, SESSIONS } from './calendar'
+import { getDailyBars, getFxRate, getYahooQuote, toYahooSymbol } from '../yahoo'
+import { isInSession, isWeekday, marketForSymbol, MARKET_INDEX, SESSIONS } from './calendar'
 import { freshQuote } from './events'
 import { boardLot, saleShares } from './positions'
 import { getBriefSettings } from './settings'
 
 const DAY = 86_400_000
+/** Longer than any exchange holiday. */
+const MAX_WAIT = 14 * DAY
 type Call = Pick<typeof adviceCalls.$inferSelect, 'id' | 'briefId' | 'symbol' | 'action' | 'reason' | 'confidence'> & { decisionId: string }
 
 interface Budget {
   limit: number
   currency: string
+  /** When the owner's calendar month began. */
+  since: Date
+}
+
+export function monthStart(now: Date, timezone: string): Date {
+  const local = `${utcToZonedLocal(now, timezone).slice(0, 7)}-01T00:00`
+  return zonedLocalToUtc(local, timezone)!
 }
 
 export interface OrderFacts {
@@ -53,7 +63,9 @@ const currencies = { US: 'USD', HK: 'HKD', CN: 'CNY', MY: 'MYR', SG: 'SGD', JP: 
 
 export { boardLot }
 
-export function brokerPrice(symbol: string, snap: Pick<BrokerSnapshot, 'quoteTime' | 'lastPrice' | 'prevClosePrice'>, now: Date) {
+type BrokerPriceInput = Pick<BrokerSnapshot, 'quoteTime' | 'lastPrice' | 'prevClosePrice'>
+
+export function brokerPrice(symbol: string, snap: BrokerPriceInput, now: Date) {
   const market = marketForSymbol(symbol)
   const { quoteTime, lastPrice } = snap
   if (!market || !positive(lastPrice) || !quoteTime || !/(Z|[+-]\d\d:\d\d)$/.test(quoteTime)) return null
@@ -70,6 +82,54 @@ export function brokerPrice(symbol: string, snap: Pick<BrokerSnapshot, 'quoteTim
   if (utcToZonedLocal(time, zone).slice(0, 10) !== day) return null
   const end = zonedLocalToUtc(`${day}T${onBreak ? lunch[0] : close}`, zone)
   return end && +time >= +end - 10 * 60_000 ? lastPrice : null
+}
+
+interface Confirmation {
+  /** When the market's index last moved: the end of its last real session. */
+  index: Date | null
+  /** The stock's own price and its time, from Yahoo. */
+  price: number
+  at: Date | null
+}
+
+/**
+ * Out of hours, a price `brokerPrice` refuses: the close was early, the weekday was a holiday, or a thin stock last
+ * traded well before the bell. Yahoo must agree on the price, and the index must show no session since.
+ */
+export function confirmedPrice(symbol: string, snap: BrokerPriceInput, now: Date, { index, price, at }: Confirmation) {
+  const market = marketForSymbol(symbol)
+  const { quoteTime, lastPrice } = snap
+  if (!market || isInSession(market, now) || !positive(lastPrice) || !quoteTime || !/(Z|[+-]\d\d:\d\d)$/.test(quoteTime)) return null
+  // Free feeds lag by 15 minutes, so wait until the last trades have arrived.
+  if (!index || !at || +now - +index < 20 * 60_000 || +new Date(quoteTime) > +now) return null
+  const day = (time: Date) => utcToZonedLocal(time, SESSIONS[market].zone).slice(0, 10)
+  if (day(new Date(quoteTime)) !== day(index) || day(at) !== day(index)) return null
+  return Math.abs(price / lastPrice - 1) <= 0.01 ? lastPrice : null
+}
+
+async function confirmPrice(symbol: string, snap: BrokerPriceInput, now: Date) {
+  const market = marketForSymbol(symbol)
+  if (!market || isInSession(market, now)) return null
+  const [index, quote] = await Promise.all([getYahooQuote(MARKET_INDEX[market]), getYahooQuote(symbol)])
+  if (!quote?.lastPrice || quote.currency !== currencies[market]) return null
+  const time = (raw: string | null | undefined) => raw ? new Date(raw) : null
+  return confirmedPrice(symbol, snap, now, { index: time(index?.updateTime), price: quote.lastPrice, at: time(quote.updateTime) })
+}
+
+/** Whether the stock's market has traded a whole session since the call. `sessions` are the dates its index traded. */
+export function orderExpired(symbol: string, createdAt: Date, now: Date, sessions: string[]): boolean {
+  const market = marketForSymbol(symbol)
+  const age = +now - +createdAt
+  if (age < DAY) return false
+  if (!market || age >= MAX_WAIT) return true
+  const { zone, open, close } = SESSIONS[market]
+  const [made, local] = [utcToZonedLocal(createdAt, zone), utcToZonedLocal(now, zone)]
+  let dates = sessions
+  if (!dates.length) {
+    dates = Array.from({ length: Math.ceil(age / DAY) + 1 }, (_, i) => utcToZonedLocal(new Date(+createdAt + i * DAY), zone).slice(0, 10))
+      .filter(isWeekday)
+  }
+  return dates.some(date => `${date}T${open}` > made && `${date}T${close}` <= local)
 }
 
 interface Target {
@@ -191,8 +251,8 @@ interface OrderLimits {
 
 export async function loadOrderFacts(calls: Call[], now: Date): Promise<OrderFacts[]> {
   const client = getApiClient()
-  const [settings, plan, portfolio, open, pending] = await Promise.all([
-    getTradingSettings(), getPlanningSettings(), getFullPortfolioCached(), loadOpenOrders(client),
+  const [settings, plan, { timezone }, portfolio, open, pending] = await Promise.all([
+    getTradingSettings(), getPlanningSettings(), getNotificationSettings(), getFullPortfolioCached(), loadOpenOrders(client),
     getDb().select().from(orderProposals).where(outstandingProposals()),
   ])
   const working = workingOrders(open)
@@ -222,7 +282,7 @@ export async function loadOrderFacts(calls: Call[], now: Date): Promise<OrderFac
     try {
       const snap: BrokerSnapshot = await client.getSnapshot({ code: symbol })
       f.lot = boardLot(symbol, snap.lotSize)
-      f.price = snap.code === symbol ? brokerPrice(symbol, snap, now) : null
+      f.price = snap.code === symbol ? brokerPrice(symbol, snap, now) ?? await confirmPrice(symbol, snap, now) : null
       if (!positive(f.lot) || !positive(f.price)) return f
       const limits = await client.get<OrderLimits>('/quote/order-limits', {
         code: symbol, price: f.price, acc_id: accId, trd_env: trdEnv,
@@ -247,32 +307,25 @@ export async function loadOrderFacts(calls: Call[], now: Date): Promise<OrderFac
   }))
 
   if (!summary) return facts
-  const budget = { limit: plan.monthly_contribution, currency: summary.base_currency }
-  const groups = new Map<string, OrderFacts[]>()
-  for (const f of facts) {
-    if (!buying(f.call) || f.problem) continue
-    const group = groups.get(f.call.briefId) ?? []
-    group.push(f)
-    groups.set(f.call.briefId, group)
+  const budget = { limit: plan.monthly_contribution, currency: summary.base_currency, since: monthStart(now, timezone) }
+  const buys = facts.filter(f => buying(f.call) && !f.problem)
+  if (!buys.length) return facts
+  const remaining = await remainingContribution(getDb(), budget)
+  if (remaining === null) {
+    for (const f of buys) Object.assign(f, { problem: 'unknown committed contribution', retry: true })
+    return facts
   }
-  for (const [briefId, group] of groups) {
-    const remaining = await remainingContribution(getDb(), briefId, budget)
-    if (remaining === null) {
-      for (const f of group) Object.assign(f, { problem: 'unknown committed contribution', retry: true })
-      continue
-    }
-    allocateContribution(group, portfolio, summary, remaining)
-    for (const f of group) f.budget = budget
-  }
+  allocateContribution(buys, portfolio, summary, remaining)
+  for (const f of buys) f.budget = budget
   return facts
 }
 
 type Transaction = Parameters<Parameters<ReturnType<typeof getDb>['transaction']>[0]>[0]
 
-async function remainingContribution(db: ReturnType<typeof getDb> | Transaction, briefId: string, budget: Budget) {
+async function remainingContribution(db: ReturnType<typeof getDb> | Transaction, budget: Budget) {
   const buys = await db.select({ symbol: orderProposals.symbol, price: orderProposals.price, qty: orderProposals.qty })
-    .from(adviceCalls).innerJoin(orderProposals, eq(adviceCalls.proposalId, orderProposals.id))
-    .where(and(eq(adviceCalls.briefId, briefId), eq(orderProposals.side, 'BUY'),
+    .from(orderProposals)
+    .where(and(eq(orderProposals.source, 'brief'), eq(orderProposals.side, 'BUY'), gte(orderProposals.createdAt, budget.since),
       inArray(orderProposals.status, ['pending', 'submitting', 'submitted'])))
   let remaining = cashUnits(budget.limit, 'down')
   for (const buy of buys) {
@@ -329,7 +382,8 @@ async function queue(call: Call, input: ProposalInput, facts: OrderFacts) {
     if (!current) return
     await lockProposalSymbol(tx, call.symbol)
     if (input.side === 'BUY') {
-      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`brief:budget:${current.briefId}`}))`)
+      if (!facts.budget) return
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`brief:budget:${facts.budget.since.toISOString()}`}))`)
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`brief:cash:${input.trdEnv}:${input.accId}`}))`)
     }
     const pending = await tx.select().from(orderProposals).where(outstandingProposals())
@@ -345,7 +399,7 @@ async function queue(call: Call, input: ProposalInput, facts: OrderFacts) {
     if (working.some(o => o.symbol === call.symbol)) return
     if (input.side === 'BUY') {
       if (!input.price || !facts.lot || !facts.fx || !facts.budget) return
-      const remaining = await remainingContribution(tx, current.briefId, facts.budget)
+      const remaining = await remainingContribution(tx, facts.budget)
       if (remaining === null) throw new Error('unknown committed contribution')
       const reserved = reservedCash(input, [...pending, ...working])
       const qty = Math.min(
@@ -364,6 +418,13 @@ async function queue(call: Call, input: ProposalInput, facts: OrderFacts) {
   })
 }
 
+async function expired({ symbol, createdAt }: Pick<typeof adviceCalls.$inferSelect, 'symbol' | 'createdAt'>, now: Date) {
+  const market = marketForSymbol(symbol)
+  const old = market && +now - +createdAt >= DAY
+  const bars = old ? await getDailyBars(MARKET_INDEX[market], 30) : []
+  return orderExpired(symbol, createdAt, now, bars.map(b => b.time))
+}
+
 export async function queueBriefOrders(now = new Date(), load = loadOrderFacts) {
   const db = getDb()
   const settings = await getBriefSettings()
@@ -374,7 +435,7 @@ export async function queueBriefOrders(now = new Date(), load = loadOrderFacts) 
   const active: Call[] = []
   const remove: string[] = []
   for (const { call, decisionId } of rows) {
-    if (!settings.enabled || !settings.queueOrders || !decisionId || call.supersededAt || call.proposalId || +now - +call.createdAt >= DAY) {
+    if (!settings.enabled || !settings.queueOrders || !decisionId || call.supersededAt || call.proposalId || await expired(call, now)) {
       remove.push(jobKey(call.id))
       continue
     }

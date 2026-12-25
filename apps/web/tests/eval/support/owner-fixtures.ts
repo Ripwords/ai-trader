@@ -107,8 +107,8 @@ export const INVESTMENT_PERFORMANCE_WEEK = {
     flowsDetected: true,
     unrealizedPlPctFirst: 26.47,
     unrealizedPlPctLast: 30.28,
-    maxDrawdownPct: -1.05,
-    periodReturns: { d1: 0.63, d7: null, d30: null },
+    largestValueFallPct: -1.05,
+    valueChangeByPeriodPct: { d1: 0.63, d7: null, d30: null },
   },
 }
 

@@ -337,6 +337,30 @@ describe('planning summary', () => {
     })
   })
 
+  it('uses one monthly expense figure for the cashflow and the emergency fund', () => {
+    const rent = { id: 'rent', name: 'Rent', kind: 'expense', amount: 3_000 }
+    const salary = { id: 'salary', name: 'Salary', kind: 'income', amount: 9_000 }
+    const read = (monthly_expenses: number, cashflow_items: unknown[]) => {
+      const out = buildPlanningSummary(portfolio(), {
+        target_model: [{ key: 'cash', label: 'Cash', target_pct: 0 }, { key: 'equity', label: 'Equity', target_pct: 100 }],
+        monthly_expenses, emergency_fund_months: 6, cashflow_items,
+      })
+      return [out.cashflow.monthly_expenses, out.goals.find(g => g.key === 'cash_reserve')!.target_value]
+    }
+    expect(read(0, [rent])).toEqual([3_000, 18_000])
+    expect(read(5_000, [rent])).toEqual([3_000, 18_000])
+    // Listing only income says nothing about expenses, so the single figure stands.
+    expect(read(5_000, [salary])).toEqual([5_000, 30_000])
+    expect(read(0, [salary])).toEqual([0, 0])
+  })
+
+  it('keeps the monthly contribution as savings until a saving is listed', () => {
+    const savings = (cashflow_items: unknown[]) =>
+      buildPlanningSummary(portfolio(), { monthly_contribution: 1_500, cashflow_items }).cashflow.monthly_savings
+    expect(savings([{ id: 's', name: 'Salary', kind: 'income', amount: 9_000 }])).toBe(1_500)
+    expect(savings([{ id: 'd', name: 'DCA', kind: 'saving', amount: 2_000 }])).toBe(2_000)
+  })
+
   it('builds a compact net-worth snapshot for history capture', () => {
     const summary = buildPlanningSummary(portfolio(), {
       liabilities: [

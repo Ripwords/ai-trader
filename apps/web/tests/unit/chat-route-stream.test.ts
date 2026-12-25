@@ -259,7 +259,7 @@ describe('POST /api/chat usage', () => {
         type: 'finish',
         finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
         usage: {
-          inputTokens: { total: 900, noCache: 900, cacheRead: 0, cacheWrite: 0 },
+          inputTokens: { total: 900, noCache: 200, cacheRead: 700, cacheWrite: 0 },
           outputTokens: { total: 40, text: 40, reasoning: 0 },
         },
       })
@@ -268,7 +268,7 @@ describe('POST /api/chat usage', () => {
       expect(first).toBeDefined()
       await res.text()
       await until(() => vi.mocked(recordUsageSafely).mock.calls.length > 0)
-      expect(vi.mocked(recordUsageSafely).mock.calls[0]?.[0]).toMatchObject({ inputTokens: 900, outputTokens: 40 })
+      expect(vi.mocked(recordUsageSafely).mock.calls[0]?.[0]).toMatchObject({ inputTokens: 900, outputTokens: 40, cachedInputTokens: 700, startedAt: expect.any(Date) })
     } finally {
       providerFailure = null
       deps.makeTools = () => ({})

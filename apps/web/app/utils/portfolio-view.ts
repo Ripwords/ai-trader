@@ -156,7 +156,7 @@ export interface KeyFigure {
 export function keyFigures(p: FullPortfolio, perf: PortfolioPerformance | null): KeyFigure[] {
   const ccy = p.net_worth_currency
   const openCount = partitionClosed(holdingRows(p, 'all')).open.length
-  const d1 = perf?.stats.periodReturns.d1 ?? null
+  const d1 = perf?.stats.netWorthChangeByPeriodPct.d1 ?? null
   const cashShare = p.cash_total != null && p.net_worth_total ? (p.cash_total / p.net_worth_total) * 100 : null
   return [
     {
@@ -172,9 +172,9 @@ export function keyFigures(p: FullPortfolio, perf: PortfolioPerformance | null):
       tone: pnlTone(d1),
     },
     {
-      label: 'p&l on cost',
+      label: 'total p&l',
       value: fmtPct(p.total_pnl_pct),
-      sub: 'unrealised, against what you paid',
+      sub: 'open and sold holdings, dividends, after fees',
       tone: pnlTone(p.total_pnl_pct),
     },
     {

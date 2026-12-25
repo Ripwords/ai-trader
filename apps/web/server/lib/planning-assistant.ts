@@ -116,7 +116,8 @@ const orNotSet = (v: number): number | NotSet => (v > 0 ? v : 'not set')
  */
 export interface PlanForChat extends Omit<PlanningSummary, 'cash_total' | 'positions_value'> {
   inputs: {
-    monthly_expenses: number | NotSet
+    /** Listed expenses replace the single figure, so it is not asked for again. */
+    monthly_expenses: number | NotSet | 'itemised in cashflow_items'
     emergency_fund_months: number
     monthly_contribution: number | NotSet
     cashflow_items: PlanningCashflowItem[]
@@ -129,7 +130,9 @@ export function planForChat(summary: PlanningSummary, settings: PlanningSettings
   return {
     ...plan,
     inputs: {
-      monthly_expenses: orNotSet(settings.monthly_expenses),
+      monthly_expenses: settings.cashflow_items.some(i => i.kind === 'expense')
+        ? 'itemised in cashflow_items'
+        : orNotSet(settings.monthly_expenses),
       emergency_fund_months: settings.emergency_fund_months,
       monthly_contribution: orNotSet(settings.monthly_contribution),
       cashflow_items: settings.cashflow_items,

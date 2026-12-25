@@ -58,6 +58,15 @@ describe('getHistorical', () => {
     expect(fundamentalsTimeSeries).toHaveBeenCalledWith('AAPL', expect.objectContaining({ type: 'annual', module: 'balance-sheet' }), expect.anything())
   })
 
+  it('counts short-term investments as cash and dates the fiscal year', async () => {
+    fundamentalsTimeSeries.mockImplementation(async (_sym: string, opts: { module: string }) => opts.module === 'balance-sheet'
+      ? [{ date: new Date('2025-09-30'), cashAndCashEquivalents: 35.934e9, cashCashEquivalentsAndShortTermInvestments: 54.697e9 }]
+      : [])
+    const { getHistorical } = await import('../../server/lib/yahoo')
+    const [fy25] = await getHistorical('US.AAPL', 5)
+    expect(fy25).toMatchObject({ cash: 54.697e9, period_end: '2025-09-27' })
+  })
+
   it('matches each fiscal year by its end date, not by position', async () => {
     const { getHistorical } = await import('../../server/lib/yahoo')
     const rows = await getHistorical('US.AAPL', 5)

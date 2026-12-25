@@ -47,7 +47,6 @@ export async function runCodex(req: TurnRequest, ctx: EngineContext): Promise<vo
   ctx.signal.addEventListener('abort', interrupt, { once: true })
   if (ctx.signal.aborted) stop()
 
-  let usage = { inputTokens: 0, outputTokens: 0 }
   let lastError: { message: string; codexErrorInfo: unknown } | null = null
   const done = new Promise<TurnCompleted['turn']>((resolve) => {
     rpc.on('turn/completed', (p) => {
@@ -64,7 +63,7 @@ export async function runCodex(req: TurnRequest, ctx: EngineContext): Promise<vo
   })
   rpc.on('thread/tokenUsage/updated', (p) => {
     const total = (p.tokenUsage as { total?: { inputTokens?: number; outputTokens?: number } } | undefined)?.total
-    if (total) usage = { inputTokens: total.inputTokens ?? 0, outputTokens: total.outputTokens ?? 0 }
+    if (total) ctx.emit({ type: 'usage', inputTokens: total.inputTokens ?? 0, outputTokens: total.outputTokens ?? 0 })
   })
   rpc.on('error', (p) => {
     if (!p.willRetry) lastError = p.error as typeof lastError
@@ -90,7 +89,6 @@ export async function runCodex(req: TurnRequest, ctx: EngineContext): Promise<vo
     })
     turnId = started.turn.id
     const turn = await done
-    if (usage.inputTokens || usage.outputTokens) ctx.emit({ type: 'usage', ...usage })
     if (ctx.signal.aborted || turn.status === 'interrupted') {
       ctx.emit({ type: 'finish', outcome: { kind: 'stopped' } })
       return

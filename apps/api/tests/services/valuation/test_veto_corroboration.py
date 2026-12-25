@@ -139,13 +139,17 @@ def test_dcf_alone_does_not_cap_a_stock_trading_near_its_own_multiples(symbol, f
     assert "P/E" in note and "P/S" in note
 
 
-def test_stretched_own_multiple_corroborates_the_dcf_and_caps_the_rating():
-    s = STORED["US.V"]
-    # Visa at 1.6x its own P/E: revenue kept, earnings history raised.
-    vi = _rebuild("US.V")
-    cheaper_history = vi.history[0].model_copy(
-        update={"net_income": vi.avg_price_by_period["2026"] / (s.pe / D("1.6"))})
-    r = value(vi.model_copy(update={"history": [cheaper_history, vi.history[1]]}))
+def _visa_stretched(pe: str, ps: str) -> ValuationInput:
+    """Visa trading at ``pe`` times its own P/E and ``ps`` times its own P/S."""
+    s, vi = STORED["US.V"], _rebuild("US.V")
+    avg = vi.avg_price_by_period["2026"]
+    past = vi.history[0].model_copy(update={
+        "net_income": avg / (s.pe / D(pe)), "revenue": avg / (s.ps / D(ps))})
+    return vi.model_copy(update={"history": [past, vi.history[1]]})
+
+
+def test_stretched_own_multiples_corroborate_the_dcf_and_cap_the_rating():
+    r = value(_visa_stretched("1.6", "1.7"))
     assert r.veto.triggered is True
     assert r.veto.rating_cap == "hold"
     assert r.veto.corroboration == "corroborated"
@@ -153,6 +157,28 @@ def test_stretched_own_multiple_corroborates_the_dcf_and_caps_the_rating():
     assert "P/E" in (r.veto.reason or "") and "1.6x" in (r.veto.reason or "")
     assert apply_veto("strong-buy", r)[0] == "hold"
     assert not any("not applied as a rating cap" in w for w in r.warnings)
+
+
+@pytest.mark.parametrize("pe,ps", [("1.6", "1.1"), ("1.1", "1.7")])
+def test_one_stretched_multiple_is_not_enough(pe, ps):
+    # A one-off charge doubles P/E and leaves P/S where it was.
+    r = value(_visa_stretched(pe, ps))
+    assert r.veto.triggered is False
+    assert r.veto.corroboration == "not_corroborated"
+    assert apply_veto("buy", r)[0] == "buy"
+
+
+def _no_dcf(ps: str) -> ValuationInput:
+    return ValuationInput(symbol="X", current_price=D("100"), fcf_base=None,
+                          shares_outstanding=D("1"), history=[],
+                          net_debt=D("0"), beta=None, metrics=Metrics(ps_ratio=D(ps)))
+
+
+def test_no_dcf_and_a_very_high_ps_is_a_veto_on_the_result_itself():
+    r = value(_no_dcf("35"))
+    assert r.veto.triggered is True and r.veto.rating_cap == "hold"
+    assert apply_veto("buy", r)[0] == "hold"
+    assert value(_no_dcf("12")).veto.triggered is False
 
 
 def test_missing_own_multiples_leave_the_dcf_signal_unverified_and_say_so():

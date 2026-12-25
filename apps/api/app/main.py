@@ -74,7 +74,8 @@ class _AgentsOpenDClient:
 
 
 def _make_opend_bridges():
-    """Return (get_klines, get_position, get_account_summary, place_paper_order)
+    """Return (get_klines, get_position, get_account_summary,
+    count_working_buys, place_paper_order)
     callables that wrap the sync OpendAdapter into asyncio. We resolve the
     adapter lazily so a missing/down OpenD doesn't crash app startup."""
     settings = get_settings()
@@ -105,6 +106,17 @@ def _make_opend_bridges():
                     if p.code == symbol:
                         return int(p.qty)
             return 0
+
+        return await asyncio.to_thread(_do)
+
+    async def count_working_buys(symbol: str) -> int:
+        def _do() -> int:
+            ad = _adapter()
+            return sum(
+                o.code == symbol and o.side == "BUY" and trade.order_is_active(o.status)
+                for acc in ad.list_accounts() if acc.trd_env == "SIMULATE"
+                for o in ad.list_orders(acc_id=acc.acc_id, trd_env="SIMULATE")
+            )
 
         return await asyncio.to_thread(_do)
 
@@ -174,7 +186,7 @@ def _make_opend_bridges():
         )
         return res.order_id
 
-    return get_klines, get_position, get_account_summary, place_paper_order
+    return get_klines, get_position, get_account_summary, count_working_buys, place_paper_order
 
 
 def _to_psycopg_dsn(url: str) -> str:
@@ -277,11 +289,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             if checkpointer_pool is not None:
                 await checkpointer_pool.close()
                 checkpointer_pool = None
-        get_klines, get_position, get_account_summary, place = _make_opend_bridges()
+        get_klines, get_position, get_account_summary, count_working_buys, place = _make_opend_bridges()
         scheduler = Scheduler(
             get_klines=get_klines,
             get_position=get_position,
             get_account_summary=get_account_summary,
+            count_working_buys=count_working_buys,
             place_paper_order=place,
         )
         install_scheduler(scheduler)

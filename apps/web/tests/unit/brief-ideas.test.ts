@@ -1,3 +1,4 @@
+import { describeIdea } from '../../server/lib/briefs/valuation'
 import { describe, expect, it, vi } from 'vitest'
 import { candidateFor, excludedIssuer, readCandidate, screenIdeas } from '../../server/lib/briefs/ideas'
 import { gather, type GatherSources } from '../../server/lib/briefs/gather'
@@ -246,4 +247,24 @@ it('accepts the last close over the weekend but rejects a stale or undated Yahoo
     vi.useRealTimers()
     vi.doUnmock('../../server/lib/yahoo')
   }
+})
+
+it('values insurers on earnings alone, whatever their free cash flow, and does not show it', async () => {
+  const score = async (industry: string, freeCashFlow: number) => {
+    const names = ['AAA', 'BBB', 'CCC']
+    const list = await screenIdeas({
+      page: async id => ({ total: id === 'most_actives' ? 3 : 0, quotes: id === 'most_actives' ? names.map(ideaQuote) : [] }),
+      details: async symbol => symbol === 'US.AAA' ? { ...ideaDetails(), industry, freeCashFlow } : ideaDetails(),
+    }, NOW, [])
+    return Object.fromEntries(list.map(i => [i.symbol, i.score]))
+  }
+  const [poor, rich] = [await score('Insurance - Life', 1), await score('Insurance - Life', 1e12)]
+  expect(rich).toEqual(poor)
+  // Equal on every measure that counts, so neither side is penalised for a figure that means nothing.
+  expect(new Set(Object.values(poor)).size).toBe(1)
+  expect((await score('Software', 1e12))['US.AAA']).toBeGreaterThan((await score('Software', 1))['US.AAA']!)
+
+  const insurer = candidateFor(ideaQuote('AAA'), { ...ideaDetails(), industry: 'Insurance - Life' }, NOW)!
+  expect(describeIdea(insurer, NOW)).not.toMatch(/free cash flow/i)
+  expect(describeIdea(insurer, NOW)).toMatch(/times trailing earnings/)
 })

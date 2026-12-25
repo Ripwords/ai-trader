@@ -27,9 +27,12 @@ export interface HoldingPosition {
   /** Percent (12.5 for +12.5%) for every source. */
   unrealized_pnl_pct: number | null
   account_label: string
-  // Settlement currency of market_value (e.g. 'USD', 'HKD', 'MYR'). null when
-  // the source didn't report it. Never assume USD.
+  // Currency of avg_cost, current_price and market_value (e.g. 'USD', 'HKD',
+  // 'MYR'). null when the source didn't report it. Never assume USD.
   currency: string | null
+  /** Tracker rows only: the price in the currency the asset trades in, which `currency` is not. */
+  listed_price?: number | null
+  listed_currency?: string
 }
 
 export interface HoldingSummary {
@@ -115,7 +118,9 @@ export interface FullPortfolioMoomooPosition {
 export interface FullPortfolio {
   net_worth_total: number | null
   net_worth_currency: string
+  /** Every currency held as cash, in the base currency. Cash-like funds are positions, not cash. */
   cash_total: number | null
+  /** Everything that is not cash: net worth less cash_total. */
   positions_value: number | null
   total_pnl_pct: number | null
   accounts: FullPortfolioAccount[]
@@ -217,6 +222,22 @@ function listFrom(raw: unknown, keys: string[]): unknown[] {
   return []
 }
 
+/** Account balances in the base currency, or null when any of them is missing or cannot be converted. */
+async function cashFromBalances(rows: unknown[], baseCurrency: string): Promise<number | null> {
+  const accounts = rows.filter(isRecord).filter(a => a.isExcluded !== true)
+  if (accounts.length === 0) return null
+  const converted = await Promise.all(accounts.map(async (a) => {
+    const balance = toNumber(a.balance)
+    if (!balance) return balance
+    const currency = typeof a.currency === 'string' && a.currency ? a.currency : baseCurrency
+    if (currency === baseCurrency) return balance
+    const { getFxRate } = await import('./yahoo')
+    const rate = await getFxRate(currency, baseCurrency)
+    return rate == null ? null : balance * rate
+  }))
+  return converted.reduce<number | null>((sum, v) => (sum == null || v == null ? null : sum + v), 0)
+}
+
 async function fetchGhostfolioSlice(): Promise<GhostfolioSlice> {
   const status = await getGhostfolioStatus()
   if (status !== 'ok') return { ...EMPTY_GHOSTFOLIO_SLICE, status }
@@ -233,8 +254,6 @@ async function fetchGhostfolioSlice(): Promise<GhostfolioSlice> {
   // Net worth lives in get_portfolio_details.summary.totalValueInBaseCurrency.
   // Fall back to currentValueInBaseCurrency / fireWealth.today if missing.
   let netWorthTotal: number | null = null
-  let cashTotal: number | null = null
-  let positionsValue: number | null = null
   let totalPnlPct: number | null = null
   let baseCurrency = EMPTY_GHOSTFOLIO_SLICE.net_worth_currency
   const summary = isRecord(details) && isRecord(details.summary) ? details.summary : null
@@ -244,13 +263,6 @@ async function fetchGhostfolioSlice(): Promise<GhostfolioSlice> {
       ?? (isRecord(summary.fireWealth) && isRecord(summary.fireWealth.today)
         ? toNumber(summary.fireWealth.today.valueInBaseCurrency)
         : null)
-    cashTotal = toNumber(summary.cash)
-    // positions_value = currentValueInBaseCurrency typically excludes cash;
-    // fall back to (net_worth - cash) if not directly reported.
-    positionsValue = toNumber(summary.currentValueInBaseCurrency)
-    if (positionsValue == null && netWorthTotal != null && cashTotal != null) {
-      positionsValue = netWorthTotal - cashTotal
-    }
     // Ghostfolio key is `netPerformancePercentage` (not `Percent`); also
     // accept `WithCurrencyEffect` and the legacy spelling as fallbacks.
     const pnlRaw = toNumber(summary.netPerformancePercentage)
@@ -262,7 +274,8 @@ async function fetchGhostfolioSlice(): Promise<GhostfolioSlice> {
   }
 
   const accounts: FullPortfolioAccount[] = []
-  for (const a of listFrom(acctRes, ['accounts'])) {
+  const accountRows = listFrom(acctRes, ['accounts'])
+  for (const a of accountRows) {
     if (!isRecord(a) || typeof a.name !== 'string' || !a.name) continue
     const platformRec = isRecord(a.platform) ? a.platform : null
     const balance = toNumber(a.balance) ?? 0
@@ -276,6 +289,7 @@ async function fetchGhostfolioSlice(): Promise<GhostfolioSlice> {
   }
 
   const positions: FullPortfolioPosition[] = []
+  let heldCash: number | null = null
   for (const h of listFrom(holdingsRaw, ['holdings', 'positions', 'items', 'data'])) {
     if (!isRecord(h)) continue
     // Ghostfolio (via mhajder/ghostfolio-mcp) nests the instrument fields
@@ -293,12 +307,18 @@ async function fetchGhostfolioSlice(): Promise<GhostfolioSlice> {
     const allocRaw = toNumber(h.allocationInPercentage)
     // Ghostfolio returns fractions (0.4753 for +47.53%, 1.5 for +150%).
     const pnlRaw = toNumber(h.netPerformancePercent) ?? toNumber(h.netPerformancePercentWithCurrencyEffect) ?? 0
+    const marketValue = toNumber(h.valueInBaseCurrency) ?? toNumber(h.marketValue) ?? toNumber(h.value) ?? 0
+    // Ghostfolio lists each cash currency as a holding named after its code.
+    // LIQUIDITY alone is not enough: money-market and bill funds share it.
+    if (str('assetSubClass') === 'CASH' || (str('assetClass') === 'LIQUIDITY' && sym === str('currency'))) {
+      heldCash = (heldCash ?? 0) + marketValue
+    }
     positions.push({
       symbol: sym,
       name: str('name') ?? sym,
       quantity: toNumber(h.quantity) ?? toNumber(h.qty) ?? 0,
       market_price: toNumber(h.marketPrice) ?? toNumber(h.currentPrice) ?? 0,
-      market_value: toNumber(h.valueInBaseCurrency) ?? toNumber(h.marketValue) ?? toNumber(h.value) ?? 0,
+      market_value: marketValue,
       investment: toNumber(h.investment) ?? 0,
       allocation_pct: allocRaw != null ? (allocRaw <= 1 ? allocRaw * 100 : allocRaw) : 0,
       pnl_pct: pnlRaw * 100,
@@ -308,6 +328,15 @@ async function fetchGhostfolioSlice(): Promise<GhostfolioSlice> {
       currency: str('currency') ?? baseCurrency,
     })
   }
+
+  // summary.cash leaves out the emergency fund set in Ghostfolio, so it is the last resort.
+  const cashTotal = heldCash
+    ?? await cashFromBalances(accountRows, baseCurrency)
+    ?? toNumber(summary?.cash)
+  // currentValueInBaseCurrency counts foreign cash, so the two would overlap.
+  const positionsValue = netWorthTotal != null && cashTotal != null
+    ? netWorthTotal - cashTotal
+    : toNumber(summary?.currentValueInBaseCurrency)
 
   return {
     status: 'ok',
@@ -443,13 +472,16 @@ export async function getHoldingForSymbol(symbol: string): Promise<HoldingSummar
       quantity: p.quantity,
       // Weighted-average cost basis across all accounts holding this symbol.
       avg_cost: p.quantity > 0 ? p.investment / p.quantity : null,
-      current_price: p.market_price || null,
+      // market_price is in the listing's currency; value per unit is not.
+      current_price: p.quantity > 0 && p.market_value ? p.market_value / p.quantity : null,
       market_value: p.market_value,
       unrealized_pnl_pct: p.pnl_pct,
       account_label: 'Ghostfolio (aggregate)',
-      // market_value is valueInBaseCurrency, so its unit is the Ghostfolio
-      // base currency, not the asset's own trading currency.
+      // Ghostfolio's value and investment are in its base currency, not the
+      // asset's own trading currency.
       currency: ghos.net_worth_currency,
+      listed_price: p.market_price || null,
+      listed_currency: p.currency,
     }))
 
   const listing = symbolKey(symbol)
@@ -556,7 +588,7 @@ export async function getHoldingForSymbol(symbol: string): Promise<HoldingSummar
     ...(ghos.positions_unavailable ? { positions_unavailable: true as const } : {}),
     moomoo_status: moomoo.status,
     reconciliation,
-    value_units_note: 'Ghostfolio values are in its base currency (MYR here). Moomoo live/paper market values are in the broker market currency, typically USD for US symbols and HKD for HK symbols. Do not add those values without FX conversion.',
+    value_units_note: `In each position, avg_cost, current_price and market_value are all in that position's currency. Ghostfolio rows are in its base currency (${ghos.net_worth_currency}), with the listing's own price in listed_price and listed_currency. Moomoo live/paper rows are in the broker market currency, typically USD for US symbols and HKD for HK symbols. Do not add or compare amounts in different currencies without FX conversion.`,
     ghostfolio_accounts: ghos.accounts.map(a => a.name),
   }
 }

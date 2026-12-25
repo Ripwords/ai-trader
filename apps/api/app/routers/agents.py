@@ -327,6 +327,8 @@ async def trigger_backtest(
         "n_correct":      agg.n_correct,
         "n_wrong":        agg.n_wrong,
         "n_neutral":      agg.n_neutral,
+        "n_errors":       agg.n_errors,
+        "warnings":       [backtest_mod.LOOKAHEAD_WARNING],
         "total_alpha":    agg.total_alpha,
         "avg_alpha":      agg.avg_alpha,
         "win_rate":       agg.win_rate,

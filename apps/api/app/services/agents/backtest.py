@@ -10,6 +10,10 @@ intraday fills, slippage, position sizing, capital constraints, or
 multi-symbol portfolios. Each pair is treated independently; the
 aggregate is just the average of per-pair alphas.
 
+The agents read today's fundamentals, filings and news, whatever the trade
+date: those sources have no as-of view. A past date therefore leaks the
+future into the decision and flatters the result (``LOOKAHEAD_WARNING``).
+
 Sequential by design — concurrent runs would race the toolkit's
 module-global monkey-patches and the daily cost cap. A 10-pair backtest
 at typical Sonnet+Haiku rates costs ~$3-8 and takes 5-15 minutes.
@@ -31,6 +35,12 @@ from app.services.agents.toolkit import OpenDClient
 from app.services.agents.usage import UsageAccumulator
 
 logger = logging.getLogger(__name__)
+
+LOOKAHEAD_WARNING = (
+    "The agents read current fundamentals, filings and news, not what was known "
+    "on the trade date. These results are flattered by hindsight and are not "
+    "evidence that the method would have beaten SPY."
+)
 
 
 @dataclass
@@ -66,6 +76,8 @@ class BacktestAggregate:
     n_correct: int = 0
     n_wrong: int = 0
     n_neutral: int = 0
+    # Pairs with no graded result; they are in n_runs but in no other count.
+    n_errors: int = 0
     total_alpha: float = 0.0
     avg_alpha: float = 0.0
     total_tokens_in: int = 0
@@ -82,10 +94,11 @@ async def _consume_decision(events_iter: Any) -> tuple[str, int | None, str]:
     """Drain the run_graph stream and return ``(rating, confidence, rationale)``.
 
     The stream yields normalized chunks; we only care about the one with
-    a ``decision`` payload. Defaults to ``hold`` / None / "" when no
-    decision arrives (failed run, abort, etc).
+    a ``decision`` payload. Raises when none arrives: a failed run is an
+    error, not a HOLD to be graded.
     """
-    rating, confidence, rationale = "hold", None, ""
+    rating: str | None = None
+    confidence, rationale = None, ""
     async for chunk in events_iter:
         values = (chunk or {}).get("values") or {}
         d = values.get("decision")
@@ -93,6 +106,8 @@ async def _consume_decision(events_iter: Any) -> tuple[str, int | None, str]:
             rating = d.get("rating", "hold")
             confidence = d.get("confidence")
             rationale = d.get("rationale", "")
+    if rating is None:
+        raise RuntimeError("the run ended without a decision")
     return rating, confidence, rationale
 
 
@@ -113,9 +128,9 @@ async def run_backtest(
     """Run each (symbol, date) sequentially. Returns aggregate stats.
 
     Per-pair failures (graph crash, kline fetch error, parse error)
-    surface in :attr:`BacktestRunResult.error` and contribute zero to
-    the alpha sum but still count toward ``n_runs`` so the user sees
-    the failure rate. The next pair runs regardless.
+    surface in :attr:`BacktestRunResult.error` and count toward ``n_runs``
+    and ``n_errors`` only, never toward the average alpha or the neutral
+    count. The next pair runs regardless.
 
     ``cap_check`` runs before every pair; each pair is a full paid pipeline
     run, so the daily cost cap is re-checked per pair rather than once for
@@ -139,6 +154,7 @@ async def run_backtest(
             tokens_in=0,
             tokens_out=0,
         )
+        usage = UsageAccumulator()
         try:
             async with debate_slot(lock, llm_config.track_run_models()):
                 if cap_check is not None and cap_error is None:
@@ -157,7 +173,6 @@ async def run_backtest(
                     response_language=response_language,
                     selected_analysts=selected_analysts,
                 )
-                usage = UsageAccumulator()
                 rating, confidence, _rationale = await _consume_decision(
                     graph_mod.run_graph(
                         graph,
@@ -170,8 +185,6 @@ async def run_backtest(
                 )
             result.rating = rating
             result.confidence = confidence
-            result.tokens_in = usage.tokens_in
-            result.tokens_out = usage.tokens_out
 
             # Compute realized return vs SPY at the configured horizon. If
             # the historical horizon hasn't elapsed yet (date in the future
@@ -193,12 +206,18 @@ async def run_backtest(
             logger.warning("backtest pair %s/%s failed: %s", p.symbol, p.trade_date, e)
             result.error = str(e)
 
-        # Roll into aggregate.
+        # A pair that failed part-way still spent its tokens.
+        result.tokens_in = usage.tokens_in
+        result.tokens_out = usage.tokens_out
+
         agg.runs.append(result)
         agg.n_runs += 1
-        agg.total_alpha += result.alpha
         agg.total_tokens_in += result.tokens_in
         agg.total_tokens_out += result.tokens_out
+        if result.error is not None:
+            agg.n_errors += 1
+            continue
+        agg.total_alpha += result.alpha
         if result.outcome == "correct":
             agg.n_correct += 1
         elif result.outcome == "wrong":
@@ -206,7 +225,8 @@ async def run_backtest(
         else:
             agg.n_neutral += 1
 
-    if agg.n_runs > 0:
-        agg.avg_alpha = agg.total_alpha / agg.n_runs
+    graded = agg.n_runs - agg.n_errors
+    if graded > 0:
+        agg.avg_alpha = agg.total_alpha / graded
 
     return agg

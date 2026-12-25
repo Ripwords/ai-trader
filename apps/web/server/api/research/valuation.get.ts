@@ -20,7 +20,7 @@ const fetchValuation = defineCachedFunction(
   {
     name: 'research-valuation',
     maxAge: 6 * 60 * 60,
-    swr: true,
+    swr: false,
     getKey: (symbol: string) => symbol,
   },
 )

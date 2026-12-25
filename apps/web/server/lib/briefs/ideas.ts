@@ -87,6 +87,10 @@ export function revision(current: number | null, then: number | null): number | 
   return current === null || !then ? null : (current - then) / Math.abs(then)
 }
 
+// Deposits and loans can dominate operating cash flow. Yahoo's Credit Services also includes payment networks.
+const LENDERS_AND_INSURERS = /\b(banks?|insurance(?! brokers)|mortgage finance|reit - mortgage|consumer finance|lenders?|lending)\b/i
+export const isLenderOrInsurer = (industry: string | null): boolean => LENDERS_AND_INSURERS.test(industry ?? '')
+
 type Measure = (facts: Candidate['facts']) => number | null
 
 function scoreOf(candidate: Candidate, all: Candidate[]): number {
@@ -111,10 +115,9 @@ function scoreOf(candidate: Candidate, all: Candidate[]): number {
     + percentile(f => f.operatingMargin)
     + percentile(f => f.debtToEquity === null ? null : -f.debtToEquity)
   ) / 3
-  const value = (
-    percentile(f => f.forwardPE ? 1 / f.forwardPE : f.epsTrailingTwelveMonths / f.regularMarketPrice)
-    + percentile(f => f.financialCurrency === 'USD' ? f.freeCashFlow / f.marketCap : null)
-  ) / 2
+  const earningsYield = percentile(f => f.forwardPE ? 1 / f.forwardPE : f.epsTrailingTwelveMonths / f.regularMarketPrice)
+  const cashYield = percentile(f => f.financialCurrency === 'USD' && !isLenderOrInsurer(f.industry) ? f.freeCashFlow / f.marketCap : null)
+  const value = isLenderOrInsurer(candidate.facts.industry) ? earningsYield : (earningsYield + cashYield) / 2
   const revisions = (percentile(f => revision(f.current, f.d30)) + percentile(f => revision(f.current, f.d90))) / 2
   return 40 * quality + 30 * value + 30 * revisions
 }

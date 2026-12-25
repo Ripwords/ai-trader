@@ -2,7 +2,7 @@ import type { OwnerVerdict } from '../../../types/agents'
 import type { TtmCashflow } from '../cashflow-series'
 import type { EarningsSurprise } from '../earnings-surprise'
 import type { FinancialMetrics } from '../yahoo'
-import { revision, type Candidate } from './ideas'
+import { isLenderOrInsurer, revision, type Candidate } from './ideas'
 
 /** What the app's own research agents last concluded about a symbol. */
 export interface LatestDebate {
@@ -17,8 +17,6 @@ export interface LatestDebate {
 const DAY_MS = 86_400_000
 const DEBATE_FRESH_DAYS = 7
 const FUND_TYPES = new Set(['ETF', 'MUTUALFUND'])
-// Deposits and loans can dominate operating cash flow. Yahoo's Credit Services also includes payment networks.
-const LENDERS_AND_INSURERS = /\b(banks?|insurance(?! brokers)|mortgage finance|reit - mortgage|consumer finance|lenders?|lending)\b/i
 
 const times = (n: number): string => n.toFixed(1)
 /** Yahoo gives shares of one: 0.12 is 12%. */
@@ -72,7 +70,7 @@ export function describeValuation(
     return []
   }
   const freeCashFlow = (): string[] => {
-    if (LENDERS_AND_INSURERS.test(m.industry ?? '')) return []
+    if (isLenderOrInsurer(m.industry)) return []
     if (!cashflow) {
       missing.push('free cash flow')
       return []
@@ -127,7 +125,7 @@ export function describeIdea({ facts: f, score }: Candidate, at: Date): string {
     `${f.sector}, ${f.industry}, ${f.country}. Listed on ${f.exchange} since ${new Date(f.firstTradeDateMilliseconds).toISOString().slice(0, 10)}.`,
     `Market value USD ${short.format(f.marketCap)}, average daily turnover about USD ${short.format(f.averageDailyVolume3Month * f.regularMarketPrice)}.`,
     `Price is ${times(f.regularMarketPrice / f.epsTrailingTwelveMonths)} times trailing earnings${f.forwardPE ? `, ${times(f.forwardPE)} forward` : ''}.`,
-    `Annual free cash flow ${f.financialCurrency} ${short.format(f.freeCashFlow)}${f.financialCurrency === 'USD' ? `, ${share(f.freeCashFlow / f.marketCap)} of market value` : ''}.`,
+    ...(isLenderOrInsurer(f.industry) ? [] : [`Annual free cash flow ${f.financialCurrency} ${short.format(f.freeCashFlow)}${f.financialCurrency === 'USD' ? `, ${share(f.freeCashFlow / f.marketCap)} of market value` : ''}.`]),
     `Return on assets ${f.returnOnAssets === null ? 'unknown' : share(f.returnOnAssets)}, operating margin ${f.operatingMargin === null ? 'unknown' : share(f.operatingMargin)}.`,
     `Revenue growth ${f.revenueGrowth === null ? 'unknown' : share(f.revenueGrowth)}, debt to equity ${f.debtToEquity === null ? 'unknown' : times(f.debtToEquity) + '%'}.`,
     `This year's profit estimate changed by ${estimate(f.d30)} in 30 days and ${estimate(f.d90)} in 90 days.`,

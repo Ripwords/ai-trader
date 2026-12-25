@@ -178,8 +178,8 @@ function submit() {
 
         <fieldset class="space-y-3">
           <legend class="label-eyebrow mb-1">monthly cashflow</legend>
-          <p class="font-mono text-xs text-[var(--paper-3)]">
-            {{ draft.cashflow_items.length === 0 ? 'none yet; the reserve numbers above are used instead' : 'these lines replace the reserve numbers above' }}
+          <p class="text-sm text-[var(--paper-2)]">
+            Expenses listed here replace "monthly expenses" above, also for the emergency fund. Savings listed here replace "invest / month" in the monthly surplus.
           </p>
           <div v-for="c in draft.cashflow_items" :key="c.id" class="row">
             <div class="flex items-end gap-2">

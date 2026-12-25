@@ -2,9 +2,10 @@ import { generateObject, generateText, NoObjectGeneratedError, stepCountIs, type
 import { z } from 'zod'
 import type { Agent, Billing } from '../../../types/agent-config'
 import { CALL_ACTIONS, DEVELOPMENT_AREAS, EVIDENCE_LEVELS, type BriefAnswer, type BriefKind } from '../../../types/briefs'
-import { analystTools, type AnalystToolOptions } from '../../llm/analyst-tools'
+import { analystTools, MAX_LOOKUPS, type AnalystToolOptions } from '../../llm/analyst-tools'
 import { localCountry } from '../headlines'
 import { recordUsageSafely } from '../llm-cost'
+import { tokenCounts, tokenSum, type TokenCounts } from '../token-counts'
 import { getPrompt } from '../prompts'
 import { isWeekendBrief } from './calendar'
 import type { EvidenceItem } from './evidence'
@@ -33,6 +34,8 @@ export interface AnalyseDeps {
 }
 
 const MAX_STEPS = 10
+/** Steps that may look things up. The ones after it are refused, which leaves room to write the notes. */
+const MAX_ROUNDS = 6
 const DIG_MS = 4 * 60_000
 const WRITE_MS = 3 * 60_000
 /** Less than this is not worth starting a step for. */
@@ -129,6 +132,7 @@ function digTask(weekend: boolean): string {
     weekend ? 'You may use search to follow up the top news stories.' : 'Work out which items could matter to the owner’s holdings.',
     'Use your tools to settle what the headlines leave open. Open the filing behind a claim. Find what was expected. Find the other side. For a morning idea from news outside the screen, use check_idea with the news source id. Never include holdings, weights, ownership or portfolio details in requests.',
     'Skip what does not matter. If the evidence already settles it, or nothing material happened, use no tools.',
+    `You have at most ${MAX_ROUNDS} rounds of lookups and ${MAX_LOOKUPS} lookups in total. Lookups you ask for together count as one round, so ask together and take the most important first. After that every tool refuses.`,
     'Then write working notes, not the brief: for each item that matters, the fact, the mechanism, what was expected, the link to holdings if relevant, the strongest counterpoint, and the source ids. Say what you looked for and did not find.',
   ].join('\n')
 }
@@ -253,10 +257,10 @@ export async function analyse(d: Dossier, deps: AnalyseDeps): Promise<BriefAnswe
   signal?.throwIfAborted()
   const agent = await deps.resolve()
 
-  const record = async (usage: { inputTokens?: number; outputTokens?: number } | undefined) => {
+  const record = async (usage: TokenCounts | undefined, startedAt: Date) => {
     if (!usage) return
     const { spec, billing } = agent.answered()
-    await recordUsageSafely({ source: 'brief', modelSpec: spec, billing, inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 })
+    await recordUsageSafely({ source: 'brief', modelSpec: spec, billing, ...tokenCounts(usage), startedAt })
   }
 
   try {
@@ -270,44 +274,60 @@ export async function analyse(d: Dossier, deps: AnalyseDeps): Promise<BriefAnswe
         d.gaps.push('There was no time left to follow up on the news, so this brief rests on the first round of evidence.')
         return ''
       }
+      const startedAt = new Date()
+      const spent = tokenSum()
+      const texts: string[] = []
+      let step = 0
+      let gap: string | null = null
       try {
         const abortSignal = stopAfter(ms)
-        const result = await untilAborted(generateText({
+        await untilAborted(generateText({
           model: agent.model,
           system,
           prompt: `${renderDossier(d, 'investigating')}\n\n${digTask(weekend)}`,
-          tools: analystTools(deps.tools(), d, { signal: abortSignal, ...(deps.news ? { news: deps.news } : {}), ...(deps.readFiling ? { readFiling: deps.readFiling } : {}) }),
+          tools: analystTools(deps.tools(), d, { signal: abortSignal, closed: () => step >= MAX_ROUNDS, ...(deps.news ? { news: deps.news } : {}), ...(deps.readFiling ? { readFiling: deps.readFiling } : {}) }),
           stopWhen: stepCountIs(MAX_STEPS),
+          prepareStep: ({ stepNumber }) => {
+            step = stepNumber
+            return {}
+          },
+          // Counted here and not from the result, which a failed or timed out investigation does not have.
+          onStepFinish: ({ text, usage }) => {
+            spent.add(usage)
+            texts.push(text.trim())
+          },
           maxOutputTokens: DIG_OUTPUT_TOKENS,
           abortSignal,
         }), abortSignal)
-        await record(result.totalUsage)
-        return result.steps.map(s => s.text.trim()).filter(Boolean).join('\n\n').slice(-NOTES_CHARS)
+        if (!texts.at(-1)) gap = 'The follow-up investigation left no notes, so this brief rests on the evidence it gathered.'
       }
       catch (err) {
         signal?.throwIfAborted()
         console.error('[briefs] investigation failed; writing from the gathered evidence', err)
-        d.gaps.push('The follow-up investigation did not finish, so this brief rests on the first round of evidence.')
-        return ''
+        gap = 'The follow-up investigation did not finish, so this brief rests on the evidence gathered before it stopped.'
       }
+      if (gap) d.gaps.push(gap)
+      if (texts.length) await record(spent.total, startedAt)
+      return texts.filter(Boolean).join('\n\n').slice(-NOTES_CHARS)
     }
 
     const write = async (prompt: string): Promise<{ answer: unknown; text: string }> => {
       const ms = budget(WRITE_MS)
       if (!ms) throw new Error('There was no time left to write the brief.')
+      const startedAt = new Date()
       try {
         const abortSignal = stopAfter(ms)
         const { object, usage } = await untilAborted(generateObject({
           model: agent.model, schema: wireSchema, system, prompt, maxOutputTokens: MAX_OUTPUT_TOKENS, abortSignal,
         }), abortSignal)
-        await record(usage)
+        await record(usage, startedAt)
         return { answer: object, text: JSON.stringify(object) }
       }
       catch (err) {
         signal?.throwIfAborted()
         // An answer in the wrong shape can be repaired. Anything else is an outage.
         if (!NoObjectGeneratedError.isInstance(err)) throw err
-        await record(err.usage)
+        await record(err.usage, startedAt)
         return { answer: jsonIn(err.text ?? ''), text: err.text ?? '' }
       }
     }
@@ -325,12 +345,15 @@ export async function analyse(d: Dossier, deps: AnalyseDeps): Promise<BriefAnswe
 
     const first = await write(prompt)
     const checked = validateBrief(first.answer, d)
-    if (checked.content && checked.errors.length === 0) return checked.content
+    if (checked.content && checked.errors.length === 0) {
+      // Salvaging a sound answer changes nothing but the gap that names the figures.
+      return checked.unmatched.length ? salvageBrief(first.answer, d) ?? checked.content : checked.content
+    }
 
     const second = await write([
       prompt, '',
       'YOUR PREVIOUS ANSWER WAS REJECTED. It was:', inert(first.text.slice(0, REPAIR_CHARS)), '',
-      'Fix exactly these problems and return the whole brief again:', ...checked.errors.map(e => `- ${inert(e)}`),
+      'Fix exactly these problems and return the whole brief again:', ...[...checked.errors, ...checked.unmatched].map(e => `- ${inert(e)}`),
     ].join('\n')).catch((err: unknown) => {
       signal?.throwIfAborted()
       console.error('[briefs] repair failed; keeping what was sound in the first answer', err)

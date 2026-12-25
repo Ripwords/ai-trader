@@ -126,12 +126,20 @@ export function collectPortfolioCorrelationInputs(portfolio: FullPortfolio): Por
   return [...bySymbol.values()]
 }
 
+// A sold position stays in the source's list with nothing in it. The zero
+// weight would be right for today's portfolio, but the simulated ones would
+// still give it money. A holding with units and no price today is kept, and so
+// is cash, which Ghostfolio reports with no quantity.
+function isClosed(position: { quantity: number, market_value: number }): boolean {
+  return Math.abs(position.quantity) < 0.005 && Math.abs(position.market_value) < 0.005
+}
+
 export async function collectPortfolioMptInputs(
   portfolio: FullPortfolio,
   convert: FxConverter = defaultFxConverter,
 ): Promise<PortfolioCorrelationInput[]> {
   const bySymbol = new Map<string, PortfolioCorrelationInput>()
-  const ghostfolioPositions = portfolio.positions ?? []
+  const ghostfolioPositions = (portfolio.positions ?? []).filter(p => !isClosed(p))
 
   // Ghostfolio market values are all denominated in the base currency
   // (valueInBaseCurrency), so they are already directly comparable — no FX.
@@ -160,8 +168,8 @@ export async function collectPortfolioMptInputs(
   // paper position dominate the risk figures. Paper is used only when there
   // is no live position at all.
   const base = portfolio.net_worth_currency || 'USD'
-  const live = portfolio.moomoo_live ?? []
-  for (const position of live.length ? live : (portfolio.moomoo_paper ?? [])) {
+  const live = (portfolio.moomoo_live ?? []).filter(p => !isClosed(p))
+  for (const position of live.length ? live : (portfolio.moomoo_paper ?? []).filter(p => !isClosed(p))) {
     const symbol = normalizeTicker(position.symbol)
     if (!symbol) continue
     const existing = bySymbol.get(symbol)

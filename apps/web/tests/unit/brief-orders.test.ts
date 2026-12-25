@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { latestReason, decideOrders, processOrders, boardLot, brokerPrice, reservedCash, type OrderFacts } from '../../server/lib/briefs/orders'
+import { latestReason, decideOrders, processOrders, boardLot, brokerPrice, confirmedPrice, orderExpired, reservedCash, type OrderFacts } from '../../server/lib/briefs/orders'
 
 const now = new Date('2026-03-09T16:30Z')
 const buy = { briefId: 'brief', decisionId: 'decision', id: 'c', symbol: 'US.X', action: 'buy' as const, reason: 'growth', confidence: 75 }
@@ -113,4 +113,53 @@ it('allows an exactly affordable board lot and rejects even a tiny shortfall', (
 it('keeps a lot exactly affordable after a reservation and another purchase', () => {
   const cheap = { ...facts, price: 0.1, lot: 1, cash: 0.4, reserved: 0.1, planned: 2 }
   expect(decideOrders([cheap, { ...cheap, call: { ...buy, symbol: 'US.Y' } }]).proposals.map(p => p.input.qty)).toEqual([2, 1])
+})
+
+const confirmed = (symbol: string, quoteTime: string, at: string, index: string | null, second = { price: 50.2, at: quoteTime }) =>
+  confirmedPrice(symbol, { lastPrice: 50, prevClosePrice: 49, quoteTime }, new Date(at), {
+    index: index ? new Date(index) : null, price: second.price, at: new Date(second.at),
+  })
+
+it('takes the last real close after an early close or on a weekday holiday when a second source agrees', () => {
+  const christmasEve = '2026-12-24T13:00:00-05:00'
+  expect(confirmed('US.X', christmasEve, '2026-12-24T17:15:00-05:00', christmasEve)).toBe(50)
+  expect(confirmed('US.X', christmasEve, '2026-12-25T17:15:00-05:00', christmasEve)).toBe(50)
+  expect(confirmed('US.X', christmasEve, '2026-12-27T20:00:00-05:00', christmasEve)).toBe(50)
+})
+
+it('takes a thinly traded stock’s last trade of the session once the market has shut', () => {
+  const [traded, close] = ['2026-12-23T15:10:00+08:00', '2026-12-23T17:00:00+08:00']
+  expect(confirmed('MY.1155', traded, '2026-12-23T18:00:00+08:00', close)).toBe(50)
+  // Delayed feeds may still be catching up just after the close.
+  expect(confirmed('MY.1155', traded, '2026-12-23T17:10:00+08:00', close)).toBeNull()
+})
+
+it('refuses an out-of-hours price that could be stale', () => {
+  const [wed, thu] = ['2026-12-23T16:00:00-05:00', '2026-12-24T13:00:00-05:00']
+  const evening = '2026-12-24T18:00:00-05:00'
+  // The market has traded since this quote.
+  expect(confirmed('US.X', wed, evening, thu)).toBeNull()
+  expect(confirmed('US.X', thu, evening, thu, { price: 50, at: wed })).toBeNull()
+  // The second source disagrees, or there is none for the market.
+  expect(confirmed('US.X', thu, evening, thu, { price: 51, at: thu })).toBeNull()
+  expect(confirmed('US.X', thu, evening, null)).toBeNull()
+  // During trading hours only a fresh quote will do.
+  expect(confirmed('US.X', wed, '2026-12-24T11:00:00-05:00', wed)).toBeNull()
+  expect(confirmed('US.X', '2026-12-24T13:00:00', evening, thu)).toBeNull()
+})
+
+it('keeps a call until a whole session has passed, however long the market was shut', () => {
+  const sessions = ['2026-12-23', '2026-12-24', '2026-12-28', '2026-12-29']
+  const expired = (made: string, at: string, days = sessions) => orderExpired('US.X', new Date(made), new Date(at), days)
+  const afterEarlyClose = '2026-12-24T17:00:00-05:00'
+  expect(expired(afterEarlyClose, '2026-12-28T15:59:00-05:00')).toBe(false)
+  expect(expired(afterEarlyClose, '2026-12-28T16:00:00-05:00')).toBe(true)
+  // A session already under way when the call was made does not count, and a day is always allowed.
+  expect(expired('2026-12-23T10:00:00-05:00', '2026-12-23T17:00:00-05:00')).toBe(false)
+  expect(expired('2026-12-23T10:00:00-05:00', '2026-12-24T16:00:00-05:00')).toBe(true)
+  expect(expired('2026-12-23T08:00:00-05:00', '2026-12-23T17:00:00-05:00')).toBe(false)
+  // Without the index's sessions, weekdays stand in for them.
+  expect(expired(afterEarlyClose, '2026-12-27T12:00:00-05:00', [])).toBe(true)
+  expect(expired('2026-12-18T17:00:00-05:00', '2026-12-21T12:00:00-05:00', [])).toBe(false)
+  expect(expired(afterEarlyClose, '2027-01-08T12:00:00-05:00', ['2026-12-24'])).toBe(true)
 })

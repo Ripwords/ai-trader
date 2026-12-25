@@ -1,18 +1,41 @@
+from datetime import date, timedelta
 from decimal import Decimal
-from app.services.valuation.fetch import to_valuation_input, avg_close_by_year
+from app.services.valuation.fetch import to_valuation_input, avg_close_by_period
+from app.services.valuation.models import HistoryPeriod
 
 D = Decimal
 
 
-def test_avg_close_by_year_buckets_and_averages():
-    bars = [
-        {"time": "2023-01-02", "close": 10},
-        {"time": "2023-06-02", "close": 20},
-        {"time": "2024-01-02", "close": 40},
-    ]
-    out = avg_close_by_year(bars)
-    assert out["2023"] == D("15")
-    assert out["2024"] == D("40")
+def _weekday_bars(start: date, end: date, close):
+    days = (start + timedelta(days=i) for i in range((end - start).days + 1))
+    return [{"time": d.isoformat(), "close": close(d)} for d in days if d.weekday() < 5]
+
+
+def test_each_fiscal_year_is_priced_over_its_own_twelve_months():
+    # A September year end: FY2024 runs October 2023 to September 2024.
+    bars = _weekday_bars(date(2022, 10, 3), date(2024, 12, 31),
+                         lambda d: 10 if d < date(2023, 10, 1) else 40 if d < date(2024, 10, 1) else 90)
+    out = avg_close_by_period(bars, [
+        HistoryPeriod(period="2024", period_end="2024-09-30"),
+        HistoryPeriod(period="2023", period_end="2023-09-30"),
+    ])
+    assert out == {"2024": D("40"), "2023": D("10")}
+
+
+def test_a_year_the_bars_only_partly_cover_is_not_priced():
+    bars = _weekday_bars(date(2024, 6, 3), date(2024, 12, 31), lambda _d: 50)
+    assert avg_close_by_period(bars, [HistoryPeriod(period="2024", period_end="2024-12-31")]) == {}
+
+
+def test_a_year_without_an_end_date_is_not_priced():
+    bars = _weekday_bars(date(2024, 1, 1), date(2024, 12, 31), lambda _d: 50)
+    assert avg_close_by_period(bars, [HistoryPeriod(period="2024")]) == {}
+
+
+def test_price_date_is_the_last_bar():
+    vi = to_valuation_input("X", {"symbol": "X", "metrics": {}, "history": [],
+                                  "dailyBars": [{"time": "2024-01-02", "close": 1}, {"time": "2024-01-03", "close": 2}]})
+    assert vi.price_date == "2024-01-03"
 
 
 def test_to_valuation_input_uses_metrics_fcf_and_maps_history():

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MemoryWrite } from '../../server/lib/chat-memory-plan'
 
 const generateObjectMock = vi.fn()
-vi.mock('ai', () => ({ generateObject: generateObjectMock }))
+vi.mock('ai', async original => ({ NoObjectGeneratedError: (await original<typeof import('ai')>()).NoObjectGeneratedError, generateObject: generateObjectMock }))
 const resolveModelMock = vi.fn(async (_job: string) => ({ model: {}, spec: 'mock/quick', providerKind: 'openai', modelId: 'quick', answered: () => ({ spec: 'mock/quick', billing: 'api' }) }))
 vi.mock('../../server/llm/model', () => ({ resolveAgent: resolveModelMock }))
 const recordUsageSafely = vi.fn()
@@ -65,6 +65,16 @@ describe('rememberFromTurn', () => {
     generateObjectMock.mockResolvedValue(answer([{ op: 'update', ref: 1, content: 'The owner now wants USD under 60% of the book.' }]))
     await rememberFromTurn({ ownerId: 'u1', userText: 'actually I want usd under 60% now', priorAssistantText: '' })
     expect(store.applyMemoryWrites).toHaveBeenCalledWith('u1', [{ kind: 'update', id: 'a', content: 'The owner now wants USD under 60% of the book.' }], 'auto')
+  })
+
+  it('records the cost of an answer in the wrong shape, and saves nothing from it', async () => {
+    const { NoObjectGeneratedError } = await import('ai')
+    generateObjectMock.mockRejectedValue(new NoObjectGeneratedError({
+      text: 'prose', response: { id: 'r', timestamp: new Date(0), modelId: 'm' }, finishReason: 'stop', usage: { inputTokens: 300, outputTokens: 20, totalTokens: 320 },
+    }))
+    await rememberFromTurn({ ownerId: 'u1', userText: 'I am a long term investor', priorAssistantText: '' })
+    expect(recordUsageSafely).toHaveBeenCalledWith(expect.objectContaining({ source: 'chat-memory', inputTokens: 300, outputTokens: 20 }))
+    expect(store.applyMemoryWrites).not.toHaveBeenCalled()
   })
 
   it('does not call a model for an empty message or a slash command', async () => {

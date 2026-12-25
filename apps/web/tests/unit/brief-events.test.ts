@@ -116,10 +116,10 @@ it('never rediscovers old filings beyond the retained window', () => {
   expect(newFilings(recent, accessionNumber.slice(1, 101)).map(f => f.accession)).toEqual(['0'])
 })
 
-it('does not claim the filing interval on an unavailable or partially read portfolio', async () => {
+it('does not claim the filing interval on an unreadable portfolio with no known holdings', async () => {
   const claim = vi.fn(async () => true)
   const deps = {
-    portfolio: vi.fn(async () => ({ ...portfolio, unread_accounts: ['missing'] })).mockRejectedValueOnce(new Error('offline')),
+    portfolio: vi.fn(async () => ({ ...portfolio, positions: [], unread_accounts: ['missing'] })).mockRejectedValueOnce(new Error('offline')),
     volatility: async () => 2, filings: vi.fn(), insert: vi.fn(), claim,
   }
   await expect(checkEvents(DEFAULT_BRIEF_SETTINGS, () => now, deps)).rejects.toThrow('offline')
@@ -128,4 +128,35 @@ it('does not claim the filing interval on an unavailable or partially read portf
   expect(deps.filings).not.toHaveBeenCalled()
   await checkEvents(DEFAULT_BRIEF_SETTINGS, () => now, { ...deps, portfolio: async () => portfolio })
   expect(claim).toHaveBeenCalledOnce()
+})
+
+it('keeps checking filings on the last known holdings while the broker is down or partly read', async () => {
+  const deps = {
+    portfolio: vi.fn(async () => ({ ...portfolio, unread_accounts: ['missing'] })).mockRejectedValueOnce(new Error('offline')),
+    volatility: vi.fn(async () => 2.5), claim: vi.fn(async () => true), known: vi.fn(async () => ['US.X', 'US.Z']),
+    filings: vi.fn(async (_symbols: string[], emit: (event: { type: 'filing', symbol: string, reason: string }) => Promise<void>) => {
+      await emit({ type: 'filing', symbol: 'US.Z', reason: 'Z filed 8-K with the SEC.' })
+    }),
+    insert: vi.fn(async () => 'inserted' as const),
+  }
+  await expect(checkEvents(DEFAULT_BRIEF_SETTINGS, () => now, deps)).rejects.toThrow('offline')
+  expect(deps.filings).toHaveBeenLastCalledWith(['US.X', 'US.Z'], expect.any(Function), false)
+  expect(deps.insert).toHaveBeenCalledOnce()
+  expect(deps.insert).toHaveBeenCalledWith(expect.objectContaining({ slotKey: 'event:US.Z:filing:2026-03-09' }))
+  await checkEvents(DEFAULT_BRIEF_SETTINGS, () => now, deps)
+  expect(deps.filings).toHaveBeenLastCalledWith(['US.X', 'US.Z'], expect.any(Function), false)
+  await checkEvents(DEFAULT_BRIEF_SETTINGS, () => now, { ...deps, portfolio: async () => portfolio })
+  expect(deps.filings).toHaveBeenLastCalledWith(['US.X'], expect.any(Function), true)
+})
+
+it('leaves the filing check unclaimed when no holdings are known, and reports the outage first', async () => {
+  const claim = vi.fn(async () => true)
+  const deps = {
+    portfolio: async () => { throw new Error('offline') }, volatility: async () => null,
+    claim, filings: vi.fn(), insert: vi.fn(), known: vi.fn(async (): Promise<string[]> => []),
+  }
+  await expect(checkEvents(DEFAULT_BRIEF_SETTINGS, () => now, deps)).rejects.toThrow('offline')
+  deps.known.mockRejectedValueOnce(new Error('database'))
+  await expect(checkEvents(DEFAULT_BRIEF_SETTINGS, () => now, deps)).rejects.toThrow('offline')
+  expect(claim).not.toHaveBeenCalled()
 })

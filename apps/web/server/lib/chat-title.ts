@@ -3,6 +3,7 @@ import { resolveAgent } from '../llm/model'
 import { retitleThread } from '../db/repo'
 import { recordUsageSafely } from './llm-cost'
 import { getPrompt } from './prompts'
+import { tokenCounts } from './token-counts'
 
 const MAX_TITLE = 60
 
@@ -27,6 +28,7 @@ export function cleanTitle(raw: string): string | null {
 export async function nameThread(threadId: string, question: string, defaultTitle: string): Promise<void> {
   try {
     const resolved = await resolveAgent('small')
+    const startedAt = new Date()
     const { text, usage } = await generateText({
       model: resolved.model,
       system: await getPrompt('chat.title'),
@@ -40,8 +42,8 @@ export async function nameThread(threadId: string, question: string, defaultTitl
         source: 'chat-title',
         modelSpec: resolved.answered().spec,
         billing: resolved.answered().billing,
-        inputTokens: usage.inputTokens ?? 0,
-        outputTokens: usage.outputTokens ?? 0,
+        ...tokenCounts(usage),
+        startedAt,
       })
     }
     const title = cleanTitle(text)

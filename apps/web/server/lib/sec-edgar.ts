@@ -219,6 +219,7 @@ async function fetchMaterialFilings(symbol: string): Promise<RecentFiling[] | nu
 const cachedMaterialFilings = defineCachedFunction(fetchMaterialFilings, {
   name: 'sec-material-filings',
   maxAge: 4 * 60,
+  swr: false,
   getKey: (symbol: string) => symbol.trim().toUpperCase(),
   validate: entry => entry.value != null,
 }) as typeof fetchMaterialFilings
@@ -329,6 +330,7 @@ async function fetchLatestEarningsRelease(symbol: string): Promise<EarningsRelea
 export const getLatestEarningsRelease = defineCachedFunction(fetchLatestEarningsRelease, {
   name: 'sec-earnings-release',
   maxAge: 3 * 60 * 60,
+  swr: false,
   getKey: (symbol: string) => symbol.trim().toUpperCase(),
   validate: entry => (entry.value as EarningsRelease | undefined)?.status === 'ok',
 }) as typeof fetchLatestEarningsRelease
@@ -498,6 +500,7 @@ async function fetchSecCashflowSeries(symbol: string): Promise<SecCashflowSeries
 export const getSecCashflowSeries = defineCachedFunction(fetchSecCashflowSeries, {
   name: 'sec-cashflow-series',
   maxAge: 6 * 60 * 60,
+  swr: false,
   getKey: (symbol: string) => symbol.trim().toUpperCase(),
   validate: entry => entry.value != null,
 }) as typeof fetchSecCashflowSeries
@@ -515,6 +518,7 @@ async function fetchSecQuarterlyOperatingIncome(symbol: string): Promise<PeriodV
 export const getSecQuarterlyOperatingIncome = defineCachedFunction(fetchSecQuarterlyOperatingIncome, {
   name: 'sec-operating-income',
   maxAge: 6 * 60 * 60,
+  swr: false,
   getKey: (symbol: string) => symbol.trim().toUpperCase(),
   validate: entry => entry.value != null,
 }) as typeof fetchSecQuarterlyOperatingIncome

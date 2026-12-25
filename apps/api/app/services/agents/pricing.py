@@ -9,10 +9,11 @@ MODELS: dict[tuple[str, str], dict[str, float]] = {
     ("openai", "gpt-4o-mini"): {"input_per_1m": 0.15, "output_per_1m": 0.60},
     ("google", "gemini-2.5-pro"): {"input_per_1m": 1.25, "output_per_1m": 5.00},
     ("google", "gemini-2.5-flash"): {"input_per_1m": 0.075, "output_per_1m": 0.30},
-    # DeepSeek bills off-peak hours at half these rates. One rate per model
-    # fits here, so it is the peak cache-miss rate: a cost cap should overcount
-    # rather than undercount. Read from
-    # https://api-docs.deepseek.com/quick_start/pricing on 2026-10-06.
+    # The peak cache-miss rates. DeepSeek charges half off peak and far less for
+    # cached input, but these feed a cost cap, which should overcount. The web
+    # table (apps/web/server/lib/model-pricing.ts) has the same two rates, plus
+    # the cached rate and the hours that its usage estimate needs. Read from
+    # https://api-docs.deepseek.com/quick_start/pricing on 2026-12-25.
     ("deepseek", "deepseek-v4-pro"): {"input_per_1m": 1.32, "output_per_1m": 3.96},
     ("deepseek", "deepseek-flash"): {"input_per_1m": 0.30, "output_per_1m": 1.20},
     # Retired name, served and billed as deepseek-flash.

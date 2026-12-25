@@ -29,7 +29,7 @@ const fetchSnapshotCached = defineCachedFunction(
     name: 'risk-report',
     group: 'snapshot',
     maxAge: 60,
-    swr: true,
+    swr: false,
     getKey: (symbol: string) => symbol,
   },
 ) as (symbol: string) => Promise<Snapshot | YahooSnapshot>
@@ -42,7 +42,7 @@ const fetchKlineCached = defineCachedFunction(
     name: 'risk-report',
     group: 'kline-1d',
     maxAge: 60 * 60 * 6,
-    swr: true,
+    swr: false,
     getKey: (symbol: string) => symbol,
   },
 ) as (symbol: string) => Promise<KLineResponse | YahooKLine>

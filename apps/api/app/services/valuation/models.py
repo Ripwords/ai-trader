@@ -12,6 +12,8 @@ class _Model(BaseModel):
 
 class HistoryPeriod(_Model):
     period: str
+    # Last day of the fiscal year (YYYY-MM-DD).
+    period_end: str | None = None
     revenue: Decimal | None = None
     net_income: Decimal | None = None
     fcf: Decimal | None = None
@@ -40,6 +42,8 @@ class Assumptions(_Model):
 class ValuationInput(_Model):
     symbol: str
     current_price: Decimal
+    # Date of the close used as current_price (YYYY-MM-DD).
+    price_date: str | None = None
     fcf_base: Decimal | None
     net_debt: Decimal
     shares_outstanding: Decimal | None
@@ -92,6 +96,7 @@ class Veto(_Model):
 class ValuationResult(_Model):
     symbol: str
     current_price: Decimal
+    price_date: str | None = None
     fair_value: Decimal | None
     margin_of_safety_pct: Decimal | None
     scenarios: list[Scenario]

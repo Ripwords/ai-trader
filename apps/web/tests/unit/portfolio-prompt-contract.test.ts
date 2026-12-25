@@ -53,7 +53,7 @@ describe('portfolio prompt contract', () => {
   it('warns that investment_performance value change is not a return', () => {
     const desc = toolDescription('investment_performance')
     expect(desc).toContain('flowsDetected')
-    expect(desc).toMatch(/NOT a return/i)
+    expect(desc).toMatch(/NOT returns or a drawdown/i)
     // It must not be confused with the net-worth curve or with today's read.
     expect(desc).toContain('portfolio_performance')
     expect(desc).toContain('investment_portfolio')
@@ -71,6 +71,13 @@ describe('portfolio prompt contract', () => {
     expect(desc).toContain('net worth')
     // It must actively disclaim the investments question.
     expect(desc).toMatch(/not .*investment|investment_portfolio/)
+  })
+
+  it('says deposits are in every net-worth figure and names the tools that measure performance', () => {
+    const desc = toolDescription('portfolio_performance')
+    expect(desc).toMatch(/deposits and withdrawals/i)
+    expect(desc).not.toMatch(/total return|drawdown|day returns/i)
+    for (const name of ['investment_portfolio', 'investment_performance', 'get_portfolio_performance']) expect(desc).toContain(name)
   })
 
   it('states the layer contract in the system prompt', () => {

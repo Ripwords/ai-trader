@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { gather, type GatherSources } from '../../server/lib/briefs/gather'
-import { wrongPrice } from '../../server/lib/briefs/prices'
+import { unsupportedFigures, wrongPrice } from '../../server/lib/briefs/prices'
 import { ownerAmounts, refuseToSend } from '../../server/lib/briefs/privacy'
 import { mentionsSymbol } from '../../server/lib/briefs/subjects'
 import { DEFAULT_PLANNING_SETTINGS } from '../../server/lib/planning'
@@ -34,6 +34,38 @@ describe('wrongPrice', () => {
   it('leaves a condition about the future alone', () => {
     for (const text of ['Reassess if NVDA trades at $80.', 'Unless NVDA trades at $80, hold.', 'Cheap once NVDA trades at $80.']) expect(wrongPrice(text, 'US.NVDA', d), text).toBeNull()
   })
+})
+
+describe('wrongPrice on other ways to state a price', () => {
+  const d = { quotes: new Map([['US.NVDA', { price: 100, previousClose: 100, currency: 'USD', changePct: 0 }]]), names: new Map([['US.NVDA', 'NVIDIA Corporation']]) }
+  it.each([
+    'NVDA fell to $300.', 'Nvidia shares have climbed to $300 on strong orders.', 'NVDA is priced at $300.',
+    'NVDA, at $300, looks cheap.', 'At $300, Nvidia looks expensive.', 'Demand is firm. At $300, NVDA shares are dear.',
+  ])('objects to "%s"', text => expect(wrongPrice(text, 'US.NVDA', d)).toMatch(/price/))
+  it.each([
+    'NVDA fell to $101.', 'At $99, Nvidia looks fair.', 'Nvidia\'s target rose to $300.', 'NVDA earnings rose to $3 a share.',
+    'NVDA fell to $60 in April.', 'NVDA fell to $60 before recovering.', 'NVDA dropped to $12 in 2022.', 'NVDA rose to $300 billion of sales.',
+    'NVDA is priced at $300 a month for the service.', 'At $300, the analyst target for NVDA is high.', 'At $300, AMD looks dearer than NVDA.',
+    'At $80, NVDA becomes attractive.', 'NVDA would fall to $60.', 'NVDA fell to $4 trillion.', 'NVDA fell from $140 to $60.', 'NVDA trades at 12 times earnings.',
+  ])('leaves "%s" alone', text => expect(wrongPrice(text, 'US.NVDA', d)).toBeNull())
+})
+
+describe('unsupportedFigures', () => {
+  const evidence = [
+    'Price to earnings: 27.0 trailing, 23.4 forward. Latest quarter against a year ago: revenue +12.6%, earnings -26.2%. Quality: operating margin 28.0%, debt is 40% of equity.',
+    'Guidance was raised from $60 billion to $66 billion. Sales doubled in China.',
+    '{"yield":0.0381}',
+  ]
+  it.each([
+    'Revenue rose 12.6% and earnings fell 26.2%.', 'Revenue rose 13% on a 28% margin.', 'Revenue grew almost 14%.', 'At 23.4 times forward earnings it is fair.',
+    'An earnings yield of 4.3% is thin.', 'Guidance rose 10%.', 'Sales in China grew 100%.', 'It yields 3.8%.', 'Debt is only 40 percent of equity.',
+    'It cut guidance 3 times.', 'Hold unless margin falls 77%.', 'Sales doubled.',
+  ])('accepts "%s"', text => expect(unsupportedFigures(text, evidence)).toEqual([]))
+  it.each([
+    ['Revenue rose 47.3%.', ['47.3%']],
+    ['Revenue rose 12.6% at 9.1 times forward earnings.', ['9.1 times forward earnings']],
+    ['A margin of 71 per cent supports it.', ['71 per cent']],
+  ])('names what "%s" cannot support', (text, figures) => expect(unsupportedFigures(text, evidence)).toEqual(figures))
 })
 
 describe('refuseToSend', () => {
