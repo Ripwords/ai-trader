@@ -34,8 +34,13 @@ async function toggleKill() {
 
 const overlay = useOverlay()
 
+const editorReady = ref(false)
 const NewStrategyEditor = defineAsyncComponent({
-  loader: () => import('~/components/algo/CodeEditor.vue'),
+  loader: async () => {
+    const editor = await import('~/components/algo/CodeEditor.vue')
+    editorReady.value = true
+    return editor
+  },
   errorComponent: () => h('p', { role: 'alert', class: 'font-mono text-sm text-[var(--tape-down)]' }, 'The code editor could not load. Reload the page.'),
 })
 
@@ -189,7 +194,7 @@ function fmt(t: string): string {
 
           <UButton
             color="primary"
-            :disabled="creating"
+            :disabled="creating || !editorReady"
             class="tap font-mono text-xs uppercase tracking-[0.18em] px-4 py-2"
             :label="creating ? 'creating…' : 'create'"
             @click="createStrategy"

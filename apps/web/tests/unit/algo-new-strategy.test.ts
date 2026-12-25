@@ -76,4 +76,6 @@ it('says so when the code editor cannot load', async () => {
   const w = await openPage()
   await click(w, 'new strategy')
   expect(w.text()).toContain('The code editor could not load. Reload the page.')
+  await click(w, 'create')
+  expect(post).not.toHaveBeenCalled()
 })

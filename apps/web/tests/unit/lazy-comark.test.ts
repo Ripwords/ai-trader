@@ -53,4 +53,16 @@ describe('lazy Comark', () => {
     expect(w.text()).toBe('first\n\nsecond')
     expect(w.get('div').classes()).toEqual(expect.arrayContaining(['whitespace-pre-wrap', 'prose-invert']))
   })
+
+  it('tries again for the next reply after a failed load', async () => {
+    vi.doMock('@comark/vue', () => { throw new Error('chunk gone') })
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { Comark } = await import('../../app/lib/comark')
+    show(Comark, { markdown: 'a' })
+    await settle()
+    vi.doUnmock('@comark/vue')
+    const w = show(Comark, { markdown: 'b **c**' })
+    await settle()
+    expect(w.find('strong').text()).toBe('c')
+  })
 })

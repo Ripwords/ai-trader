@@ -1,5 +1,5 @@
 import { createHighlighter } from 'shiki'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { loadPythonHighlighter } from '../../app/lib/python-highlighter'
 
 const SAMPLE = `import math
@@ -31,5 +31,28 @@ describe('loadPythonHighlighter', () => {
 
   it('shares one highlighter between callers', async () => {
     expect(await loadPythonHighlighter()).toBe(await loadPythonHighlighter())
+  })
+
+  // The strategy assistant starts its review after colouring, so a failure here must not reach it.
+  describe('when colouring fails', () => {
+    afterEach(() => { vi.doUnmock('shiki/core'); vi.resetModules() })
+    const PLAIN = '<pre class="shiki"><code>a &lt; b &amp;&amp; c &gt; d</code></pre>'
+    const loadWith = async (createHighlighterCore: () => unknown) => {
+      vi.resetModules()
+      vi.doMock('shiki/core', () => ({ createHighlighterCore }))
+      return (await import('../../app/lib/python-highlighter')).loadPythonHighlighter
+    }
+
+    it('returns escaped plain code if the highlighter cannot load, then tries again', async () => {
+      const create = vi.fn().mockRejectedValueOnce(new Error('chunk gone')).mockResolvedValue({ codeToHtml: () => 'coloured' })
+      const load = await loadWith(create)
+      expect((await load())('a < b && c > d')).toBe(PLAIN)
+      expect((await load())('a')).toBe('coloured')
+    })
+
+    it('returns escaped plain code if the browser cannot run a pattern', async () => {
+      const load = await loadWith(async () => ({ codeToHtml: () => { throw new SyntaxError('invalid group specifier name') } }))
+      expect((await load())('a < b && c > d')).toBe(PLAIN)
+    })
   })
 })
