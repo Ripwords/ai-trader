@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { _cacheReset, cacheEvict, cacheGet, cacheSet } from '../../server/api/internal/_cache'
 
 afterEach(() => _cacheReset())
@@ -29,5 +29,21 @@ describe('internal cache', () => {
     expect(n).toBe(2)
     expect(cacheGet<string>('yahoo:cashflow:AAPL')).toBe('b')
     expect(cacheGet<string>('yahoo:balance-sheet:AAPL')).toBeUndefined()
+  })
+  it('drops entries past the TTL when something else is stored, even if they are never read again', () => {
+    vi.useFakeTimers()
+    try {
+      cacheSet('yahoo:cashflow:OLD', 'old')
+      vi.advanceTimersByTime(23 * 60 * 60 * 1000)
+      cacheSet('yahoo:cashflow:RECENT', 'recent')
+      vi.advanceTimersByTime(60 * 60 * 1000)
+      cacheSet('yahoo:cashflow:NEW', 'new')
+      // cacheEvict counts what is still held; a read would evict the stale entry itself.
+      expect(cacheEvict('yahoo:cashflow:OLD')).toBe(0)
+      expect(cacheGet('yahoo:cashflow:RECENT')).toBe('recent')
+    }
+    finally {
+      vi.useRealTimers()
+    }
   })
 })
