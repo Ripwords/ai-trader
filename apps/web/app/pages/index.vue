@@ -668,7 +668,9 @@ function scheduleContextEstimate(delay = 350) {
 watch(
   () => chat.messages,
   () => scheduleContextEstimate(chat.status === 'ready' ? 350 : 900),
-  { deep: true },
+  // Every update replaces the message, so one level is enough. A full walk per
+  // streamed word also visits every candle of every chart in the thread.
+  { deep: 1 },
 )
 
 watch(
