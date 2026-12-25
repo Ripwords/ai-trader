@@ -2,7 +2,7 @@
 /* Hallmark · genre: modern-minimal · macrostructure: conversation + composer · design-system: design.md · designed-as-app */
 import { DefaultChatTransport, generateId, type UIMessage } from 'ai'
 import { Chat } from '@ai-sdk/vue'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   getToolName,
   isReasoningUIPart,
@@ -471,6 +471,10 @@ async function loadConversation(id: string | null) {
     const renderer = warmComark()
     const r = await $fetch<{ metadata: ConversationMetadata; messages: UIMessage[]; thread?: { agentId?: string | null } }>(`/api/conversations/${id}`)
     await renderer // so the thread appears complete, not text by text
+    // Tool results are only ever replaced, so Vue need not track inside them (a chart holds hundreds of candles).
+    for (const part of (r.messages || []).flatMap(m => m.parts)) {
+      if (isToolUIPart(part) && part.output && typeof part.output === 'object') markRaw(part.output)
+    }
     chat.messages = (r.messages || []) as UIMessage[]
     activeConversationMetadata.value = r.metadata
     chatAgentId.value = r.thread?.agentId ?? null
