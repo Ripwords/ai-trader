@@ -81,6 +81,10 @@ export async function runClaude(req: TurnRequest, ctx: EngineContext): Promise<v
   let limitInfo: { resetsAt?: number } | null = null
   let assistantError: string | null = null
   let finished = false
+  /** Model calls that ended, and the one still being written. */
+  const ended = { input: 0, output: 0 }
+  let current = { input: 0, output: 0 }
+  const emitUsage = () => ctx.emit({ type: 'usage', inputTokens: ended.input + current.input, outputTokens: ended.output + current.output })
   try {
     if (ctx.signal.aborted) stop()
     for await (const msg of query({ prompt: req.transcript, options })) {
@@ -108,6 +112,19 @@ export async function runClaude(req: TurnRequest, ctx: EngineContext): Promise<v
       case 'stream_event': {
         if (msg.parent_tool_use_id) return
         const ev = msg.event
+        if (ev.type === 'message_start') {
+          const u = ev.message.usage
+          ended.input += current.input
+          ended.output += current.output
+          current = { input: u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0), output: u.output_tokens }
+          emitUsage()
+          return
+        }
+        if (ev.type === 'message_delta') {
+          current.output = ev.usage.output_tokens
+          emitUsage()
+          return
+        }
         if (ev.type === 'content_block_delta') {
           if (ev.delta.type === 'text_delta') ctx.emit({ type: 'text-delta', delta: ev.delta.text })
           else if (ev.delta.type === 'thinking_delta') ctx.emit({ type: 'reasoning-delta', delta: ev.delta.thinking })

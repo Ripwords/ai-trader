@@ -72,3 +72,50 @@ describe('a paused turn', () => {
     expect(runner.cancelTurn).not.toHaveBeenCalled()
   })
 })
+
+describe('usage', () => {
+  const used = (inputTokens: number, outputTokens: number): RunnerEvent => ({ type: 'usage', inputTokens, outputTokens })
+  const call: RunnerEvent = { type: 'tool-call', callId: 'x', name: 't', input: {} }
+
+  it('gives each step what its own segment used, paused or finished', async () => {
+    runner.startTurn.mockResolvedValue(events(call, used(100, 10), { type: 'paused', turnId: 't1' }))
+    runner.resumeTurn.mockResolvedValue(events({ type: 'text-delta', delta: 'done' }, used(150, 15), finish()))
+    const m = model()
+    expect((await m.doGenerate({ prompt: ask })).usage).toMatchObject({ inputTokens: 100, outputTokens: 10 })
+    expect((await m.doGenerate({ prompt: answered })).usage).toMatchObject({ inputTokens: 150, outputTokens: 15 })
+  })
+
+  it('adds what a cancelled turn had not reported to the next step, once', async () => {
+    runner.startTurn
+      .mockResolvedValueOnce(events(call, used(100, 10), { type: 'paused', turnId: 't1' }))
+      .mockResolvedValueOnce(events({ type: 'text-delta', delta: 'a' }, used(200, 20), finish()))
+      .mockResolvedValueOnce(events({ type: 'text-delta', delta: 'b' }, used(300, 30), finish()))
+    runner.cancelTurn.mockResolvedValue({ inputTokens: 7, outputTokens: 3 })
+    const m = model()
+    await m.doGenerate({ prompt: ask })
+    expect((await m.doGenerate({ prompt: ask })).usage).toMatchObject({ inputTokens: 207, outputTokens: 23, totalTokens: 230 })
+    expect((await m.doGenerate({ prompt: ask })).usage).toMatchObject({ inputTokens: 300, outputTokens: 30 })
+  })
+})
+
+it('reads the unreported usage from the answer to a cancellation, and null from a runner that sends none', async () => {
+  const { cancelTurn } = await vi.importActual<typeof import('../../server/llm/runner-client')>('../../server/llm/runner-client')
+  vi.stubEnv('RUNNER_URL', 'http://runner')
+  vi.stubEnv('RUNNER_SECRET', 'x')
+  const answer = vi.fn()
+  vi.stubGlobal('fetch', answer)
+  try {
+    answer.mockResolvedValueOnce(Response.json({ ok: true, usage: { type: 'usage', inputTokens: 7, outputTokens: 3 } }))
+    expect(await cancelTurn('t1')).toMatchObject({ inputTokens: 7, outputTokens: 3 })
+    answer.mockResolvedValueOnce(Response.json({ ok: true }))
+    expect(await cancelTurn('t1')).toBeNull()
+    answer.mockResolvedValueOnce(Response.json({ error: 'no such turn' }, { status: 404 }))
+    expect(await cancelTurn('t1')).toBeNull()
+    answer.mockRejectedValueOnce(new Error('down'))
+    expect(await cancelTurn('t1')).toBeNull()
+  }
+  finally {
+    vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
+  }
+})

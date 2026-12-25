@@ -1,4 +1,4 @@
-import { generateObject } from 'ai'
+import { generateObject, NoObjectGeneratedError } from 'ai'
 import { z } from 'zod'
 import { MEMORY_LIMIT } from '../../types/memory'
 import { resolveAgent } from '../llm/model'
@@ -6,6 +6,7 @@ import { applyMemoryWrites, listMemories } from './chat-memory'
 import { planMemoryWrites } from './chat-memory-plan'
 import { recordUsageSafely } from './llm-cost'
 import { getPrompt } from './prompts'
+import { tokenCounts, type TokenCounts } from './token-counts'
 
 export interface ChatTurn {
   ownerId: string
@@ -48,22 +49,24 @@ export function rememberFromTurn(turn: ChatTurn): Promise<void> {
 async function extract(turn: ChatTurn): Promise<void> {
   const saved = await listMemories(turn.ownerId)
   const resolved = await resolveAgent('small')
+  const startedAt = new Date()
+  const record = async (usage: TokenCounts | undefined) => {
+    if (!usage) return
+    const { spec, billing } = resolved.answered()
+    await recordUsageSafely({ source: 'chat-memory', modelSpec: spec, billing, ...tokenCounts(usage), startedAt })
+  }
   const { object, usage } = await generateObject({
     model: resolved.model,
     schema: OperationsSchema,
     system: await getPrompt('chat.memory'),
     prompt: extractionPrompt(saved.map(m => m.content), turn),
     abortSignal: AbortSignal.timeout(EXTRACT_TIMEOUT_MS),
+  }).catch(async (err: unknown) => {
+    // An answer in the wrong shape was still billed.
+    if (NoObjectGeneratedError.isInstance(err)) await record(err.usage)
+    throw err
   })
-  if (usage) {
-    await recordUsageSafely({
-      source: 'chat-memory',
-      modelSpec: resolved.answered().spec,
-      billing: resolved.answered().billing,
-      inputTokens: usage.inputTokens ?? 0,
-      outputTokens: usage.outputTokens ?? 0,
-    })
-  }
+  await record(usage)
   const writes = planMemoryWrites(saved, object.operations)
   if (writes.length > 0) await applyMemoryWrites(turn.ownerId, writes, 'auto')
 }

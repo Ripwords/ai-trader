@@ -7,10 +7,11 @@
 // The deterministic 35/35/30 blend that produces the final risk_score lives
 // in server/lib/risk-report.ts, not here — the LLM never sees the weights.
 
-import { generateObject } from 'ai'
+import { generateObject, NoObjectGeneratedError } from 'ai'
 import { z } from 'zod'
 import { recordUsageSafely } from '../lib/llm-cost'
 import { getPrompt } from '../lib/prompts'
+import { tokenCounts, type TokenCounts } from '../lib/token-counts'
 import type { EarningsInfo, FinancialMetrics, NewsItem } from '../lib/yahoo'
 import { resolveAgent } from './model'
 import type { ChartMarker, PriceBar, RiskCardTone, RiskRating } from '../../types/research'
@@ -96,22 +97,23 @@ export async function generateRiskReport(input: RiskReportLLMInput): Promise<{
   ].join('\n')
 
   const resolved = await resolveAgent('risk')
+  const startedAt = new Date()
+  const record = async (usage: TokenCounts | undefined) => {
+    if (!usage) return
+    const { spec, billing } = resolved.answered()
+    await recordUsageSafely({ source: 'risk-report', modelSpec: spec, billing, ...tokenCounts(usage), startedAt })
+  }
   const { object, usage } = await generateObject({
     model: resolved.model,
     schema: RiskReportLLMSchema,
     system: await getPrompt('research.risk_report'),
     prompt,
+  }).catch(async (err: unknown) => {
+    // An answer in the wrong shape was still billed.
+    if (NoObjectGeneratedError.isInstance(err)) await record(err.usage)
+    throw err
   })
-
-  if (usage) {
-    await recordUsageSafely({
-      source: 'risk-report',
-      modelSpec: resolved.answered().spec,
-      billing: resolved.answered().billing,
-      inputTokens: usage.inputTokens ?? 0,
-      outputTokens: usage.outputTokens ?? 0,
-    })
-  }
+  await record(usage)
 
   return { llm: object, bars_marker_filtered: object.markers }
 }

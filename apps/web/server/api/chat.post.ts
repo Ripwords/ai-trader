@@ -30,6 +30,7 @@ import { chatReplyMessage } from '../lib/notifications-messages'
 import { trimHistory } from '../llm/chat-history'
 import { listMemories } from '../lib/chat-memory'
 import { rememberFromTurn } from '../lib/chat-memory-extract'
+import { tokenCounts, tokenSum, type TokenCounts } from '../lib/token-counts'
 
 interface ChatBody {
   messages?: Array<{ id?: string; role: string; parts?: unknown[]; [k: string]: unknown }>
@@ -82,7 +83,8 @@ export default defineEventHandler(async (event) => {
   const thread = threadId
   if (pickedAgent && resolved && existing?.agentId !== resolved.agent.id) await setThreadAgent(thread, resolved.agent.id)
 
-  const recordUsage = async (usage: { inputTokens?: number; outputTokens?: number }) => {
+  const startedAt = new Date()
+  const recordUsage = async (usage: TokenCounts) => {
     if (!resolved) return
     const { recordUsageSafely } = await import('../lib/llm-cost')
     const answered = resolved.answered()
@@ -90,21 +92,21 @@ export default defineEventHandler(async (event) => {
       source: 'chat',
       modelSpec: answered.spec,
       billing: answered.billing,
-      inputTokens: usage.inputTokens ?? 0,
-      outputTokens: usage.outputTokens ?? 0,
+      ...tokenCounts(usage),
+      startedAt,
     })
   }
   // Summed per step and recorded once however the reply ends. When a later
   // step fails, streamText's totalUsage reads 0 although the finished steps
   // were billed, so the outer stream's finish records what was counted.
-  const spent = { inputTokens: 0, outputTokens: 0 }
+  const spent = tokenSum()
   let recorded = false
   const recordSpent = async () => {
     if (recorded) return
     recorded = true
     // Stopped before the model was called: nothing was billed.
-    if (spent.inputTokens === 0 && spent.outputTokens === 0) return
-    await recordUsage(spent)
+    if (spent.total.inputTokens === 0 && spent.total.outputTokens === 0) return
+    await recordUsage(spent.total)
   }
   // The model stream's error reaches this handler again from the outer
   // stream, already described; keep the first description.
@@ -204,10 +206,7 @@ export default defineEventHandler(async (event) => {
                 },
               }
             : {}),
-          onStepFinish: ({ usage }) => {
-            spent.inputTokens += usage.inputTokens ?? 0
-            spent.outputTokens += usage.outputTokens ?? 0
-          },
+          onStepFinish: ({ usage }) => spent.add(usage),
           onFinish: recordSpent,
           onAbort: recordSpent,
         })

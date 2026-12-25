@@ -1,8 +1,9 @@
-import { generateObject } from 'ai'
+import { generateObject, NoObjectGeneratedError } from 'ai'
 import { z } from 'zod'
 import { resolveAgent } from '../llm/model'
 import { recordUsageSafely } from './llm-cost'
 import { getPrompt } from './prompts'
+import { tokenCounts, type TokenCounts } from './token-counts'
 
 export interface DeriveAnglesArgs {
   symbol: string
@@ -25,21 +26,23 @@ async function deriveAnglesUncached(args: DeriveAnglesArgs): Promise<DeriveAngle
     .join(' ')
   try {
     const resolved = await resolveAgent('small')
+    const startedAt = new Date()
+    const record = async (usage: TokenCounts | undefined) => {
+      if (!usage) return
+      const { spec, billing } = resolved.answered()
+      await recordUsageSafely({ source: 'contextual-news-angles', modelSpec: spec, billing, ...tokenCounts(usage), startedAt })
+    }
     const { object, usage } = await generateObject({
       model: resolved.model,
       schema: AnglesSchema,
       system: await getPrompt('news.contextual_angles'),
       prompt: `Company: ${who}\nReturn Yahoo Finance peer symbols or short topics.`,
+    }).catch(async (err: unknown) => {
+      // An answer in the wrong shape was still billed.
+      if (NoObjectGeneratedError.isInstance(err)) await record(err.usage)
+      throw err
     })
-    if (usage) {
-      await recordUsageSafely({
-        source: 'contextual-news-angles',
-        modelSpec: resolved.answered().spec,
-        billing: resolved.answered().billing,
-        inputTokens: usage.inputTokens ?? 0,
-        outputTokens: usage.outputTokens ?? 0,
-      })
-    }
+    await record(usage)
     return {
       queries: object.queries
         .map(q => q.trim().split(/\s+/).slice(0, 3).join(' '))

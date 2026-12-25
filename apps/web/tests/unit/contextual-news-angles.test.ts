@@ -2,11 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { stubNitroCache } from '../fixtures/nitro-cache'
 
 const generateObjectMock = vi.fn()
-vi.mock('ai', () => ({ generateObject: generateObjectMock }))
+vi.mock('ai', async original => ({ NoObjectGeneratedError: (await original<typeof import('ai')>()).NoObjectGeneratedError, generateObject: generateObjectMock }))
 vi.mock('../../server/llm/model', () => ({
   resolveAgent: async () => ({ model: {}, spec: 'anthropic/claude-haiku-4-5-20251001', providerKind: 'anthropic', modelId: 'claude-haiku-4-5-20251001', answered: () => ({ spec: 'anthropic/claude-haiku-4-5-20251001', billing: 'api' }) }),
 }))
-vi.mock('../../server/lib/llm-cost', () => ({ recordUsageSafely: vi.fn() }))
+const recordUsageSafely = vi.hoisted(() => vi.fn())
+vi.mock('../../server/lib/llm-cost', () => ({ recordUsageSafely }))
 const promptOverrides = vi.hoisted(() => ({ value: {} as Record<string, string> }))
 vi.mock('../../server/lib/prompts/store', () => ({ readPromptOverrides: async () => promptOverrides.value }))
 
@@ -15,6 +16,7 @@ let deriveAngles: typeof import('../../server/lib/contextual-news-angles')['deri
 beforeEach(async () => {
   vi.resetModules()
   generateObjectMock.mockReset()
+  recordUsageSafely.mockReset()
   promptOverrides.value = {}
   stubNitroCache()
   ;({ deriveAngles } = await import('../../server/lib/contextual-news-angles'))
@@ -56,6 +58,15 @@ describe('deriveAngles', () => {
     generateObjectMock.mockRejectedValue(new Error('llm down'))
     const out = await deriveAngles({ symbol: 'NVDA' })
     expect(out).toEqual({ queries: [], failed: true })
+  })
+
+  it('records the cost of an answer in the wrong shape', async () => {
+    const { NoObjectGeneratedError } = await import('ai')
+    generateObjectMock.mockRejectedValue(new NoObjectGeneratedError({
+      text: 'prose', response: { id: 'r', timestamp: new Date(0), modelId: 'm' }, finishReason: 'stop', usage: { inputTokens: 40, outputTokens: 9, totalTokens: 49 },
+    }))
+    expect(await deriveAngles({ symbol: 'NVDA' })).toEqual({ queries: [], failed: true })
+    expect(recordUsageSafely).toHaveBeenCalledWith(expect.objectContaining({ source: 'contextual-news-angles', inputTokens: 40, outputTokens: 9 }))
   })
 
   it('reuses the angles for a repeat company but retries after a failure', async () => {

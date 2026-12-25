@@ -13,6 +13,7 @@ import { resolveAgent } from '../../llm/model'
 import { DEFAULT_CHAT_MAX_STEPS } from '../../llm/chat-steps'
 import { recordUsageSafely } from '../../lib/llm-cost'
 import { getPrompt } from '../../lib/prompts'
+import { tokenSum } from '../../lib/token-counts'
 
 interface CodegenBody {
   messages: UIMessage[]
@@ -65,6 +66,8 @@ export default defineEventHandler(async (event) => {
   })
 
   const resolved = await resolveAgent('strategy')
+  const startedAt = new Date()
+  const spent = tokenSum()
   const result = streamText({
     model: resolved.model,
     system: (await getPrompt('algo.codegen')) + ctx,
@@ -73,17 +76,17 @@ export default defineEventHandler(async (event) => {
     stopWhen: stepCountIs(DEFAULT_CHAT_MAX_STEPS),
     onAbort: () => resolved.release(),
     onError: () => resolved.release(),
-    onFinish: async ({ totalUsage }) => {
-      await resolved.release()
-      await recordUsageSafely({
-      source: 'algo-codegen',
-      modelSpec: resolved.answered().spec,
-      billing: resolved.answered().billing,
-      inputTokens: totalUsage.inputTokens ?? 0,
-      outputTokens: totalUsage.outputTokens ?? 0,
-      })
-    },
+    onStepFinish: ({ usage }) => spent.add(usage),
   })
 
-  return result.toUIMessageStreamResponse()
+  return result.toUIMessageStreamResponse({
+    // Runs however the answer ends, so the steps before a failure are counted too.
+    onFinish: async () => {
+      await resolved.release()
+      const { spec, billing } = resolved.answered()
+      if (spent.total.inputTokens || spent.total.outputTokens) {
+        await recordUsageSafely({ source: 'algo-codegen', modelSpec: spec, billing, ...spent.total, startedAt })
+      }
+    },
+  })
 })

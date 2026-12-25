@@ -36,6 +36,7 @@ export type TurnEvent =
   | { type: 'tool-call'; callId: string; name: string; input: unknown }
   | { type: 'web-search'; query: string }
   | { type: 'paused'; turnId: string }
+  /** An engine emits its running total for the turn. A segment carries only what is new, right before it ends. */
   | { type: 'usage'; inputTokens: number; outputTokens: number }
   | { type: 'finish'; outcome: Outcome; output?: unknown }
 

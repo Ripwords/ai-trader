@@ -94,7 +94,13 @@ export function renderPrompt(prompt: LanguageModelV2Prompt, instructions: string
   return { system, transcript: parts.join('\n\n') }
 }
 
-const EMPTY_USAGE: LanguageModelV2Usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 }
+const EMPTY_USAGE = { inputTokens: 0, outputTokens: 0, totalTokens: 0 }
+
+function addUsage(a: typeof EMPTY_USAGE, b: { inputTokens: number; outputTokens: number }): typeof EMPTY_USAGE {
+  const inputTokens = a.inputTokens + b.inputTokens
+  const outputTokens = a.outputTokens + b.outputTokens
+  return { inputTokens, outputTokens, totalTokens: inputTokens + outputTokens }
+}
 
 /**
  * A Claude Code or Codex turn, presented to the AI SDK as an ordinary model.
@@ -112,6 +118,8 @@ export class RunnerLanguageModel implements LanguageModelV2 {
   readonly modelId: string
   readonly supportedUrls = {}
   private paused: { turnId: string; callIds: Set<string> } | null = null
+  /** Used by a turn that was cancelled before it could report it. The next step counts it. */
+  private unreported = EMPTY_USAGE
   /** True once this instance has streamed any text or tool call. */
   produced = false
 
@@ -124,7 +132,7 @@ export class RunnerLanguageModel implements LanguageModelV2 {
     const { stream } = await this.doStream(options)
     const content: LanguageModelV2Content[] = []
     let text = ''
-    let usage = EMPTY_USAGE
+    let usage: LanguageModelV2Usage = EMPTY_USAGE
     let finishReason: LanguageModelV2FinishReason = 'unknown'
     const warnings: LanguageModelV2CallWarning[] = []
     const reader = stream.getReader()
@@ -164,7 +172,7 @@ export class RunnerLanguageModel implements LanguageModelV2 {
         first = await events.next()
       }
       catch (err) {
-        await cancelTurn(paused.turnId)
+        await this.cancel(paused.turnId)
         throw err
       }
     }
@@ -206,7 +214,8 @@ export class RunnerLanguageModel implements LanguageModelV2 {
         let textId: string | null = null
         let reasoningId: string | null = null
         let n = 0
-        let usage = EMPTY_USAGE
+        let usage = self.unreported
+        self.unreported = EMPTY_USAGE
         let wroteText = false
         let heldText = ''
         const closeText = () => {
@@ -254,7 +263,7 @@ export class RunnerLanguageModel implements LanguageModelV2 {
                 controller.enqueue({ type: 'tool-call', toolCallId: ev.callId, toolName: ev.name, input: JSON.stringify(ev.input ?? {}) })
                 break
               case 'usage':
-                usage = { inputTokens: ev.inputTokens, outputTokens: ev.outputTokens, totalTokens: ev.inputTokens + ev.outputTokens }
+                usage = addUsage(usage, ev)
                 break
               case 'paused':
                 closeText()
@@ -308,6 +317,11 @@ export class RunnerLanguageModel implements LanguageModelV2 {
   async release(): Promise<void> {
     const paused = this.paused
     this.paused = null
-    if (paused) await cancelTurn(paused.turnId)
+    if (paused) await this.cancel(paused.turnId)
+  }
+
+  private async cancel(turnId: string): Promise<void> {
+    const left = await cancelTurn(turnId)
+    if (left) this.unreported = addUsage(this.unreported, left)
   }
 }

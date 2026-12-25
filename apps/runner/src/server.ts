@@ -121,7 +121,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     }
     if (req.method === 'DELETE' && parts.length === 2) {
       turn.cancel()
-      return json(res, 200, { ok: true })
+      return json(res, 200, { ok: true, usage: turn.takeUsage() })
     }
   }
 

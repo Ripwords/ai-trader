@@ -10,6 +10,8 @@ const DEBATE_IDLE_MS = 10 * 60 * 1000
 /** A paused turn nobody resumes is cancelled after this. Longer than the slowest tool (a debate). */
 const IDLE_TTL_MS = 70 * 60 * 1000
 
+type Usage = Extract<TurnEvent, { type: 'usage' }>
+
 interface PendingCall {
   resolve: (r: { output: string; isError: boolean }) => void
 }
@@ -24,12 +26,28 @@ export class Turn {
   private idleTimer: NodeJS.Timeout | null = null
   readonly abort = new AbortController()
   private segmentOpen = false
+  private used = { inputTokens: 0, outputTokens: 0 }
+  private reported = { inputTokens: 0, outputTokens: 0 }
 
   constructor(readonly req: TurnRequest, readonly cls: TurnClass, private onEnd: (t: Turn) => void) {}
 
   private push(event: TurnEvent) {
-    this.queue.push(event)
+    if (event.type === 'usage') {
+      this.used = {
+        inputTokens: Math.max(this.used.inputTokens, event.inputTokens),
+        outputTokens: Math.max(this.used.outputTokens, event.outputTokens),
+      }
+    }
+    else this.queue.push(event)
     this.wake?.()
+  }
+
+  /** What the turn used since this was last asked, or null. Callers add up what they are given. */
+  takeUsage(): Usage | null {
+    const inputTokens = this.used.inputTokens - this.reported.inputTokens
+    const outputTokens = this.used.outputTokens - this.reported.outputTokens
+    this.reported = this.used
+    return inputTokens || outputTokens ? { type: 'usage', inputTokens, outputTokens } : null
   }
 
   /** Starts the engine. Its events reach whichever segment is open. */
@@ -91,6 +109,7 @@ export class Turn {
         const event = this.queue.shift()
         if (event) {
           if (event.type === 'tool-call') sawCall = true
+          if (event.type === 'finish') yield* this.unreported()
           yield event
           if (event.type === 'finish') {
             this.end()
@@ -110,10 +129,12 @@ export class Turn {
         this.wake = null
         if (timedOut && this.queue.length === 0 && !pausing) {
           this.cancel()
+          yield* this.unreported()
           yield { type: 'finish', outcome: { kind: 'failed', message: 'No event from the debate model for 10 minutes.' } }
           return
         }
         if (timedOut && this.queue.length === 0 && this.pending.size > 0) {
+          yield* this.unreported()
           yield { type: 'paused', turnId: this.id }
           this.armIdle()
           return
@@ -123,6 +144,11 @@ export class Turn {
     finally {
       this.segmentOpen = false
     }
+  }
+
+  private *unreported(): Generator<Usage> {
+    const usage = this.takeUsage()
+    if (usage) yield usage
   }
 
   cancel() {
