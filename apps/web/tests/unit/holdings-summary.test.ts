@@ -362,6 +362,13 @@ describe('holdings summary', () => {
       return (await import('../../server/lib/holdings')).getFullPortfolio()
     }
 
+    it.each(['EQUITY', 'LIQUIDITY', undefined])('reads a short-term Treasury fund tagged %s as fixed income, and not as cash', async (assetClass) => {
+      const sgov = { ...billFund, assetProfile: { ...billFund.assetProfile, symbol: 'SGOV', assetClass } }
+      const out = await read({ holdings: [cashRow('USD', 100), sgov] }, null)
+      expect(out.positions.map(p => [p.symbol, p.asset_class])).toEqual([['USD', 'LIQUIDITY'], ['SGOV', 'FIXED_INCOME']])
+      expect(out.cash_total).toBe(100)
+    })
+
     it('adds up the cash holdings, not the summary that leaves out the emergency fund, and never a fund', async () => {
       const full = await read({ holdings: [cashRow('MYR', 5_500), cashRow('USD', 500), billFund] }, null)
       expect(full.cash_total).toBe(6_000)
