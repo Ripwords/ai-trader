@@ -18,7 +18,12 @@ export function getDb() {
       statement_timeout: 60_000,
       query_timeout: 65_000,
       keepAlive: true,
+      // Longer than the gap between the minute tasks, so they and the next page reuse a connection.
+      // The default 10 s meant a new Postgres backend for almost every tick and visit.
+      idleTimeoutMillis: 90_000,
     })
+    // Emitted when a connection drops while idle, e.g. Postgres restarts. The pool replaces it.
+    _pool.on('error', err => console.error('[db] idle connection lost:', err.message))
     _db = drizzle(_pool)
   }
   return _db

@@ -45,35 +45,35 @@ const none: PriceAlertContext = { quote: null, intraday: null, daily: null, posi
 const APP = 'https://trader.example.com'
 
 describe('priceAlertMessage', () => {
-  it('dedupes on the alert id and names the trigger', () => {
-    const m = priceAlertMessage(alert, APP)
+  it('dedupes on the alert id and names the trigger', async () => {
+    const m = await priceAlertMessage(alert, APP)
     expect(m.kind).toBe('price_alert')
     expect(m.dedupeKey).toBe('alert:a1')
     expect(m.subject).toBe('US.NVDA hit 151.2 (price above 150)')
     expect(m.url).toBe('/portfolio')
   })
 
-  it('formats a day-move alert as a percentage', () => {
-    expect(priceAlertMessage({ ...alert, kind: 'pct_move_day', threshold: 5 }, null).subject).toBe('US.NVDA hit 151.2 (day move 5%)')
+  it('formats a day-move alert as a percentage', async () => {
+    expect((await priceAlertMessage({ ...alert, kind: 'pct_move_day', threshold: 5 }, null)).subject).toBe('US.NVDA hit 151.2 (day move 5%)')
   })
 
-  it('escapes the note in HTML and keeps it in the text body', () => {
-    const m = priceAlertMessage(alert, APP, full)
+  it('escapes the note in HTML and keeps it in the text body', async () => {
+    const m = await priceAlertMessage(alert, APP, full)
     expect(m.bodyText).toContain('breakout <confirm>')
     expect(m.bodyHtml).toContain('breakout &lt;confirm&gt;')
     expect(m.bodyHtml).not.toContain('<confirm>')
   })
 
-  it('links to research and alerts only when a public URL is set', () => {
-    const m = priceAlertMessage(alert, APP, full)
+  it('links to research and alerts only when a public URL is set', async () => {
+    const m = await priceAlertMessage(alert, APP, full)
     expect(m.bodyHtml).toContain('https://trader.example.com/research/US.NVDA')
     expect(m.bodyHtml).toContain('https://trader.example.com/portfolio')
     expect(m.bodyText).toContain('https://trader.example.com/research/US.NVDA')
-    expect(priceAlertMessage(alert, null, full).bodyHtml).not.toContain('href')
+    expect((await priceAlertMessage(alert, null, full)).bodyHtml).not.toContain('href')
   })
 
-  describe('with full context', () => {
-    const m = priceAlertMessage(alert, APP, full, 'UTC')
+  describe('with full context', async () => {
+    const m = await priceAlertMessage(alert, APP, full, 'UTC')
 
     it('heads with name, symbol, price and the day change', () => {
       expect(m.bodyHtml).toContain('AI·TRADER · PRICE ALERT')
@@ -126,20 +126,20 @@ describe('priceAlertMessage', () => {
     })
   })
 
-  it('falls back to a daily chart when there are no intraday bars', () => {
-    const m = priceAlertMessage(alert, APP, { ...full, intraday: [] }, 'UTC')
+  it('falls back to a daily chart when there are no intraday bars', async () => {
+    const m = await priceAlertMessage(alert, APP, { ...full, intraday: [] }, 'UTC')
     expect(m.attachments).toHaveLength(1)
     expect(m.bodyHtml).toContain('3 months · daily')
   })
 
-  it('leaves out the position block when nothing is held', () => {
-    const m = priceAlertMessage(alert, APP, { ...full, position: null })
+  it('leaves out the position block when nothing is held', async () => {
+    const m = await priceAlertMessage(alert, APP, { ...full, position: null })
     expect(m.bodyHtml).not.toContain('Your position')
     expect(m.bodyText).not.toContain('Your position')
   })
 
-  it('degrades to the basic alert with no context', () => {
-    for (const m of [priceAlertMessage(alert, APP, none), priceAlertMessage(alert, APP)]) {
+  it('degrades to the basic alert with no context', async () => {
+    for (const m of [await priceAlertMessage(alert, APP, none), await priceAlertMessage(alert, APP)]) {
       expect(m.attachments).toBeUndefined()
       expect(m.bodyHtml).not.toContain('<img')
       expect(m.bodyHtml).not.toContain('Prev close')
@@ -151,24 +151,24 @@ describe('priceAlertMessage', () => {
     }
   })
 
-  it('draws a day-move alert threshold from the previous close on the side of the move', () => {
-    const m = priceAlertMessage({ ...alert, kind: 'pct_move_day', threshold: 1 }, APP, full, 'UTC')
+  it('draws a day-move alert threshold from the previous close on the side of the move', async () => {
+    const m = await priceAlertMessage({ ...alert, kind: 'pct_move_day', threshold: 1 }, APP, full, 'UTC')
     expect(m.bodyHtml).toContain('Moved +1.20% today, past 1%')
     expect(m.bodyHtml).toContain('150.89')
     expect(pushPayload(m).body).toBe('151.20 (+1.20% today) · moved past 1%')
   })
 
-  it('drops the threshold from the chart legend when the chart leaves it out', () => {
-    const m = priceAlertMessage({ ...alert, threshold: 1 }, APP, full, 'UTC')
+  it('drops the threshold from the chart legend when the chart leaves it out', async () => {
+    const m = await priceAlertMessage({ ...alert, threshold: 1 }, APP, full, 'UTC')
     expect(m.attachments).toHaveLength(1)
     expect(m.bodyHtml).not.toContain('Threshold 1.00')
     expect(m.bodyHtml).toContain('Prev close 149.40')
     expect(m.bodyHtml).toContain('Crossed above 1.00')
   })
 
-  it('shows a down day in red', () => {
+  it('shows a down day in red', async () => {
     const down = { ...quote, lastPrice: 140, prevClosePrice: 145 }
-    const m = priceAlertMessage({ ...alert, kind: 'price_below', threshold: 141, triggeredPrice: 140 }, APP, { ...full, quote: down }, 'UTC')
+    const m = await priceAlertMessage({ ...alert, kind: 'price_below', threshold: 141, triggeredPrice: 140 }, APP, { ...full, quote: down }, 'UTC')
     expect(m.bodyHtml).toContain('-5.00 (-3.45%)')
     expect(m.bodyHtml).toContain('Crossed below 141.00')
     expect(m.bodyHtml).toContain('#b91c1c')

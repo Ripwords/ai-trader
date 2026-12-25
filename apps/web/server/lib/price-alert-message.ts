@@ -107,7 +107,7 @@ function thresholdLevel(alert: PriceAlert, last: number, prevClose: number | nul
   return prevClose * (1 + dir * alert.threshold / 100)
 }
 
-function chartView(alert: PriceAlert, series: ChartSeries, level: number | null, prevClose: number | null, up: boolean): ChartView | null {
+async function chartView(alert: PriceAlert, series: ChartSeries, level: number | null, prevClose: number | null, up: boolean): Promise<ChartView | null> {
   const intraday = series.kind === 'intraday'
   const input = { values: series.values, threshold: level, prevClose: intraday ? prevClose : null, up }
   const geometry = chartGeometry(input)
@@ -115,7 +115,7 @@ function chartView(alert: PriceAlert, series: ChartSeries, level: number | null,
   if (!geometry || !svg) return null
   let png: Buffer
   try {
-    png = rasterizeSvg(svg, CHART_WIDTH * 2)
+    png = await rasterizeSvg(svg, CHART_WIDTH * 2)
   }
   catch (err) {
     console.error('[alerts] chart render failed for', alert.symbol, err instanceof Error ? err.message : err)
@@ -139,7 +139,7 @@ function yearRange(daily: Bar[] | null): Stat | null {
   return { label: daily.length >= FULL_YEAR_BARS ? '52-wk range' : `${daily.length}-day range`, value: `${fmtPrice(lo)} – ${fmtPrice(hi)}` }
 }
 
-function buildView(alert: PriceAlert, appUrl: string | null, ctx: PriceAlertContext, timeZone: string): PriceAlertView {
+async function buildView(alert: PriceAlert, appUrl: string | null, ctx: PriceAlertContext, timeZone: string): Promise<PriceAlertView> {
   const q = ctx.quote
   const price = alert.triggeredPrice ?? (positive(q?.lastPrice) ? q.lastPrice : alert.threshold)
   const prevClose = positive(q?.prevClosePrice) ? q.prevClosePrice : null
@@ -186,7 +186,7 @@ function buildView(alert: PriceAlert, appUrl: string | null, ctx: PriceAlertCont
     change: change ? { text: `${signedPrice(change.abs)} (${signedPct(change.pct)})`, up: change.abs >= 0 } : null,
     crossed: `${crossedHead} · alert set ${shortDate(new Date(alert.createdAt), timeZone)}`,
     pushLine: `${fmtPrice(price)}${change ? ` (${signedPct(change.pct)} today)` : ''} · ${condition}`,
-    chart: series ? chartView(alert, series, level, prevClose, up) : null,
+    chart: series ? await chartView(alert, series, level, prevClose, up) : null,
     stats,
     position,
     note: alert.note,
@@ -279,15 +279,15 @@ function renderText(v: PriceAlertView): string {
   return paras.join('\n\n')
 }
 
-export function priceAlertMessage(
+export async function priceAlertMessage(
   alert: PriceAlert,
   appUrl: string | null,
   context: PriceAlertContext = NO_ALERT_CONTEXT,
   timeZone = 'UTC',
-): NotificationMessage {
+): Promise<NotificationMessage> {
   const price = alert.triggeredPrice ?? alert.threshold
   const condition = `${ALERT_KIND_LABEL[alert.kind]} ${alert.threshold}${alert.kind === 'pct_move_day' ? '%' : ''}`
-  const view = buildView(alert, appUrl, context, timeZone)
+  const view = await buildView(alert, appUrl, context, timeZone)
   return {
     kind: 'price_alert',
     dedupeKey: `alert:${alert.id}`,

@@ -27,7 +27,8 @@ export interface DailyClose {
 type Call = typeof adviceCalls.$inferSelect
 type Grade = typeof adviceGrades.$inferSelect
 type GradeInput = Pick<Call, 'id' | 'symbol' | 'action' | 'createdAt'>
-type ScoreRow = Grade & Pick<Call, 'symbol' | 'action' | 'createdAt' | 'qty' | 'currency'>
+type ScoredCall = Pick<Call, 'symbol' | 'action' | 'createdAt' | 'qty' | 'currency'>
+type ScoreRow = Grade & ScoredCall
 const FINAL = CALL_HORIZONS[CALL_HORIZONS.length - 1]!
 
 const MAX_GAP_SESSIONS = 5
@@ -125,7 +126,7 @@ export function summarizeScorecard(rows: ScoreRow[]) {
   return { ...all, byAction, sizedCalls }
 }
 
-function scorecardFromCalls(rows: { call: Call, grade: Grade | null }[], now: Date) {
+function scorecardFromCalls(rows: { call: ScoredCall, grade: Grade | null }[], now: Date) {
   const cutoff = +now - 190 * 86_400_000
   const graded: ScoreRow[] = []
   let ungraded = 0
@@ -138,7 +139,8 @@ function scorecardFromCalls(rows: { call: Call, grade: Grade | null }[], now: Da
 }
 
 export async function getScorecard(now = new Date()) {
-  const rows = await getDb().select({ call: adviceCalls, grade: adviceGrades }).from(adviceCalls)
+  const { symbol, action, createdAt, qty, currency } = adviceCalls
+  const rows = await getDb().select({ call: { symbol, action, createdAt, qty, currency }, grade: adviceGrades }).from(adviceCalls)
     .leftJoin(adviceGrades, and(eq(adviceCalls.id, adviceGrades.callId), eq(adviceGrades.horizon, FINAL)))
   return scorecardFromCalls(rows, now)
 }

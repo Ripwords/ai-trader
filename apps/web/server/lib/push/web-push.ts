@@ -1,5 +1,3 @@
-import webPush from 'web-push'
-
 /** Web Push sender. Keys come from VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY / VAPID_SUBJECT. */
 
 export interface PushConfig {
@@ -42,6 +40,8 @@ const TTL_SECONDS = 24 * 60 * 60
 
 export async function sendPush(cfg: PushConfig, target: PushTarget, message: PushMessage): Promise<PushResult> {
   try {
+    // Loaded on first push: this module is in the server's entry chunk.
+    const { default: webPush } = await import('web-push')
     await webPush.sendNotification(
       { endpoint: target.endpoint, keys: { p256dh: target.p256dh, auth: target.auth } },
       JSON.stringify(message),
