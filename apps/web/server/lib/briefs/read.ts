@@ -83,14 +83,17 @@ export async function listBriefPage(page: number, kind: BriefKind | null, now = 
   const db = getDb()
   const where = kind ? eq(briefs.kind, kind) : undefined
   const newest = [desc(briefs.dueAt), desc(briefs.id)]
+  // Picked by id first: sorting the full rows would unpack the content of every brief, not just the ones shown.
+  const shown = db.select({ id: briefs.id }).from(briefs).where(where).orderBy(...newest).limit(BRIEFS_PER_PAGE).offset((page - 1) * BRIEFS_PER_PAGE)
+  const lastMorning = db.select({ id: briefs.id }).from(briefs)
+    .where(and(eq(briefs.kind, 'morning'), inArray(briefs.status, ['complete', 'failed']))).orderBy(...newest).limit(1)
   const [rows, totals, kinds, latest, active, morning] = await Promise.all([
-    db.select(listed).from(briefs).where(where).orderBy(...newest).limit(BRIEFS_PER_PAGE).offset((page - 1) * BRIEFS_PER_PAGE),
+    db.select(listed).from(briefs).where(inArray(briefs.id, shown)).orderBy(...newest),
     db.select({ n: count() }).from(briefs).where(where),
     db.selectDistinct({ kind: briefs.kind }).from(briefs),
     db.select({ id: briefs.id }).from(briefs).where(eq(briefs.status, 'complete')).orderBy(desc(briefs.finishedAt), desc(briefs.id)).limit(1),
     db.select(listed).from(briefs).where(inProgress(now)).orderBy(briefs.dueAt).limit(10),
-    db.select(listed).from(briefs).where(and(eq(briefs.kind, 'morning'), inArray(briefs.status, ['complete', 'failed'])))
-      .orderBy(...newest).limit(1),
+    db.select(listed).from(briefs).where(inArray(briefs.id, lastMorning)),
   ])
   return {
     briefs: rows.map(item),
