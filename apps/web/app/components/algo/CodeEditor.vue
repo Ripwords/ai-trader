@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
-import type { Highlighter } from 'shiki'
+import { onMounted, onUnmounted, ref, watch } from 'vue'
 import type { DiffPayload, Hunk, HunkDecision } from './diff-hunks'
 import { resolveCode, summarise } from './diff-hunks'
+import { loadPythonHighlighter } from '~/lib/python-highlighter'
 
 import { EditorState, type Extension } from '@codemirror/state'
 import { EditorView, keymap, lineNumbers, highlightActiveLine, drawSelection } from '@codemirror/view'
@@ -242,7 +242,7 @@ watch(() => props.diff, (next) => {
 
 onMounted(() => {
   if (!props.diff) mountEditor()
-  if (!highlighter.value) ensureHighlighter()
+  void loadPythonHighlighter()
 })
 
 onUnmounted(() => unmountEditor())
@@ -262,18 +262,6 @@ defineExpose({ formatCode })
 // ---------------------------------------------------------------------------
 // Diff-review mode — shiki-rendered unified diff with per-hunk controls
 // ---------------------------------------------------------------------------
-
-const highlighter = shallowRef<Highlighter | null>(null)
-
-async function ensureHighlighter() {
-  if (highlighter.value) return highlighter.value
-  const { createHighlighter } = await import('shiki')
-  highlighter.value = await createHighlighter({
-    themes: ['github-dark-default'],
-    langs: ['python'],
-  })
-  return highlighter.value
-}
 
 // Pre-rendered shiki HTML keyed by line content. We only highlight unique
 // line strings once per diff to keep this snappy on big patches.
@@ -299,7 +287,7 @@ async function rerenderDiff() {
     highlightedLines.value = new Map()
     return
   }
-  const h = await ensureHighlighter()
+  const highlight = await loadPythonHighlighter()
   const seen = new Set<string>()
   for (const hk of props.diff.hunks) {
     for (const ln of hk.contextBefore) seen.add(ln)
@@ -309,10 +297,7 @@ async function rerenderDiff() {
   }
   const next = new Map<string, string>()
   for (const ln of seen) {
-    next.set(ln, h.codeToHtml(ln || ' ', {
-      lang: 'python',
-      theme: 'github-dark-default',
-    }))
+    next.set(ln, highlight(ln || ' '))
   }
   highlightedLines.value = next
 }
