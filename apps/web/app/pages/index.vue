@@ -2,7 +2,7 @@
 /* Hallmark · genre: modern-minimal · macrostructure: conversation + composer · design-system: design.md · designed-as-app */
 import { DefaultChatTransport, generateId, type UIMessage } from 'ai'
 import { Chat } from '@ai-sdk/vue'
-import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   getToolName,
   isReasoningUIPart,
@@ -18,6 +18,7 @@ import { useChatPresence } from '../composables/useChatPresence'
 import { afterRequest, endedWithoutFinish, followRunningReply, interruptionOf, reattach, recoverReply, replyEnding } from '../lib/chat-recovery'
 import { createChatFetch } from '../lib/chat-transport'
 import { Comark, warmComark } from '../lib/comark'
+import { latestLoad, leaveToolOutputsRaw } from '../lib/thread-load'
 import { buildMirrorStyle, cycleIndex, filterCommandPalette, splitSlashHighlight, type PaletteItem } from '../lib/slash'
 import { DEFAULT_SUGGESTIONS } from '../../server/lib/chat-suggestions'
 import { dayPart, type DayPart } from '../utils/greeting'
@@ -458,28 +459,31 @@ function cancelEdit() {
   input.value = ''
 }
 
+const threadLoad = latestLoad()
+
 async function loadConversation(id: string | null) {
   editingId.value = null
   if (!id) {
+    threadLoad.cancel()
     chat.messages = []
     activeConversationMetadata.value = null
     chatAgentId.value = null
     scheduleContextEstimate(0)
     return
   }
-  try {
-    const renderer = warmComark()
-    const r = await $fetch<{ metadata: ConversationMetadata; messages: UIMessage[]; thread?: { agentId?: string | null } }>(`/api/conversations/${id}`)
-    await renderer // so the thread appears complete, not text by text
-    // Tool results are only ever replaced, so Vue need not track inside them (a chart holds hundreds of candles).
-    for (const part of (r.messages || []).flatMap(m => m.parts)) {
-      if (isToolUIPart(part) && part.output && typeof part.output === 'object') markRaw(part.output)
-    }
+  await threadLoad.run(async () => {
+    const [thread] = await Promise.all([
+      $fetch<{ metadata: ConversationMetadata; messages: UIMessage[]; thread?: { agentId?: string | null } }>(`/api/conversations/${id}`),
+      warmComark(), // so the thread appears complete, not text by text
+    ])
+    return thread
+  }, (r) => {
+    leaveToolOutputsRaw(r.messages || [])
     chat.messages = (r.messages || []) as UIMessage[]
     activeConversationMetadata.value = r.metadata
     chatAgentId.value = r.thread?.agentId ?? null
     scheduleContextEstimate(0)
-  } catch (e) {
+  }, (e) => {
     console.error('failed to load conversation', e)
     chat.messages = []
     activeConversationMetadata.value = null
@@ -487,7 +491,7 @@ async function loadConversation(id: string | null) {
     const { c: _, ...rest1 } = route.query
     router.replace({ query: rest1 })
     scheduleContextEstimate(0)
-  }
+  })
 }
 
 onMounted(async () => {
@@ -507,6 +511,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  threadLoad.cancel()
   if (contextTimer) clearTimeout(contextTimer)
   mirrorObserver?.disconnect()
   const ta = findTextarea()
@@ -528,6 +533,7 @@ watch(() => route.query.c, async (next) => {
 
 function startNewChat() {
   stopStreams()
+  threadLoad.cancel()
   editingId.value = null
   chatId.value = null
   chat.messages = []
@@ -549,6 +555,8 @@ function onSubmit() {
   // Sending while a reply is still streaming opens a second concurrent
   // stream (and, on a fresh chat, a second thread).
   if (chat.status === 'submitted' || chat.status === 'streaming') return
+  // The thread's history replaces the messages when it arrives, and would drop one sent before it.
+  if (threadLoad.loading.value) return
   void requestRunNotificationPermission()
   const messageId = editTarget(chat.messages, editingId.value)
   editingId.value = null
