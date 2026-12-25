@@ -1,4 +1,4 @@
-import { generateObject, generateText, NoObjectGeneratedError, stepCountIs, type LanguageModel, type ToolSet } from 'ai'
+import { generateObject, generateText, NoObjectGeneratedError, type LanguageModel, type ToolSet } from 'ai'
 import { z } from 'zod'
 import type { Agent, Billing } from '../../../types/agent-config'
 import { CALL_ACTIONS, DEVELOPMENT_AREAS, EVIDENCE_LEVELS, type BriefAnswer, type BriefKind } from '../../../types/briefs'
@@ -36,6 +36,12 @@ export interface AnalyseDeps {
 const MAX_STEPS = 10
 /** Steps that may look things up. The ones after it are refused, which leaves room to write the notes. */
 const MAX_ROUNDS = 6
+/**
+ * A plan engine hands over lookups one at a time even when it asks for them
+ * together, so its steps are single lookups and only MAX_LOOKUPS bounds them.
+ * This leaves a large batch room to be refused before the notes.
+ */
+const MAX_PLAN_STEPS = 3 * MAX_LOOKUPS
 const DIG_MS = 4 * 60_000
 const WRITE_MS = 3 * 60_000
 /** Less than this is not worth starting a step for. */
@@ -125,14 +131,16 @@ function weekendRules(timezone: string): string {
   ].join('\n')
 }
 
-function digTask(weekend: boolean): string {
+function digTask(weekend: boolean, billing: Billing): string {
   return [
     'FIRST STEP: INVESTIGATE.',
     'The owner\'s amounts, plan and saved facts are left out here on purpose, because searches leave the app. The writing step has them. Never put anything private in a search: use public names and topics only.',
     weekend ? 'You may use search to follow up the top news stories.' : 'Work out which items could matter to the owner’s holdings.',
     'Use your tools to settle what the headlines leave open. Open the filing behind a claim. Find what was expected. Find the other side. For a morning idea from news outside the screen, use check_idea with the news source id. Never include holdings, weights, ownership or portfolio details in requests.',
     'Skip what does not matter. If the evidence already settles it, or nothing material happened, use no tools.',
-    `You have at most ${MAX_ROUNDS} rounds of lookups and ${MAX_LOOKUPS} lookups in total. Lookups you ask for together count as one round, so ask together and take the most important first. After that every tool refuses.`,
+    billing === 'plan'
+      ? `You have at most ${MAX_LOOKUPS} lookups in total, so take the most important first. After that every tool refuses.`
+      : `You have at most ${MAX_ROUNDS} rounds of lookups and ${MAX_LOOKUPS} lookups in total. Lookups you ask for together count as one round, so ask together and take the most important first. After that every tool refuses.`,
     'Then write working notes, not the brief: for each item that matters, the fact, the mechanism, what was expected, the link to holdings if relevant, the strongest counterpoint, and the source ids. Say what you looked for and did not find.',
   ].join('\n')
 }
@@ -278,15 +286,16 @@ export async function analyse(d: Dossier, deps: AnalyseDeps): Promise<BriefAnswe
       const spent = tokenSum()
       const texts: string[] = []
       let step = 0
+      const onPlan = () => agent.answered().billing === 'plan'
       let gap: string | null = null
       try {
         const abortSignal = stopAfter(ms)
         await untilAborted(generateText({
           model: agent.model,
           system,
-          prompt: `${renderDossier(d, 'investigating')}\n\n${digTask(weekend)}`,
-          tools: analystTools(deps.tools(), d, { signal: abortSignal, closed: () => step >= MAX_ROUNDS, ...(deps.news ? { news: deps.news } : {}), ...(deps.readFiling ? { readFiling: deps.readFiling } : {}) }),
-          stopWhen: stepCountIs(MAX_STEPS),
+          prompt: `${renderDossier(d, 'investigating')}\n\n${digTask(weekend, agent.answered().billing)}`,
+          tools: analystTools(deps.tools(), d, { signal: abortSignal, closed: () => !onPlan() && step >= MAX_ROUNDS, ...(deps.news ? { news: deps.news } : {}), ...(deps.readFiling ? { readFiling: deps.readFiling } : {}) }),
+          stopWhen: ({ steps }) => steps.length >= (onPlan() ? MAX_PLAN_STEPS : MAX_STEPS),
           prepareStep: ({ stepNumber }) => {
             step = stepNumber
             return {}

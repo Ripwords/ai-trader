@@ -66,6 +66,8 @@ function agentWith(model: LanguageModelV2, toolAccess: ToolAccess = 'read') {
   return { agent, release, resolve: async () => agent }
 }
 
+const onPlan = (model: LanguageModelV2) => async (): Promise<AnalystAgent> => ({ ...agentWith(model).agent, answered: () => ({ spec: 'codex/m', billing: 'plan' }) })
+
 const SNAPSHOT = { code: 'US.AMD', name: 'AMD', lastPrice: 200, openPrice: 198, highPrice: 202, lowPrice: 197, prevClosePrice: 199, changeRate: 0.005, volume: 1, turnover: 1, updateTime: '2026-12-18T21:00:00Z' }
 const client = { getSnapshot: async () => SNAPSHOT } as unknown as ApiClient
 const tools = () => makeTools(client)
@@ -674,6 +676,9 @@ describe('analyse', () => {
       const model = scripted([say('n'), write(content())])
       await analyse(await dossier(), { resolve: agentWith(model).resolve, tools })
       expect(JSON.stringify(model.calls[0]!.prompt)).toMatch(/at most 6 rounds of lookups and 16 lookups/)
+      const planned = scripted([say('n'), write(content())])
+      await analyse(await dossier(), { resolve: onPlan(planned), tools })
+      expect(JSON.stringify(planned.calls[0]!.prompt)).toMatch(/at most 16 lookups in total/)
     })
 
     it('says so when no notes came back, and keeps the evidence and the cost', async () => {
@@ -683,6 +688,22 @@ describe('analyse', () => {
       expect(model.calls).toHaveLength(11)
       expect(out.gaps).toContainEqual(expect.stringMatching(/investigation left no notes/i))
       expect(recordUsageSafely).toHaveBeenNthCalledWith(1, expect.objectContaining({ inputTokens: 1000, outputTokens: 100 }))
+    })
+
+    it.each([[12, 12], [20, 16]])('lets a plan engine finish %i lookups asked for together but handed over one at a time', async (asked, lookups) => {
+      const usage = { inputTokens: 100, outputTokens: 10, totalTokens: 110 }
+      const model = scripted([])
+      let step = 0
+      model.doGenerate = async (options) => {
+        model.calls.push(options)
+        if (!options.tools?.length) return { content: [{ type: 'text', text: JSON.stringify(content()) }], finishReason: 'stop', usage, warnings: [] }
+        if (step++ === asked) return { content: [{ type: 'text', text: 'The notes.' }], finishReason: 'stop', usage, warnings: [] }
+        return { content: [{ type: 'tool-call', toolCallId: `c${step}`, toolName: 'search_web', input: JSON.stringify({ query: `q${step}` }) }], finishReason: 'tool-calls', usage, warnings: [] }
+      }
+      const out = await analyse(await dossier(), { resolve: onPlan(model), tools })
+      expect(yahooNews).toHaveBeenCalledTimes(lookups)
+      expect(JSON.stringify(model.calls.at(-1)!.prompt)).toContain('The notes.')
+      expect(out.gaps.join()).not.toMatch(/investigation/i)
     })
 
     it('holds for an engine that keeps its tools for the whole turn, and counts every segment', async () => {
@@ -697,10 +718,10 @@ describe('analyse', () => {
         ? [{ type: 'text-delta', delta: 'The notes.' }, used, { type: 'finish', outcome: { kind: 'finished' } }]
         : more()))
       const model = new RunnerLanguageModel({ engine: 'codex', modelId: 'm', effort: null, instructions: '', webSearch: false, turnClass: 'debate' })
-      await analyse(await dossier(), { resolve: agentWith(model).resolve, tools })
-      expect(yahooNews).toHaveBeenCalledTimes(6)
+      await analyse(await dossier(), { resolve: onPlan(model), tools })
+      expect(yahooNews).toHaveBeenCalledTimes(16)
       expect(JSON.stringify(runner.startTurn.mock.calls.at(-1)![0])).toContain('The notes.')
-      expect(recordUsageSafely).toHaveBeenNthCalledWith(1, expect.objectContaining({ inputTokens: 800, outputTokens: 80 }))
+      expect(recordUsageSafely).toHaveBeenNthCalledWith(1, expect.objectContaining({ inputTokens: 1800, outputTokens: 180 }))
     })
   })
 
