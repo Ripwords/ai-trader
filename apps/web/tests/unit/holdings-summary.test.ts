@@ -335,4 +335,70 @@ describe('holdings summary', () => {
     // Ghostfolio net worth currency is surfaced.
     expect(out.net_worth_currency).toBe('MYR')
   })
+
+  describe('cash', () => {
+    const cashRow = (code: string, value: number) => ({
+      quantity: 0, marketPrice: 0, valueInBaseCurrency: value,
+      assetProfile: { symbol: code, name: code, currency: code, assetClass: 'LIQUIDITY', assetSubClass: 'CASH', dataSource: 'YAHOO' },
+    })
+    const billFund = {
+      quantity: 10, marketPrice: 100, valueInBaseCurrency: 4_000, investment: 3_900,
+      assetProfile: { symbol: 'BILLS', name: 'Bill fund', currency: 'USD', assetClass: 'LIQUIDITY', assetSubClass: 'ETF', dataSource: 'YAHOO' },
+    }
+    // What Ghostfolio reports with a 3,000 emergency fund set: cash without it.
+    const summary = { totalValueInBaseCurrency: 20_000, currentValueInBaseCurrency: 14_500, cash: 3_000, baseCurrency: 'MYR' }
+
+    async function read(holdings: unknown, accounts: unknown, rates: Record<string, number> = {}) {
+      vi.doMock('../../server/llm/mcp', () => ({
+        getGhostfolioStatus: async () => 'ok',
+        callGhostfolioTool: async (name: string) =>
+          name === 'get_portfolio_details' ? { summary } : name === 'get_portfolio_holdings' ? holdings : name === 'get_accounts' ? accounts : null,
+      }))
+      vi.doMock('../../server/llm/http', () => ({ getApiClient: () => ({ listAccounts: async () => [] }) }))
+      vi.doMock('../../server/lib/yahoo', () => ({
+        toYahooSymbol: (s: string) => s,
+        getFxRate: async (from: string) => rates[from] ?? null,
+      }))
+      return (await import('../../server/lib/holdings')).getFullPortfolio()
+    }
+
+    it('adds up the cash holdings, not the summary that leaves out the emergency fund, and never a fund', async () => {
+      const full = await read({ holdings: [cashRow('MYR', 5_500), cashRow('USD', 500), billFund] }, null)
+      expect(full.cash_total).toBe(6_000)
+      expect(full.positions_value).toBe(14_000)
+      expect(full.cash_total! + full.positions_value!).toBe(full.net_worth_total)
+    })
+
+    it('uses the account balances, converted, when no holding is cash', async () => {
+      const accounts = { accounts: [
+        { name: 'Bank', currency: 'MYR', balance: 5_500, valueInBaseCurrency: 5_500 },
+        { name: 'Broker', currency: 'USD', balance: 125, valueInBaseCurrency: 14_500 },
+        { name: 'Not counted', currency: 'MYR', balance: 9_999, isExcluded: true },
+      ] }
+      expect((await read({ holdings: [billFund] }, accounts, { USD: 4 })).cash_total).toBe(6_000)
+    })
+
+    it('falls back to the summary rather than a partial sum when a balance cannot be converted', async () => {
+      const accounts = { accounts: [{ name: 'Bank', currency: 'MYR', balance: 5_500 }, { name: 'Broker', currency: 'USD', balance: 125 }] }
+      const full = await read(null, accounts)
+      expect(full.cash_total).toBe(3_000)
+      expect(full.positions_value).toBe(17_000)
+    })
+  })
+
+  it('gives the tracker price, average cost and value in one currency', async () => {
+    vi.doMock('../../server/llm/mcp', () => ({
+      getGhostfolioStatus: async () => 'ok',
+      callGhostfolioTool: async (name: string) => name === 'get_portfolio_holdings'
+        ? { holdings: [{ quantity: 10, marketPrice: 50, valueInBaseCurrency: 2_000, investment: 1_600, assetProfile: { symbol: 'NVDA', currency: 'USD' } }] }
+        : name === 'get_portfolio_details' ? { summary: { totalValueInBaseCurrency: 2_000, baseCurrency: 'MYR' } } : null,
+    }))
+    vi.doMock('../../server/llm/http', () => ({ getApiClient: () => ({ listAccounts: async () => [] }) }))
+    vi.doMock('../../server/lib/yahoo', () => ({ toYahooSymbol: () => 'NVDA' }))
+    const { getHoldingForSymbol } = await import('../../server/lib/holdings')
+    expect((await getHoldingForSymbol('US.NVDA')).positions[0]).toMatchObject({
+      currency: 'MYR', market_value: 2_000, avg_cost: 160, current_price: 200,
+      listed_price: 50, listed_currency: 'USD',
+    })
+  })
 })

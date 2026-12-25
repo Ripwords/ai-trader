@@ -102,9 +102,9 @@ const portfolioHistoryMock = vi.hoisted(() => ({
       firstAt: '2026-07-01T08:00:00.000Z',
       lastAt: '2026-07-17T08:00:00.000Z',
       currency: 'MYR',
-      totalReturnPct: 10,
-      maxDrawdownPct: -2.5,
-      periodReturns: { d1: null, d7: 4, d30: null },
+      netWorthChangePct: 10,
+      largestNetWorthFallPct: -2.5,
+      netWorthChangeByPeriodPct: { d1: null, d7: 4, d30: null },
     },
   })),
 }))
@@ -681,7 +681,7 @@ describe('tool catalogue', () => {
       .execute({ days: 90 })
     expect(portfolioHistoryMock.getPortfolioPerformance).toHaveBeenCalledWith({ days: 90 })
     expect(out).toMatchObject({
-      stats: { totalReturnPct: 10, maxDrawdownPct: -2.5 },
+      stats: { netWorthChangePct: 10, largestNetWorthFallPct: -2.5 },
     })
     expect((out as { series: unknown[] }).series).toHaveLength(2)
   })

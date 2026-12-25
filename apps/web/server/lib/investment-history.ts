@@ -61,8 +61,10 @@ export interface InvestmentPerformanceStats {
   /** Flow-neutral margin on cost at each end of the window. */
   unrealizedPlPctFirst: number | null
   unrealizedPlPctLast: number | null
-  maxDrawdownPct: number | null
-  periodReturns: { d1: number | null; d7: number | null; d30: number | null }
+  /** Deepest fall in market value. Selling moves it too, so it is not a drawdown. */
+  largestValueFallPct: number | null
+  /** Market value change per period, buys and sells included. Not a return. */
+  valueChangeByPeriodPct: { d1: number | null; d7: number | null; d30: number | null }
 }
 
 export interface InvestmentPerformance {
@@ -227,18 +229,18 @@ export function computeInvestmentPerformance(points: InvestmentEquityPoint[]): I
         flowsDetected: false,
         unrealizedPlPctFirst: null,
         unrealizedPlPctLast: null,
-        maxDrawdownPct: null,
-        periodReturns: { d1: null, d7: null, d30: null },
+        largestValueFallPct: null,
+        valueChangeByPeriodPct: { d1: null, d7: null, d30: null },
       },
     }
   }
 
   let peak = Number.NEGATIVE_INFINITY
-  let maxDrawdownPct = 0
+  let largestValueFallPct = 0
   for (const p of series) {
     peak = Math.max(peak, p.marketValue)
     if (peak > 0) {
-      maxDrawdownPct = Math.min(maxDrawdownPct, ((p.marketValue / peak) - 1) * 100)
+      largestValueFallPct = Math.min(largestValueFallPct, ((p.marketValue / peak) - 1) * 100)
     }
   }
 
@@ -256,8 +258,8 @@ export function computeInvestmentPerformance(points: InvestmentEquityPoint[]): I
       flowsDetected: costBasisChangePct != null && Math.abs(costBasisChangePct) > FLOW_EPSILON_PCT,
       unrealizedPlPctFirst: first.costBasis > 0 ? (first.unrealizedPl / first.costBasis) * 100 : null,
       unrealizedPlPctLast: last.costBasis > 0 ? (last.unrealizedPl / last.costBasis) * 100 : null,
-      maxDrawdownPct,
-      periodReturns: {
+      largestValueFallPct,
+      valueChangeByPeriodPct: {
         d1: periodReturn(series, last, 1),
         d7: periodReturn(series, last, 7),
         d30: periodReturn(series, last, 30),

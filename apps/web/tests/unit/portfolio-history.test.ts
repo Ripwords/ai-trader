@@ -85,8 +85,8 @@ describe('computePerformance', () => {
     expect(perf.series.map(p => p.netWorth)).toEqual([100000, 110000])
     expect(perf.stats.count).toBe(2)
     expect(perf.stats.currency).toBe('MYR')
-    expect(perf.stats.totalReturnPct).toBeCloseTo(10)
-    expect(perf.stats.maxDrawdownPct).toBe(0)
+    expect(perf.stats.netWorthChangePct).toBeCloseTo(10)
+    expect(perf.stats.largestNetWorthFallPct).toBe(0)
   })
 
   it('returns an empty result when the newest snapshot has no currency', () => {
@@ -98,34 +98,34 @@ describe('computePerformance', () => {
     const perf = computePerformance([])
     expect(perf.series).toEqual([])
     expect(perf.stats.count).toBe(0)
-    expect(perf.stats.totalReturnPct).toBeNull()
-    expect(perf.stats.maxDrawdownPct).toBeNull()
+    expect(perf.stats.netWorthChangePct).toBeNull()
+    expect(perf.stats.largestNetWorthFallPct).toBeNull()
   })
 
-  it('computes total return vs the first snapshot', () => {
+  it('computes the net-worth change since the first snapshot', () => {
     const perf = computePerformance([
       pt('2026-07-01T08:00:00.000Z', 100000),
       pt('2026-07-10T08:00:00.000Z', 110000),
     ])
     expect(perf.stats.count).toBe(2)
-    expect(perf.stats.totalReturnPct).toBeCloseTo(10)
+    expect(perf.stats.netWorthChangePct).toBeCloseTo(10)
     expect(perf.stats.firstAt).toBe('2026-07-01T08:00:00.000Z')
     expect(perf.stats.lastAt).toBe('2026-07-10T08:00:00.000Z')
     expect(perf.stats.currency).toBe('MYR')
   })
 
-  it('computes max drawdown as the worst peak-to-trough decline', () => {
+  it('computes the largest fall in net worth from an earlier high', () => {
     const perf = computePerformance([
       pt('2026-07-01T08:00:00.000Z', 100),
       pt('2026-07-02T08:00:00.000Z', 120), // peak
       pt('2026-07-03T08:00:00.000Z', 90), // trough: -25% off peak
       pt('2026-07-04T08:00:00.000Z', 130),
     ])
-    expect(perf.stats.maxDrawdownPct).toBeCloseTo(-25)
-    expect(perf.stats.totalReturnPct).toBeCloseTo(30)
+    expect(perf.stats.largestNetWorthFallPct).toBeCloseTo(-25)
+    expect(perf.stats.netWorthChangePct).toBeCloseTo(30)
   })
 
-  it('reports period returns against the closest snapshot at least N days old', () => {
+  it('reports period changes against the closest snapshot at least N days old', () => {
     const perf = computePerformance([
       pt('2026-06-01T08:00:00.000Z', 100),
       pt('2026-07-10T08:00:00.000Z', 105),
@@ -133,11 +133,11 @@ describe('computePerformance', () => {
       pt('2026-07-18T08:00:00.000Z', 121),
     ])
     // d7: last (121) vs the latest point ≥7 days older than lastAt (105) → +15.24%
-    expect(perf.stats.periodReturns.d7).toBeCloseTo((121 / 105 - 1) * 100)
+    expect(perf.stats.netWorthChangeByPeriodPct.d7).toBeCloseTo((121 / 105 - 1) * 100)
     // d30: last vs 2026-06-01 (100) → +21%
-    expect(perf.stats.periodReturns.d30).toBeCloseTo(21)
+    expect(perf.stats.netWorthChangeByPeriodPct.d30).toBeCloseTo(21)
     // d1: only the 07-17 point is ≥1 day older → vs 110
-    expect(perf.stats.periodReturns.d1).toBeCloseTo(10)
+    expect(perf.stats.netWorthChangeByPeriodPct.d1).toBeCloseTo(10)
   })
 
   it('accepts a baseline captured a few minutes short of the full period', () => {
@@ -148,7 +148,7 @@ describe('computePerformance', () => {
       pt('2026-07-17T08:06:00.000Z', 100),
       pt('2026-07-18T08:04:00.000Z', 101),
     ])
-    expect(perf.stats.periodReturns.d1).toBeCloseTo(1)
+    expect(perf.stats.netWorthChangeByPeriodPct.d1).toBeCloseTo(1)
   })
 
   it('leaves a period return null when no snapshot is old enough', () => {
@@ -156,8 +156,8 @@ describe('computePerformance', () => {
       pt('2026-07-18T08:00:00.000Z', 100),
       pt('2026-07-18T09:00:00.000Z', 101),
     ])
-    expect(perf.stats.periodReturns.d1).toBeNull()
-    expect(perf.stats.periodReturns.d30).toBeNull()
+    expect(perf.stats.netWorthChangeByPeriodPct.d1).toBeNull()
+    expect(perf.stats.netWorthChangeByPeriodPct.d30).toBeNull()
   })
 
   it('does not report a 19-day move as the 1-day or 7-day change', () => {
@@ -165,10 +165,10 @@ describe('computePerformance', () => {
       pt('2026-10-01T08:00:00.000Z', 100),
       pt('2026-10-20T08:00:00.000Z', 110),
     ])
-    expect(perf.stats.periodReturns.d1).toBeNull()
-    expect(perf.stats.periodReturns.d7).toBeNull()
-    expect(perf.stats.periodReturns.d30).toBeNull()
-    expect(perf.stats.totalReturnPct).toBeCloseTo(10)
+    expect(perf.stats.netWorthChangeByPeriodPct.d1).toBeNull()
+    expect(perf.stats.netWorthChangeByPeriodPct.d7).toBeNull()
+    expect(perf.stats.netWorthChangeByPeriodPct.d30).toBeNull()
+    expect(perf.stats.netWorthChangePct).toBeCloseTo(10)
   })
 
   it('still measures the 1-day change across a weekend with no snapshot', () => {
@@ -176,7 +176,7 @@ describe('computePerformance', () => {
       pt('2026-10-16T08:00:00.000Z', 100),
       pt('2026-10-19T08:00:00.000Z', 102),
     ])
-    expect(perf.stats.periodReturns.d1).toBeCloseTo(2)
+    expect(perf.stats.netWorthChangeByPeriodPct.d1).toBeCloseTo(2)
   })
 
   it('skips non-finite net worth rows', () => {
@@ -186,6 +186,6 @@ describe('computePerformance', () => {
       pt('2026-07-03T08:00:00.000Z', 120),
     ])
     expect(perf.series).toHaveLength(2)
-    expect(perf.stats.totalReturnPct).toBeCloseTo(20)
+    expect(perf.stats.netWorthChangePct).toBeCloseTo(20)
   })
 })

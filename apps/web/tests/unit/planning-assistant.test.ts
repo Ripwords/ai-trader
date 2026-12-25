@@ -130,6 +130,11 @@ describe('planForChat', () => {
     expect(planForChat(buildPlanningSummary(held, set), set).inputs).toMatchObject({ monthly_expenses: 3000, monthly_contribution: 2000 })
   })
 
+  it('does not call expenses unset when the cashflow lists them', () => {
+    const listed = settings({ monthly_expenses: 0, cashflow_items: [{ id: 'rent', name: 'Rent', kind: 'expense', amount: 1500 }] })
+    expect(planForChat(buildPlanningSummary(held, listed), listed).inputs.monthly_expenses).toBe('itemised in cashflow_items')
+  })
+
   it('states each table once, keeping the ids planning_update needs', () => {
     const text = JSON.stringify(plan)
     expect(text.match(/"target_pct"/g)).toHaveLength(plan.allocation_rows.length)

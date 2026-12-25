@@ -405,7 +405,7 @@ export function makeTools(client: ApiClient, arg?: MakeToolsArg) {
 
     'portfolio_mpt_analysis': tool({
       description:
-        'Read-only Modern Portfolio Theory analysis of the user\'s aggregate portfolio. Use for portfolio expected return, volatility/risk, Sharpe ratio, efficient frontier, max-Sharpe/min-risk samples, and correlation heatmaps. The tool can return a compact heatmap subset instead of the full matrix: pass symbols when the user names tickers, or choose subset=top_weight/lowest_correlation/highest_correlation with maxSymbols for a focused view.',
+        'Read-only Modern Portfolio Theory analysis of the user\'s aggregate portfolio. Use for portfolio expected return, volatility/risk, Sharpe ratio, efficient frontier, max-Sharpe/min-risk samples, and correlation heatmaps. It covers what is held now; positions already sold are left out. The tool can return a compact heatmap subset instead of the full matrix: pass symbols when the user names tickers, or choose subset=top_weight/lowest_correlation/highest_correlation with maxSymbols for a focused view.',
       inputSchema: z.object({
         view: z.enum(['summary', 'frontier', 'heatmap', 'full']).default('summary'),
         symbols: z.array(z.string()).optional().describe('Optional ticker subset for the heatmap, e.g. ["NVDA", "TLT"]. Use when the user asks about specific tickers.'),
@@ -1013,12 +1013,12 @@ export function makeTools(client: ApiClient, arg?: MakeToolsArg) {
     'investment_performance': tool({
       description:
         'History of the INVESTMENTS layer over time (moomoo live), from stored daily snapshots: ' +
-        'market value / cost basis / unrealized P&L per snapshot, plus max drawdown and 1/7/30-day ' +
-        'changes. Use for "how have my investments done this week/month", "am I up since I started", ' +
-        '"what is my drawdown". For today only, use investment_portfolio instead; for total net ' +
+        'market value / cost basis / unrealized P&L per snapshot, plus the largest fall in value and 1/7/30-day ' +
+        'changes. Use for "how have my investments done this week/month", "am I up since I started". ' +
+        'For today only, use investment_portfolio instead; for total net ' +
         'worth over time, use portfolio_performance. ' +
-        'CRITICAL: valueChangePct is NOT a return — depositing money or buying more raises market ' +
-        'value too. Check flowsDetected and costBasisChangePct first: when flowsDetected is true, say ' +
+        'CRITICAL: valueChangePct, valueChangeByPeriodPct and largestValueFallPct are NOT returns or a drawdown — depositing money or buying more raises market ' +
+        'value too, and selling lowers it. Check flowsDetected and costBasisChangePct first: when flowsDetected is true, say ' +
         'plainly that part of the change is new money, and lean on unrealizedPlPctFirst vs ' +
         'unrealizedPlPctLast, which are flow-neutral. If count is 0 there is no history yet — ' +
         'snapshots are captured daily and the curve builds up over time.',
@@ -1033,7 +1033,7 @@ export function makeTools(client: ApiClient, arg?: MakeToolsArg) {
 
     'holdings_context': tool({
       description:
-        "Get the user's current holdings for a symbol with moomoo as broker data and Ghostfolio as tracker/reconciliation data. Returns broker_quantity (moomoo live), paper_quantity (moomoo paper), tracker_quantity (Ghostfolio), owned_quantity, reconciliation status, allocation % of net worth, and cash. Use when the user asks vague questions like 'how many NVDA shares do I have', 'what's my NVDA exposure', 'do I already own X', or before recommending a trade size. Check answer_source before citing owned_quantity. Label a tracker fallback as unverified by the live broker. Never add tracker_quantity to broker_quantity; if they differ, explain it as a reconciliation mismatch. If Ghostfolio is misconfigured the response will indicate that explicitly via ghostfolio_status — surface it to the user.",
+        "Get the user's current holdings for a symbol with moomoo as broker data and Ghostfolio as tracker/reconciliation data. Returns broker_quantity (moomoo live), paper_quantity (moomoo paper), tracker_quantity (Ghostfolio), owned_quantity, reconciliation status, allocation % of net worth, and cash. In each position avg_cost, current_price and market_value share that position's currency; compare amounts across positions only after converting. Use when the user asks vague questions like 'how many NVDA shares do I have', 'what's my NVDA exposure', 'do I already own X', or before recommending a trade size. Check answer_source before citing owned_quantity. Label a tracker fallback as unverified by the live broker. Never add tracker_quantity to broker_quantity; if they differ, explain it as a reconciliation mismatch. If Ghostfolio is misconfigured the response will indicate that explicitly via ghostfolio_status — surface it to the user.",
       inputSchema: z.object({
         symbol: z.string().describe('moomoo-style symbol like US.NVDA'),
       }),
@@ -1076,13 +1076,16 @@ export function makeTools(client: ApiClient, arg?: MakeToolsArg) {
 
     'portfolio_performance': tool({
       description:
-        'NET WORTH history — NOT investment performance. Equity curve of the user\'s total net worth ' +
-        '(Ghostfolio: every account, cash and non-investment assets included) from stored daily ' +
-        'snapshots, plus derived stats (total return vs first snapshot, max drawdown, 1/7/30-day ' +
-        'returns). Use ONLY when the user asks about net worth or total assets over time. For "how ' +
-        'has my portfolio done", "am I up", "what moved" — use investment_portfolio instead; a ' +
-        'net-worth delta is diluted by cash and non-invested accounts and must never be reported as ' +
-        'portfolio performance. If stats.count is 0 there is no history yet — tell the user ' +
+        'NET WORTH history — NOT investment performance. Daily snapshots of the user\'s total net worth ' +
+        '(Ghostfolio: every account, cash and non-investment assets included), plus ' +
+        'netWorthChangePct since the first snapshot, largestNetWorthFallPct from an earlier high and ' +
+        'the 1/7/30-day change. Deposits and withdrawals are in every one of these figures and are not ' +
+        'recorded separately, so a rise may be new money: say so when you quote one, and never call it ' +
+        'a return, gain or profit. Use ONLY when the user asks about net worth or total assets over ' +
+        'time. For "how has my portfolio done", "am I up", "what moved" use investment_portfolio ' +
+        '(day change and P&L on what is held now) or investment_performance (how that moved over ' +
+        'time); for the whole tracked portfolio over a range use ghostfolio_read with view ' +
+        'get_portfolio_performance. If stats.count is 0 there is no history yet — tell the user ' +
         'snapshots are captured daily (or via the portfolio page\'s capture button).',
       inputSchema: z.object({
         days: z.number().int().min(1).max(3650).default(365).describe('lookback window in days'),

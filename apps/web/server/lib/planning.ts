@@ -348,18 +348,15 @@ function buildLiabilitiesSummary(settings: PlanningSettings): LiabilitiesSummary
 }
 
 function buildCashflowSummary(settings: PlanningSettings): CashflowSummary {
-  const hasDetailedCashflow = settings.cashflow_items.length > 0
-  const monthlyIncome = roundMoney(settings.cashflow_items
-    .filter(row => row.kind === 'income')
-    .reduce((sum, row) => sum + row.amount, 0))
-  const itemExpenses = roundMoney(settings.cashflow_items
-    .filter(row => row.kind === 'expense')
-    .reduce((sum, row) => sum + row.amount, 0))
-  const itemSavings = roundMoney(settings.cashflow_items
-    .filter(row => row.kind === 'saving')
-    .reduce((sum, row) => sum + row.amount, 0))
-  const monthlyExpenses = hasDetailedCashflow ? itemExpenses : settings.monthly_expenses
-  const monthlySavings = hasDetailedCashflow ? itemSavings : settings.monthly_contribution
+  const listed = (kind: PlanningCashflowItem['kind']): number | null => {
+    const rows = settings.cashflow_items.filter(row => row.kind === kind)
+    return rows.length > 0 ? roundMoney(rows.reduce((sum, row) => sum + row.amount, 0)) : null
+  }
+  const monthlyIncome = listed('income') ?? 0
+  // Listed lines replace the single figure of their own kind only: a list with
+  // just a salary says nothing about expenses or savings.
+  const monthlyExpenses = listed('expense') ?? settings.monthly_expenses
+  const monthlySavings = listed('saving') ?? settings.monthly_contribution
   const monthlySurplus = roundMoney(monthlyIncome - monthlyExpenses - monthlySavings)
   const savingsRatePct = monthlyIncome > 0 ? roundPct(monthlySavings / monthlyIncome * 100) : null
 
@@ -443,9 +440,7 @@ export function buildPlanningSummary(portfolio: FullPortfolio, inputSettings?: u
   })
 
   const cashTarget = allocationRows.find(row => row.key === 'cash')
-  const emergencyFundTarget = settings.monthly_expenses > 0
-    ? roundMoney(settings.monthly_expenses * settings.emergency_fund_months)
-    : 0
+  const emergencyFundTarget = roundMoney(cashflow.monthly_expenses * settings.emergency_fund_months)
   const cashReserveLabel = emergencyFundTarget > 0
     ? `${settings.emergency_fund_months}-month`
     : `${cashTarget?.target_pct ?? 0}%`

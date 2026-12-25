@@ -8,7 +8,11 @@ import type { FullPortfolio } from './holdings'
  *
  * Net worth comes from Ghostfolio only. There is no broker fallback on
  * purpose: a moomoo account total (live or paper) is not net worth, and one
- * such row in the curve corrupts every return and drawdown computed over it.
+ * such row in the curve corrupts every change computed over it.
+ *
+ * Snapshots do not record deposits or withdrawals, so a change in net worth is
+ * not a return: new money raises it exactly as a gain does. The stats are named
+ * for what they measure, and no return is derived from them.
  * When Ghostfolio is unavailable the capture fails loudly and the curve simply
  * has no point for that day.
  *
@@ -157,9 +161,11 @@ export interface PerformanceStats {
   firstAt: string | null
   lastAt: string | null
   currency: string | null
-  totalReturnPct: number | null
-  maxDrawdownPct: number | null
-  periodReturns: { d1: number | null; d7: number | null; d30: number | null }
+  /** Newest snapshot against the first, new money included. */
+  netWorthChangePct: number | null
+  /** Worst fall from an earlier high; a withdrawal counts as a fall. */
+  largestNetWorthFallPct: number | null
+  netWorthChangeByPeriodPct: { d1: number | null; d7: number | null; d30: number | null }
 }
 
 export interface PortfolioPerformance {
@@ -169,7 +175,7 @@ export interface PortfolioPerformance {
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
-function periodReturn(series: EquityPoint[], last: EquityPoint, days: number): number | null {
+function periodChange(series: EquityPoint[], last: EquityPoint, days: number): number | null {
   const base = periodBaseline(series, last.t, days)
   return base && base.netWorth > 0 ? ((last.netWorth / base.netWorth) - 1) * 100 : null
 }
@@ -177,7 +183,7 @@ function periodReturn(series: EquityPoint[], last: EquityPoint, days: number): n
 /**
  * The snapshot `days` before `lastIso`, allowing the daily capture to land a
  * few minutes later than the day before. Strictly requiring `<= cutoff`
- * turned a 1-day return into a 2-day return whenever today's capture ran
+ * turned a 1-day change into a 2-day change whenever today's capture ran
  * earlier in the day than yesterday's. Tolerance is half a day, capped at
  * half the window so 1-day and 7-day baselines cannot collide. A baseline
  * more than one extra window old (three days for the 1-day figure, enough
@@ -198,12 +204,12 @@ export function periodBaseline<T extends { t: string }>(series: T[], lastIso: st
 
 /**
  * Equity-curve stats over chronologically ordered snapshot points. Simple by
- * design: total return vs the first snapshot, worst peak-to-trough drawdown,
- * and 1/7/30-day returns measured against the closest snapshot at least that
+ * design: change since the first snapshot, worst fall from an earlier high,
+ * and 1/7/30-day changes measured against the closest snapshot at least that
  * old. Non-finite rows are dropped rather than corrupting the math, and so is
  * every row not denominated in the newest row's currency: older captures once
  * fell back to a broker total with no currency, and a ratio across two units
- * is not a return.
+ * means nothing.
  */
 export function computePerformance(points: EquityPoint[]): PortfolioPerformance {
   const sorted = points
@@ -222,20 +228,20 @@ export function computePerformance(points: EquityPoint[]): PortfolioPerformance 
         firstAt: null,
         lastAt: null,
         currency: null,
-        totalReturnPct: null,
-        maxDrawdownPct: null,
-        periodReturns: { d1: null, d7: null, d30: null },
+        netWorthChangePct: null,
+        largestNetWorthFallPct: null,
+        netWorthChangeByPeriodPct: { d1: null, d7: null, d30: null },
       },
     }
   }
 
   let peak = Number.NEGATIVE_INFINITY
-  let maxDrawdownPct = 0
+  let largestNetWorthFallPct = 0
   for (const point of series) {
     peak = Math.max(peak, point.netWorth)
     if (peak > 0) {
-      const dd = ((point.netWorth / peak) - 1) * 100
-      maxDrawdownPct = Math.min(maxDrawdownPct, dd)
+      const fall = ((point.netWorth / peak) - 1) * 100
+      largestNetWorthFallPct = Math.min(largestNetWorthFallPct, fall)
     }
   }
 
@@ -246,12 +252,12 @@ export function computePerformance(points: EquityPoint[]): PortfolioPerformance 
       firstAt: first.t,
       lastAt: last.t,
       currency: last.currency,
-      totalReturnPct: first.netWorth > 0 ? ((last.netWorth / first.netWorth) - 1) * 100 : null,
-      maxDrawdownPct,
-      periodReturns: {
-        d1: periodReturn(series, last, 1),
-        d7: periodReturn(series, last, 7),
-        d30: periodReturn(series, last, 30),
+      netWorthChangePct: first.netWorth > 0 ? ((last.netWorth / first.netWorth) - 1) * 100 : null,
+      largestNetWorthFallPct,
+      netWorthChangeByPeriodPct: {
+        d1: periodChange(series, last, 1),
+        d7: periodChange(series, last, 7),
+        d30: periodChange(series, last, 30),
       },
     },
   }

@@ -49,9 +49,9 @@ const NET_WORTH_HISTORY = {
     firstAt: '2026-07-24T00:00:00.000Z',
     lastAt: '2026-07-25T00:00:00.000Z',
     currency: 'MYR',
-    totalReturnPct: -0.04,
-    maxDrawdownPct: -0.04,
-    periodReturns: { d1: -0.04, d7: null, d30: null },
+    netWorthChangePct: -0.04,
+    largestNetWorthFallPct: -0.04,
+    netWorthChangeByPeriodPct: { d1: -0.04, d7: null, d30: null },
   },
 }
 

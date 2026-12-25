@@ -186,6 +186,37 @@ describe('portfolio correlation', () => {
     expect(await collectPortfolioMptInputs(portfolio)).toEqual([{ symbol: 'TSLA', name: 'TSLA', market_value: 500 }])
   })
 
+  it('leaves out closed positions, so no model portfolio puts money in something already sold', async () => {
+    const portfolio = {
+      positions: [
+        { symbol: 'NVDA', name: 'NVIDIA', quantity: 5, market_value: 600 },
+        { symbol: 'SOLD', name: 'Sold', quantity: 0, market_value: 0 },
+        { symbol: 'NOPRICE', name: 'Held, no price today', quantity: 3, market_value: 0 },
+        { symbol: 'MYR', name: 'MYR', quantity: 0, market_value: 100, asset_class: 'LIQUIDITY' },
+      ],
+    } as unknown as FullPortfolio
+    expect((await collectPortfolioMptInputs(portfolio)).map(i => i.symbol)).toEqual(['NVDA', 'NOPRICE', 'MYR'])
+  })
+
+  it('ignores closed moomoo rows, also when choosing between live and paper', async () => {
+    const sold = { symbol: 'US.SOLD', quantity: 0, market_value: 0, currency: 'USD' }
+    const portfolio = {
+      positions: [], net_worth_currency: 'USD',
+      moomoo_live: [sold],
+      moomoo_paper: [sold, { symbol: 'US.TSLA', quantity: 2, market_value: 500, currency: 'USD' }],
+    } as unknown as FullPortfolio
+    expect((await collectPortfolioMptInputs(portfolio)).map(i => i.symbol)).toEqual(['TSLA'])
+  })
+
+  it('gives an empty result, not an error, when everything has been sold', async () => {
+    const sold = { positions: [{ symbol: 'SOLD', name: 'Sold', quantity: 0, market_value: 0 }] } as unknown as FullPortfolio
+    const inputs = await collectPortfolioMptInputs(sold)
+    expect(inputs).toEqual([])
+    expect(buildPortfolioCorrelation(inputs, new Map(), { lookbackDays: 5, minReturns: 3 })).toMatchObject({
+      symbols: [], matrix: [], current_portfolio: null, max_sharpe_portfolio: null, excluded: [],
+    })
+  })
+
   it('marks cash and manual assets instead of treating their symbols as tickers', async () => {
     // Ghostfolio names a cash balance by its currency; on Yahoo "USD" is a
     // leveraged semiconductor ETF.
