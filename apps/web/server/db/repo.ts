@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, gt, gte, sql } from 'drizzle-orm'
 import { getDb } from '../../db/client'
 import { chatMessages, chatThreads, llmUsage, users } from '../../db/schema'
+import { FALLBACK_RATE } from '../lib/model-pricing'
 
 const SINGLE_USER_NAME = 'owner'
 
@@ -268,6 +269,25 @@ function spendFor(userId: string) {
       (plan_tokens_in + coalesce(plan_tokens_out, 0))::bigint, null, 'plan', started_at
     from agent_runs where user_id = ${userId} and status <> 'running' and coalesce(plan_tokens_in, 0) + coalesce(plan_tokens_out, 0) > 0
   ) as spend`
+}
+
+/**
+ * Dollars billed to API keys since midnight in `timeZone`, by everyone: web
+ * calls plus debates. A debate shows once it ends; a resumed one still carries
+ * what its first attempt cost.
+ */
+export async function getApiSpendToday(timeZone: string): Promise<number> {
+  const midnight = sql`(date_trunc('day', now() at time zone ${timeZone}) at time zone ${timeZone})`
+  const { rows } = await getDb().execute<{ spent: number }>(sql`
+    select (
+      (select coalesce(sum(coalesce(estimated_cost_usd,
+          (input_tokens::numeric * ${FALLBACK_RATE.input_per_1m}::numeric + output_tokens::numeric * ${FALLBACK_RATE.output_per_1m}::numeric) / 1000000)), 0)
+        from llm_usage where billing = 'api' and ts at time zone 'UTC' >= ${midnight})
+      + (select coalesce(sum(cost_usd), 0) from agent_runs where started_at >= ${midnight})
+    )::float8 as spent`)
+  const spent = rows[0]?.spent
+  if (typeof spent !== 'number') throw new Error('today\'s AI spending could not be read')
+  return spent
 }
 
 /** Totals for today (from midnight in `timeZone`), 7 and 30 days, and all time, by source over 30 days. */

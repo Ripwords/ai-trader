@@ -106,6 +106,19 @@ describe('loadRebalanceInputs', () => {
     expect(yahoo.resolveSymbol).toHaveBeenCalledTimes(1)
   })
 
+  it('puts a short-term Treasury fund in bonds, whatever bucket was asked for', async () => {
+    yahoo.resolveSymbol.mockResolvedValue({ status: 'resolved', yahoo: 'SGOV', moomoo: 'US.SGOV', name: 'SGOV' })
+    yahoo.getYahooQuote.mockResolvedValue({ lastPrice: 100, currency: 'USD', name: 'SGOV' })
+    const { loadRebalanceInputs } = await import('../../server/lib/rebalance-inputs')
+    for (const bucket of ['cash', 'equity', undefined] as const) {
+      const out = await loadRebalanceInputs(portfolio, summary, [{ symbol: 'SGOV', bucket }])
+      expect(out.instruments.find(i => i.symbol === 'SGOV')).toMatchObject({ bucket: 'bond', candidate: true })
+    }
+    const held = { ...portfolio, positions: [position('SGOV', 'FIXED_INCOME', 9_000, 100, 'USD')], moomoo_live: [live('US.SGOV')] }
+    const out = await loadRebalanceInputs(held, summary, [{ symbol: 'SGOV', bucket: 'cash' }])
+    expect(out.instruments).toMatchObject([{ symbol: 'SGOV', bucket: 'bond', held_shares: 10 }])
+  })
+
   it('refuses a candidate it cannot place, with the reason', async () => {
     yahoo.resolveSymbol.mockImplementation(async (s: string) => (
       s === 'BTC-USD'

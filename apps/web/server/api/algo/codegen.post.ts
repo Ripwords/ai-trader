@@ -10,6 +10,7 @@
 import { convertToModelMessages, stepCountIs, streamText, tool, type UIMessage } from 'ai'
 import { z } from 'zod'
 import { resolveAgent } from '../../llm/model'
+import { AgentUnavailableError } from '../../llm/runner-client'
 import { DEFAULT_CHAT_MAX_STEPS } from '../../llm/chat-steps'
 import { recordUsageSafely } from '../../lib/llm-cost'
 import { getPrompt } from '../../lib/prompts'
@@ -80,6 +81,8 @@ export default defineEventHandler(async (event) => {
   })
 
   return result.toUIMessageStreamResponse({
+    // Only these messages are written for the owner; a provider's own may carry details.
+    onError: err => err instanceof AgentUnavailableError ? err.message : 'The assistant could not answer.',
     // Runs however the answer ends, so the steps before a failure are counted too.
     onFinish: async () => {
       await resolved.release()

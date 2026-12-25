@@ -26,7 +26,6 @@ class Settings(BaseSettings):
     # app uses (Drizzle owns the schema; algo persistence reads/writes via asyncpg).
     DATABASE_URL: str = ""
 
-    AGENTS_DAILY_COST_USD_CAP: float = 5.00
     WEB_INTERNAL_BASE_URL: str = "http://web:3000"
     # The agent runner (Claude Code, Codex). Empty: agents on those engines fail
     # with a clear message instead of a connection error.
@@ -42,9 +41,9 @@ class Settings(BaseSettings):
     # is counted 1:1 as USD rather than converted.
     MAX_DAILY_LIVE_NOTIONAL_USD: float = 1000.0
 
-    # --- Agents cost-cap fallback pricing. Used when the configured model has
+    # --- Agents fallback pricing. Used when the configured model has
     # no entry in the pricing table: charge these conservative rates rather
-    # than 0.0 so an unknown model can never bypass the daily cap.
+    # than 0.0 so an unknown model can never slip past the daily spending limit.
     AGENTS_FALLBACK_INPUT_USD_PER_1M: float = 15.00
     AGENTS_FALLBACK_OUTPUT_USD_PER_1M: float = 75.00
 

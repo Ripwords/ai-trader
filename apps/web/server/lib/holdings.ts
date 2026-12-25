@@ -2,6 +2,7 @@ import { callGhostfolioTool, getGhostfolioStatus, type GhostfolioStatus } from '
 import { getApiClient } from '../llm/http'
 import type { Account, Portfolio } from '../llm/http'
 import { symbolKey } from './briefs/listing'
+import { isTreasuryFund } from './treasury-funds'
 import { toYahooSymbol } from './yahoo'
 
 /**
@@ -322,7 +323,7 @@ async function fetchGhostfolioSlice(): Promise<GhostfolioSlice> {
       investment: toNumber(h.investment) ?? 0,
       allocation_pct: allocRaw != null ? (allocRaw <= 1 ? allocRaw * 100 : allocRaw) : 0,
       pnl_pct: pnlRaw * 100,
-      asset_class: str('assetClass') ?? 'UNKNOWN',
+      asset_class: isTreasuryFund(sym) ? 'FIXED_INCOME' : str('assetClass') ?? 'UNKNOWN',
       data_source: str('dataSource'),
       sectors: toStringArray(h.sectors ?? profile.sectors),
       currency: str('currency') ?? baseCurrency,

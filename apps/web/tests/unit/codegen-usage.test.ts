@@ -1,5 +1,6 @@
 import type { LanguageModelV2, LanguageModelV2StreamPart } from '@ai-sdk/provider'
 import { beforeEach, expect, it, vi } from 'vitest'
+import { AgentUnavailableError } from '../../server/llm/runner-client'
 
 const recordUsageSafely = vi.hoisted(() => vi.fn())
 vi.mock('../../server/lib/llm-cost', () => ({ recordUsageSafely }))
@@ -47,4 +48,11 @@ it('records the steps that finished before a later one failed', async () => {
   await (await handler({})).text()
   await vi.waitFor(() => expect(recordUsageSafely).toHaveBeenCalledTimes(1))
   expect(recordUsageSafely).toHaveBeenCalledWith(expect.objectContaining({ inputTokens: 100, outputTokens: 10 }))
+})
+
+it('says why when the daily limit stopped it, and keeps other errors general', async () => {
+  resolved.model = scripted([new AgentUnavailableError('budget', 'The daily limit is reached.')])
+  expect(await (await handler({})).text()).toContain('The daily limit is reached.')
+  resolved.model = scripted([new Error('secret detail')])
+  expect(await (await handler({})).text()).not.toContain('secret detail')
 })

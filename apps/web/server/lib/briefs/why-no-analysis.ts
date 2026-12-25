@@ -6,7 +6,7 @@ import { DATA_ONLY_GAP } from './present'
 export function whyNoAnalysis(thrown: unknown, timezone: string): string {
   const err = RetryError.isInstance(thrown) ? thrown.lastError : thrown
   if (err instanceof AgentUnavailableError) {
-    if (err.reason === 'signed-out') return `${err.message} Nothing was analysed.`
+    if (err.reason === 'signed-out' || err.reason === 'budget') return `${err.message} Nothing was analysed.`
     if (err.reason === 'unreachable') return 'The agent runner could not be reached, so nothing was analysed.'
     const engine = err.message.match(/^(Claude Code|Codex)\b/)?.[0] ?? 'The analysis engine'
     const retry = err.message.match(/\btry again (?:at|in) [\w:, ]{1,40}/i)?.[0].trim()

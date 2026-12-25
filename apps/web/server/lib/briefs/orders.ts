@@ -13,6 +13,7 @@ import { buildRebalancePlan, type Instrument } from '../planning-assistant'
 import { getPlanningSettings } from '../planning-settings'
 import { getFullPortfolioCached } from '../portfolio-cache'
 import { getTradingSettings } from '../trading-settings'
+import { isTreasuryFund } from '../treasury-funds'
 import { getDailyBars, getFxRate, getYahooQuote, toYahooSymbol } from '../yahoo'
 import { isInSession, isWeekday, marketForSymbol, MARKET_INDEX, SESSIONS } from './calendar'
 import { freshQuote } from './events'
@@ -349,7 +350,7 @@ function allocateContribution(facts: OrderFacts[], portfolio: FullPortfolio, sum
     const key = toYahooSymbol(symbol)
     const held = portfolio.positions.find(p => p.symbol.toUpperCase() === key)
     instruments.push({
-      symbol, name: held?.name || symbol, bucket: held ? normalizeAssetClass(held.asset_class) : 'equity',
+      symbol, name: held?.name || symbol, bucket: isTreasuryFund(symbol) ? 'bond' : held ? normalizeAssetClass(held.asset_class) : 'equity',
       price: f.price, currency: currencies[market], fx_rate: f.fx, lot_size: f.lot, candidate: true,
       held_shares: held?.quantity ?? 0, held_value: held?.market_value ?? 0,
     })

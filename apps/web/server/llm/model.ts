@@ -9,8 +9,10 @@ import { PROVIDER_KIND_META, type ProviderKind } from '../../types/llm'
 import type { ModelConfig } from '../lib/llm-settings'
 import { ensureAgentsMigrated, getAgent, getJobAssignments } from '../lib/agents'
 import { getProviderConnection } from '../lib/llm-providers'
+import { getAiSpendToday } from '../lib/ai-spending'
 import { withBackup, type BackupState } from './backup-model'
 import { RunnerLanguageModel } from './runner-model'
+import { withSpendLimit } from './spend-limit'
 import { TRADING_TOOLS } from './tool-access'
 import type { TurnClass } from './runner-client'
 
@@ -144,9 +146,11 @@ async function buildAgentModel(agent: Agent, job: Job): Promise<Built> {
   if (agent.engine === 'api') {
     const conn = agent.providerId ? await getProviderConnection(agent.providerId) : null
     if (!conn) throw notConfigured(`The provider for agent ${agent.name} no longer exists. Edit the agent in Settings.`)
+    const spec = modelSpec(conn.kind, agent.modelId)
+    const model = withInstructions(buildLanguageModel({ ...conn, modelId: agent.modelId }), agent.instructions)
     return {
-      model: withInstructions(buildLanguageModel({ ...conn, modelId: agent.modelId }), agent.instructions),
-      spec: modelSpec(conn.kind, agent.modelId),
+      model: withSpendLimit(model, spec, getAiSpendToday),
+      spec,
       billing: 'api',
       release: async () => {},
     }

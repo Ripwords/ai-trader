@@ -5,6 +5,7 @@ import {
   CALL_HORIZONS, MIN_GRADED_FOR_RATE, type CallAction, type CallOutcome, type Market,
 } from '../../../types/briefs'
 import { utcToZonedLocal } from '../../../types/zoned-time'
+import { isTreasuryFund } from '../treasury-funds'
 import { isWeekday, marketForSymbol, SESSIONS } from './calendar'
 
 export const BENCHMARKS: Record<Market, string> = {
@@ -15,9 +16,6 @@ export function benchmarkForSymbol(symbol: string): string | null {
   const market = marketForSymbol(symbol)
   return market ? BENCHMARKS[market] : null
 }
-
-/** US Treasury bill and floating-rate Treasury funds. They are held as cash, so trailing shares proves nothing. */
-export const CASH_FUNDS = ['BIL', 'BILS', 'CLTL', 'GBIL', 'SGOV', 'SHV', 'TBIL', 'TFLO', 'USFR', 'VBIL', 'XBIL'].map(t => `US.${t}`)
 
 export interface DailyClose {
   time: string
@@ -59,17 +57,18 @@ function reachedAClose({ createdAt, supersededAt }: Pick<GradeInput, 'createdAt'
 /** The same without price bars, so an exchange holiday counts as a session. */
 function countable(call: ScoredCall): boolean {
   const market = marketForSymbol(call.symbol)
-  if (call.action === 'no_view' || CASH_FUNDS.includes(call.symbol)) return false
+  if (call.action === 'no_view' || isTreasuryFund(call.symbol)) return false
   if (!market) return true
   const day = Date.parse(utcToZonedLocal(call.createdAt, SESSIONS[market].zone).slice(0, 10))
   const dates = Array.from({ length: 5 }, (_, i) => new Date(day + i * 86_400_000).toISOString().slice(0, 10)).filter(isWeekday)
   return reachedAClose(call, market, dates)
 }
 
+// Treasury funds are short-term bonds: trailing a share index proves nothing about them.
 export function gradeCall(call: GradeInput, stock: DailyClose[], benchmark: DailyClose[], now: Date): Grade[] {
   const market = marketForSymbol(call.symbol)
   const { action } = call
-  if (!market || action === 'no_view' || CASH_FUNDS.includes(call.symbol)) return []
+  if (!market || action === 'no_view' || isTreasuryFund(call.symbol)) return []
   const { zone, close } = SESSIONS[market]
   const start = utcToZonedLocal(call.createdAt, zone)
   const local = utcToZonedLocal(now, zone)
@@ -218,7 +217,7 @@ export async function gradeMaturedCalls(now = new Date(), read = adjustedCloses)
   let added = 0
   for (const call of calls) {
     const benchmark = benchmarkForSymbol(call.symbol)
-    if (!benchmark || CASH_FUNDS.includes(call.symbol) || (call.benchmarkSymbol && call.benchmarkSymbol !== benchmark)) continue
+    if (!benchmark || isTreasuryFund(call.symbol) || (call.benchmarkSymbol && call.benchmarkSymbol !== benchmark)) continue
     if (CALL_HORIZONS.every(h => done.has(`${call.id}:${h}`))) continue
     // Yahoo timestamps daily bars at the open, even for calls made later in that session.
     const from = new Date(+call.createdAt - 86_400_000)

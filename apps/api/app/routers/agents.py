@@ -38,7 +38,6 @@ from app.services.agents import pricing as pricing_mod
 from app.services.agents import prompts as prompts_mod
 from app.services.agents import toolkit as toolkit_mod
 from app.services.agents.admission import debate_slot
-from app.services.agents.cost_cap import DailyCapExceeded, assert_under_daily_cap
 from app.services.agents.heartbeat import HEARTBEAT, with_heartbeats
 from app.services.agents.llm_config import RoleModel
 from app.services.agents.streaming import translate_chunks
@@ -68,7 +67,7 @@ def _heartbeat_line() -> bytes:
 def _api_role(run_models: llm_config.RunModels) -> RoleModel | None:
     """The role whose rates price the run's API-billed tokens: the deep one,
     unless it runs on a plan. Plan tokens are counted apart and never priced,
-    so a debate on Claude Code or Codex costs nothing against the daily cap."""
+    so a debate on Claude Code or Codex costs nothing against the daily limit."""
     for role in (run_models.chat, run_models.quick):
         if role is not None and not role.on_plan:
             return role
@@ -85,7 +84,7 @@ def _compute_run_cost(tokens_in: int, tokens_out: int, chat: RoleModel | None) -
     OpenRouter, or a run that never fetched its models) is charged at
     conservative fallback rates from settings (``AGENTS_FALLBACK_INPUT_USD_PER_1M``
     / ``AGENTS_FALLBACK_OUTPUT_USD_PER_1M``) with a warning — never ``0.0``,
-    so an unknown model can't free-ride under the daily cap. Token totals land in the DB regardless.
+    so an unknown model can't free-ride under the daily limit. Token totals land in the DB regardless.
     """
     def _fallback(reason: str) -> float:
         settings = get_settings()
@@ -141,7 +140,6 @@ def _debate_response(
     config: dict,
     build: Callable[[UsageAccumulator], Awaitable[AsyncIterator[dict]]],
     *,
-    user_id: str | None = None,
     resume: bool = False,
 ) -> StreamingResponse:
     usage = UsageAccumulator()
@@ -164,13 +162,11 @@ def _debate_response(
                     if await request.is_disconnected():
                         return
                     yield {"type": "node-end", "node": waiting_node, "summary": "Starting debate"}
-                async with request.app.state.pg_pool.acquire() as conn:
-                    await assert_under_daily_cap(conn, user_id, get_settings().AGENTS_DAILY_COST_USD_CAP)
                 chunks = await build(usage)
                 async for event in translate_chunks(chunks, run_id=run_id, symbol=symbol, config=config):
                     if event["type"] != "run-start" or not (resume or waiting):
                         yield event
-        except DailyCapExceeded as exc:
+        except llm_config.LlmNotConfigured as exc:
             if not resume and not waiting:
                 yield start
             yield {"type": "error", "message": str(exc)}
@@ -209,7 +205,6 @@ async def run_agents(
     body: RunRequest,
     request: Request,
     authorization: str | None = Header(default=None),
-    x_user_id: str | None = Header(default=None, alias="x-user-id"),
 ) -> StreamingResponse:
     _check_bearer(authorization)
     # Accept the run_id from the Nuxt proxy so both layers share one canonical
@@ -219,23 +214,6 @@ async def run_agents(
     run_id = body.run_id or str(uuid.uuid4())
     trade_date = body.trade_date or date_t.today()
 
-    # Fail closed: without an asyncpg pool the daily cost cap can't be
-    # checked, so refuse to start the run at all (503 before any streaming).
-    pool = getattr(request.app.state, "pg_pool", None)
-    if pool is None:
-        logger.error(
-            "refusing agents run %s: pg pool unavailable (DATABASE_URL unset "
-            "or pool creation failed at startup) — the daily cost cap cannot "
-            "be enforced without it",
-            run_id,
-        )
-        raise HTTPException(
-            status_code=503,
-            detail="db not ready — cost cap cannot be enforced, refusing run",
-        )
-
-    if not x_user_id:
-        logger.warning("agents run %s has no x-user-id; enforcing the global daily cap", run_id)
     config = {
         "max_debate_rounds": body.max_debate_rounds,
         "max_risk_discuss_rounds": body.max_risk_discuss_rounds,
@@ -273,7 +251,7 @@ async def run_agents(
             run_id=run_id, usage=usage,
         )
 
-    return _debate_response(request, run_id, body.symbol, config, build, user_id=x_user_id)
+    return _debate_response(request, run_id, body.symbol, config, build)
 
 
 @router.post("/backtest")
@@ -289,21 +267,10 @@ async def trigger_backtest(
 
     Honest scope: this is a methodology validator, not a portfolio
     simulator. Each pair is independent, no slippage / fills modeled.
-    Sequential by design (toolkit module-globals + cost cap).
+    Sequential by design (toolkit module-globals). Web refuses the models once
+    the daily spending limit is reached, so the remaining pairs become errors.
     """
     _check_bearer(authorization)
-    pool = getattr(request.app.state, "pg_pool", None)
-    if pool is None:
-        raise HTTPException(
-            status_code=503,
-            detail="db not ready — cost cap cannot be enforced, refusing backtest",
-        )
-    settings = get_settings()
-
-    async def cap_check() -> None:
-        async with pool.acquire() as conn:
-            await assert_under_daily_cap(conn, None, settings.AGENTS_DAILY_COST_USD_CAP)
-
     opend = getattr(request.app.state, "opend_client", None)
     pairs = [
         backtest_mod.BacktestPair(symbol=p.symbol, trade_date=p.trade_date)
@@ -319,7 +286,6 @@ async def trigger_backtest(
         reasoning_effort=body.reasoning_effort,
         response_language=body.response_language,
         selected_analysts=body.selected_analysts,
-        cap_check=cap_check,
         debate_lock=request.app.state.debate_lock,
     )
     return {

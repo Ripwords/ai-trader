@@ -1,6 +1,7 @@
 import type { FullPortfolio } from './holdings'
 import { normalizeAssetClass, type PlanningBucketKey, type PlanningSummary } from './planning'
 import type { Instrument, RebalanceInputs, SkippedSymbol } from './planning-assistant'
+import { isTreasuryFund } from './treasury-funds'
 import { getFxRate, getYahooQuote, resolveSymbol, toYahooSymbol } from './yahoo'
 
 /**
@@ -83,12 +84,13 @@ export async function loadRebalanceInputs(
       skipped.push({ symbol, reason: 'locked' })
       continue
     }
+    const bucket = isTreasuryFund(key) ? 'bond' : c.bucket
     const own = held.get(key)
     if (own) {
-      held.set(key, { ...own, bucket: c.bucket ?? own.bucket, candidate: true })
+      held.set(key, { ...own, bucket: bucket ?? own.bucket, candidate: true })
       continue
     }
-    if (!c.bucket) {
+    if (!bucket) {
       skipped.push({ symbol, reason: 'bucket_required' })
       continue
     }
@@ -107,7 +109,7 @@ export async function loadRebalanceInputs(
       continue
     }
     held.set(found.yahoo.toUpperCase(), {
-      symbol: found.yahoo, name: quote.name ?? found.name, bucket: c.bucket, price: quote.lastPrice, currency: quote.currency,
+      symbol: found.yahoo, name: quote.name ?? found.name, bucket, price: quote.lastPrice, currency: quote.currency,
       held_shares: 0, held_value: 0, candidate: true,
     })
   }

@@ -15,7 +15,7 @@ date: those sources have no as-of view. A past date therefore leaks the
 future into the decision and flatters the result (``LOOKAHEAD_WARNING``).
 
 Sequential by design — concurrent runs would race the toolkit's
-module-global monkey-patches and the daily cost cap. A 10-pair backtest
+module-global monkey-patches. A 10-pair backtest
 at typical Sonnet+Haiku rates costs ~$3-8 and takes 5-15 minutes.
 """
 
@@ -25,7 +25,7 @@ import asyncio
 import logging
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Any, Awaitable, Callable
+from typing import Any
 
 from app.services.agents import graph as graph_mod
 from app.services.agents import llm_config
@@ -122,7 +122,6 @@ async def run_backtest(
     reasoning_effort: str = "medium",
     response_language: str = "en-US",
     selected_analysts: list[str] | None = None,
-    cap_check: Callable[[], Awaitable[None]] | None = None,
     debate_lock: asyncio.Lock | None = None,
 ) -> BacktestAggregate:
     """Run each (symbol, date) sequentially. Returns aggregate stats.
@@ -132,14 +131,12 @@ async def run_backtest(
     and ``n_errors`` only, never toward the average alpha or the neutral
     count. The next pair runs regardless.
 
-    ``cap_check`` runs before every pair; each pair is a full paid pipeline
-    run, so the daily cost cap is re-checked per pair rather than once for
-    the batch. When it raises, the remaining pairs are recorded as
-    ``error`` rows instead of being run.
+    Building a pair's graph asks web for the models, and web refuses them once
+    the daily spending limit is reached. The remaining pairs then become
+    ``error`` rows.
     """
     agg = BacktestAggregate()
     lock = debate_lock or asyncio.Lock()
-    cap_error: str | None = None
 
     for p in pairs:
         result = BacktestRunResult(
@@ -157,13 +154,6 @@ async def run_backtest(
         usage = UsageAccumulator()
         try:
             async with debate_slot(lock, llm_config.track_run_models()):
-                if cap_check is not None and cap_error is None:
-                    try:
-                        await cap_check()
-                    except Exception as e:  # noqa: BLE001
-                        cap_error = str(e)
-                if cap_error is not None:
-                    raise RuntimeError(cap_error)
                 graph = await graph_mod.build_graph_locked(
                     opend,
                     max_debate_rounds=max_debate_rounds,

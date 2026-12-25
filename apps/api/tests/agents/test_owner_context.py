@@ -15,7 +15,6 @@ from app.services.agents import prompts as prompts_mod
 from app.services.agents.graph import _extract_decision
 from app.services.agents.owner import OWNER_MANDATE_PROMPT, format_owner_context, owner_mandate
 from app.services.agents.streaming import translate_chunks
-from tests.agents.test_router_sync import _FakePool
 from tests.agents.test_parallel_analysts import (  # noqa: F401 - llm and valuation_delay are fixtures
     FakeLlm,
     _build,
@@ -303,7 +302,6 @@ async def _post_run(monkeypatch: pytest.MonkeyPatch, body: dict[str, Any]) -> tu
     monkeypatch.setattr(graph_mod, "build_graph_locked", fake_build)
     monkeypatch.setattr(graph_mod, "run_graph", fake_run_graph)
     app = create_app()
-    app.state.pg_pool = _FakePool()
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         async with c.stream(
             "POST", "/agents/run", json=body, headers={"authorization": "Bearer test-bearer"}

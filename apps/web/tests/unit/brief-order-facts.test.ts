@@ -105,6 +105,21 @@ it.each([
   expect(facts).toMatchObject([{ planned }])
 })
 
+it('spends the bond share of the contribution on a Treasury fund not held yet, not the share meant for stocks', async () => {
+  const now = new Date('2026-03-09T16:30Z')
+  const planned = async (bucket: 'bond' | 'equity') => {
+    vi.mocked(getPlanningSettings).mockResolvedValueOnce(normalizePlanningSettings({
+      monthly_contribution: 500, target_model: (['cash', 'equity', 'bond', 'commodity', 'crypto', 'real_estate', 'other'] as const).map(key => ({ key, target_pct: key === bucket ? 100 : 0 })),
+    }))
+    api.getSnapshot.mockResolvedValueOnce({ code: 'US.SGOV', lastPrice: 10, quoteTime: now.toISOString() })
+    api.get.mockResolvedValueOnce({ max_cash_buy: 100 })
+    const [fact] = await loadOrderFacts([{ id: 'S', briefId: 'brief', decisionId: 's', symbol: 'US.SGOV', action: 'buy', reason: 'park cash', confidence: 80 }], now)
+    return fact?.planned
+  }
+  expect(await planned('bond')).toBe(50)
+  expect(await planned('equity')).toBeNull()
+})
+
 it.each(['2026-12-19', '2026-12-20'])('queues backed US and Malaysian calls on %s at Friday’s closes', async date => {
   const now = new Date(date + 'T07:30:00+08:00')
   const calls = ['US.X', 'MY.1155'].map(symbol => ({

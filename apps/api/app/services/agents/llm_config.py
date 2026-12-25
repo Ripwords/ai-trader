@@ -59,7 +59,7 @@ class LlmRuntimeConfig(BaseModel):
 
 
 class LlmNotConfigured(RuntimeError):
-    pass
+    """Web refused the models. The message is written for the owner."""
 
 
 # Tests swap in an ``httpx.MockTransport``.
@@ -91,9 +91,14 @@ def track_run_models() -> RunModels:
     return holder
 
 
+# Refusals whose message tells the owner what to do.
+_EXPLAINED = frozenset({"llm_key_unreadable", "daily_limit_reached"})
+
+
 def _conflict_message(res: httpx.Response) -> str:
-    """Web answers 409 both when nothing is configured and when a stored key
-    no longer decrypts; the latter carries its own instructions."""
+    """Web answers 409 when nothing is configured, when a stored key no longer
+    decrypts and when the daily spending limit is reached; the last two carry
+    their own instructions."""
     try:
         body = res.json()
     except ValueError:
@@ -101,7 +106,7 @@ def _conflict_message(res: httpx.Response) -> str:
     if isinstance(body, dict):
         data = body.get("data")
         message = body.get("message")
-        if isinstance(data, dict) and data.get("code") == "llm_key_unreadable" and isinstance(message, str):
+        if isinstance(data, dict) and data.get("code") in _EXPLAINED and isinstance(message, str):
             return message
     return "No model provider is configured. Add one in Settings."
 

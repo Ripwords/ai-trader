@@ -3,8 +3,10 @@ import { createError, defineEventHandler, getQuery } from 'h3'
 import { getDb } from '../../../db/client'
 import { agentRuns } from '../../../db/schema'
 import type { Agent } from '../../../types/agent-config'
+import { getAiSpendToday } from '../../lib/ai-spending'
 import { ensureAgentsMigrated, getAgent, getJobAssignments } from '../../lib/agents'
 import { getProviderConnection } from '../../lib/llm-providers'
+import { dailyLimitMessage } from '../../llm/spend-limit'
 import { requireInternalBearer } from './_guard'
 
 function notConfigured(message = 'No agent is set up for the debate. Pick one in Settings → Models.') {
@@ -32,6 +34,9 @@ async function toWire(agent: Agent) {
  * so a resume uses the agents the run started with, even after the jobs
  * change. Decrypted keys only travel between containers over the
  * bearer-guarded internal network.
+ *
+ * The api asks before every run, resume and backtest pair, so this is where
+ * the daily spending limit stops a debate that would bill an API key.
  */
 export default defineEventHandler(async (event) => {
   requireInternalBearer(event)
@@ -56,6 +61,12 @@ export default defineEventHandler(async (event) => {
     throw notConfigured(pinned
       ? 'An agent this debate started with was deleted, so it cannot resume. Start a new run.'
       : undefined)
+  }
+  if (deep.engine === 'api' || fast.engine === 'api') {
+    const { spentUsd, limitUsd } = await getAiSpendToday()
+    if (spentUsd >= limitUsd) {
+      throw createError({ statusCode: 409, statusMessage: 'daily_limit_reached', message: dailyLimitMessage(limitUsd), data: { code: 'daily_limit_reached' } })
+    }
   }
   if (run && !pinned) {
     await db.update(agentRuns).set({ agents: { deep: deep.id, fast: fast.id } }).where(eq(agentRuns.id, runId))

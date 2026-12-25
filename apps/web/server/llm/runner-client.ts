@@ -28,9 +28,10 @@ export type RunnerEvent =
   | { type: 'finish'; outcome: RunnerOutcome; output?: unknown }
 export type TurnClass = 'chat' | 'small' | 'debate'
 
-export type UnavailableReason = 'limit' | 'signed-out' | 'unreachable'
+/** 'limit' is a plan's own limit; 'budget' is the owner's daily spending limit on API calls. */
+export type UnavailableReason = 'limit' | 'signed-out' | 'unreachable' | 'budget'
 
-/** The engine could not take the turn at all. A backup agent may answer instead. */
+/** The agent could not take the turn at all. A backup agent may answer instead. */
 export class AgentUnavailableError extends Error {
   constructor(readonly reason: UnavailableReason, message: string, readonly resetsAt?: string) {
     super(message)
