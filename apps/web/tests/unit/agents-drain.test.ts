@@ -51,6 +51,24 @@ describe('drainIntoTee', () => {
     expect(fake.updates.some(u => u.set.status === 'failed')).toBe(false)
     expect(fake.updates.some(u => u.set.status === 'complete')).toBe(true)
   })
+
+  it('by default rides out a stalled api for 4 minutes, and gives up before fetch does at 5', async () => {
+    vi.useFakeTimers()
+    try {
+      const drained = drainIntoTee(upstream([runStart], { hang: true }), 'run-1', 'user-1')
+      const failed = () => fake.updates.some(u => u.set.status === 'failed')
+
+      await vi.advanceTimersByTimeAsync(4 * 60_000)
+      expect(failed()).toBe(false)
+      await vi.advanceTimersByTimeAsync(59_000)
+      expect(failed()).toBe(true)
+      await drained
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('records an error event and fails the run when the upstream ends without a terminal event', async () => {
     await drainIntoTee(upstream([runStart]), 'run-1', 'user-1')
 

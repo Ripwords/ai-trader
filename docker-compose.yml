@@ -83,6 +83,10 @@ services:
       RUNNER_URL: http://runner:8080
       RUNNER_SECRET: ${RUNNER_SECRET:-}
       MAX_DAILY_LIVE_NOTIONAL_USD: ${MAX_DAILY_LIVE_NOTIONAL_USD:-1000}
+    # Equal limits mean no swap. Swapped to a slow disk while idle, the api can
+    # freeze for minutes when a debate wakes it.
+    mem_limit: 768m
+    memswap_limit: 768m
     extra_hosts:
       - "host.docker.internal:host-gateway"
     networks: [default, agents]

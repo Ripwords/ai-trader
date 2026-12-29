@@ -162,8 +162,10 @@ export function isRunningPerSymbolViolation(e: unknown): boolean {
   return false
 }
 
-// The api heartbeats every 15 s, so this much silence means it is gone.
-const UPSTREAM_IDLE_TIMEOUT_MS = 90_000
+// The api heartbeats every 15 s, but its whole process can stall for minutes on
+// a host short of memory. Stays under fetch's own 300 s body timeout, which
+// would end the run with a bare "terminated".
+const UPSTREAM_IDLE_TIMEOUT_MS = 270_000
 
 async function readWithin<T>(reader: ReadableStreamDefaultReader<T>, ms: number): Promise<ReadableStreamReadResult<T>> {
   let timer: ReturnType<typeof setTimeout> | undefined
